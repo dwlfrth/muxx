@@ -599,17 +599,18 @@ func TestExternalMX(t *testing.T) {
 	}
 
 	// Incoming delivery to an address at an external MX domain is rejected, even though
-	// the address is configured for an account.
-	ts.run(func(client *smtpclient.Client) {
-		mailFrom := "remote@example.org"
-		rcptTo := "mjl@mox2.example"
-		err := client.Deliver(ctxbg, mailFrom, rcptTo, int64(len(deliverMessage)), strings.NewReader(deliverMessage), false, false, false)
-		cerr := ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SeAddr1UnknownDestMailbox1})
-		// Rejected for the recipient, before the message is transferred.
-		if cerr.Command != "rcptto" {
-			ts.t.Fatalf("incoming delivery to external MX domain rejected at %q, expected at rcptto", cerr.Command)
-		}
-	})
+	// the address is configured for an account or alias.
+	for _, rcptTo := range []string{"mjl@mox2.example", "team@mox2.example"} {
+		ts.run(func(client *smtpclient.Client) {
+			mailFrom := "remote@example.org"
+			err := client.Deliver(ctxbg, mailFrom, rcptTo, int64(len(deliverMessage)), strings.NewReader(deliverMessage), false, false, false)
+			cerr := ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SeAddr1UnknownDestMailbox1})
+			// Rejected for the recipient, before the message is transferred.
+			if cerr.Command != "rcptto" {
+				ts.t.Fatalf("incoming delivery to external MX domain rejected at %q, expected at rcptto", cerr.Command)
+			}
+		})
+	}
 	ts.checkCount("Inbox", 0)
 
 	ts.submission = true
@@ -625,7 +626,7 @@ func TestExternalMX(t *testing.T) {
 
 	// Submission to addresses at an external MX domain, both configured for an account
 	// and unknown, are queued for remote delivery, not delivered locally.
-	for _, rcptTo := range []string{"mjl@mox2.example", "unknown@mox2.example"} {
+	for _, rcptTo := range []string{"mjl@mox2.example", "unknown@mox2.example", "team@mox2.example"} {
 		n := queueCount()
 		ts.run(func(client *smtpclient.Client) {
 			mailFrom := "mjl@mox.example"
@@ -663,6 +664,29 @@ test email
 	tcompare(t, len(results), 1)
 	tcompare(t, results[0].Status, dkim.StatusPass)
 	tcompare(t, results[0].Sig.Domain.ASCII, "mox2.example")
+
+	// A member of an alias at an external MX domain can send with the alias address
+	// as SMTP MAIL FROM and message From, with STARTTLS and with immediate TLS
+	// (submissions), while logged in with another address.
+	teamMsg := strings.ReplaceAll(msg, "mjl@mox2.example", "team@mox2.example")
+	for _, immediateTLS := range []bool{false, true} {
+		ts.immediateTLS = immediateTLS
+		ts.clientConfig = &tls.Config{InsecureSkipVerify: true}
+		n := queueCount()
+		ts.run(func(client *smtpclient.Client) {
+			err := client.Deliver(ctxbg, "team@mox2.example", "remote@example.org", int64(len(teamMsg)), strings.NewReader(teamMsg), false, false, false)
+			tcheck(t, err, "submit from alias at external MX domain")
+		})
+		tcompare(t, queueCount(), n+1)
+	}
+	ts.immediateTLS = false
+
+	// Accounts that aren't members cannot.
+	othersMsg := strings.ReplaceAll(msg, "mjl@mox2.example", "others@mox2.example")
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "mjl@mox2.example", "remote@example.org", int64(len(othersMsg)), strings.NewReader(othersMsg), false, false, false)
+		ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SePol7DeliveryUnauth1})
+	})
 
 	// An external MX domain that is also disabled gets the temporary error for disabled
 	// domains.

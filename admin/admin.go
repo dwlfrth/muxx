@@ -1025,6 +1025,10 @@ func AliasAdd(ctx context.Context, addr smtp.Address, alias config.Alias) error 
 			d.Aliases = map[string]config.Alias{}
 		}
 		d.Aliases = maps.Clone(d.Aliases)
+		// Sending as the alias address is the only use of an alias at an external MX domain.
+		if d.ExternalMX {
+			alias.AllowMsgFrom = true
+		}
 		d.Aliases[addr.Localpart.String()] = alias
 		return nil
 	})

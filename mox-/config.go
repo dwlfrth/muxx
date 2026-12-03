@@ -1378,8 +1378,11 @@ func prepareDynamicConfig(ctx context.Context, log mlog.Log, dynamicPath string,
 			if domain.TLSRPT != nil {
 				addDomainErrorf("external MX domain cannot have TLSRPT")
 			}
-			if len(domain.Aliases) > 0 {
-				addDomainErrorf("external MX domain cannot have aliases")
+			// An alias only shares its address for sending; email to it goes to the MX hosts.
+			for lp, a := range domain.Aliases {
+				if !a.AllowMsgFrom {
+					addDomainErrorf("alias %s at external MX domain must allow sending with the alias address as message From (AllowMsgFrom)", lp)
+				}
 			}
 		}
 
@@ -1983,6 +1986,10 @@ func prepareDynamicConfig(ctx context.Context, log mlog.Log, dynamicPath string,
 	// from DMARC or TLS reporting).
 	for d, domain := range c.Domains {
 		domain.ReportsOnly = !domainHasAddress[domain.Domain.Name()]
+		// Aliases of external MX domains are for sending, which needs the domain to be found.
+		if domain.ExternalMX && len(domain.Aliases) > 0 {
+			domain.ReportsOnly = false
+		}
 		c.Domains[d] = domain
 	}
 

@@ -2023,7 +2023,7 @@ const domain = async (d: string) => {
 		dom.br(),
 
 		dom.h2('External MX'),
-		dom.p('External MX domains are used for sending email only, e.g. for transactional email, or for a domain whose incoming email is handled by other mail servers. Addresses at the domain can still be used as From address and for logging in, and messages are DKIM-signed. External MX domains cannot have MTA-STS, TLSRPT, aliases or a catchall address, and DMARC reports must be sent to an address at another domain.'),
+		dom.p('A domain with an external MX receives its email at other mail servers, e.g. through forwarding at a DNS provider, and this host only sends email for it. Addresses at the domain can still be used as From address and for logging in, and messages are DKIM-signed. Aliases at the domain can only be used to send with the alias address as From address. The domain cannot have MTA-STS, TLSRPT or a catchall address, and DMARC reports must be sent to an address at another domain.'),
 		domainConfig.ExternalMX ?
 			dom.clickbutton('Make domain receive email', async function click(e: {target: HTMLButtonElement}) {
 				if (window.confirm('Are you sure you want this host to receive email for this domain? Messages to addresses at this domain will be delivered locally. Ensure the MX records of the domain point to this host.')) {

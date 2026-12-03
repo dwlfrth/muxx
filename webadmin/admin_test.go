@@ -31,6 +31,7 @@ import (
 	"github.com/mjl-/mox/mox-"
 	"github.com/mjl-/mox/mtasts"
 	"github.com/mjl-/mox/queue"
+	"github.com/mjl-/mox/smtp"
 	"github.com/mjl-/mox/store"
 	"github.com/mjl-/mox/webauth"
 )
@@ -515,9 +516,24 @@ func TestDomainExternalMX(t *testing.T) {
 	tneedErrorMsg(t, "external MX domain cannot have MTA-STS", func() {
 		api.DomainMTASTSSave(ctxbg, "externalmx.example", "id0", mtasts.ModeEnforce, time.Hour, []string{"mail.mox.example"})
 	})
-	tneedErrorMsg(t, "external MX domain cannot have aliases", func() {
-		api.AliasAdd(ctxbg, "team", "externalmx.example", config.Alias{Addresses: []string{"mjl@mox.example"}})
-	})
+	// Aliases can only share their address for sending: AllowMsgFrom is enabled for
+	// new aliases, and cannot be disabled.
+	api.AliasAdd(ctxbg, "team", "externalmx.example", config.Alias{Addresses: []string{"mjl@mox.example"}})
+	tcompare(t, api.DomainConfig(ctxbg, "externalmx.example").Aliases["team"].AllowMsgFrom, true)
+	// Members can send as the alias address, also when the domain has no other
+	// addresses.
+	team := smtp.NewAddress("team", dns.Domain{ASCII: "externalmx.example"})
+	ok, _ := mox.AllowMsgFrom("mjl", team)
+	tcompare(t, ok, true)
+	const aliasErr = "alias team at external MX domain must allow sending with the alias address as message From"
+	tneedErrorMsg(t, aliasErr, func() { api.AliasUpdate(ctxbg, "team", "externalmx.example", true, false, false) })
+	// A domain with an alias without AllowMsgFrom cannot get an external MX.
+	api.DomainExternalMXSave(ctxbg, "externalmx.example", false)
+	api.AliasUpdate(ctxbg, "team", "externalmx.example", true, false, false)
+	tneedErrorMsg(t, aliasErr, func() { api.DomainExternalMXSave(ctxbg, "externalmx.example", true) })
+	api.AliasRemove(ctxbg, "team", "externalmx.example")
+	api.DomainExternalMXSave(ctxbg, "externalmx.example", true)
+
 	tneedErrorMsg(t, "external MX domain cannot have catchall address", func() { api.AddressAdd(ctxbg, "@externalmx.example", "mjl") })
 	tneedErrorMsg(t, "DMARC reporting address cannot be at external MX domain", func() {
 		api.DomainDMARCAddressSave(ctxbg, "mox.example", "dmarcreports", "externalmx.example", "mjl", "DMARC")
