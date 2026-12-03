@@ -127,9 +127,9 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 		)
 	}
 
-	if domConf.SendOnly {
+	if domConf.ExternalMX {
 		records = append(records,
-			"; This domain is configured as send-only: this host does not receive email for the",
+			"; This domain is configured with an external MX: this host does not receive email for the",
 			"; domain. No MX, MTA-STS, TLSRPT and autoconfig records are needed for this host.",
 			"; The MX records of the domain, if any, must point to other mail servers.",
 			"",
@@ -199,8 +199,8 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 		dspfr.Directives = append(dspfr.Directives, spf.Directive{Mechanism: mech, IP: ip})
 	}
 	spfComment := "; Specify the MX host is allowed to send for our domain and for itself (for DSNs)."
-	if domConf.SendOnly {
-		// The MX hosts of a send-only domain are other mail servers, they are not
+	if domConf.ExternalMX {
+		// The MX hosts of an external MX domain are other mail servers, they are not
 		// necessarily allowed to send for the domain.
 		spfComment = "; Specify this host is allowed to send for our domain. Add the hosts of other mail servers or (route) transports that send for the domain."
 	} else {
@@ -237,7 +237,7 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 			fmt.Sprintf(`_mta-sts.%s.           TXT "v=STSv1; id=%s"`, d, sts.PolicyID),
 			"",
 		)
-	} else if !domConf.SendOnly {
+	} else if !domConf.ExternalMX {
 		records = append(records,
 			"; Note: No MTA-STS to indicate TLS should be used. Either because disabled for the",
 			"; domain or because mox.conf does not have a listener with MTA-STS configured.",
@@ -268,9 +268,9 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 		)
 	}
 
-	// Send-only domains have no autoconfig records: autoconfig and SRV records are
+	// External MX domains have no autoconfig records: autoconfig and SRV records are
 	// looked up for an email address, typically for receiving email at the address.
-	if !domConf.SendOnly {
+	if !domConf.ExternalMX {
 		records = append(records,
 			"; Autoconfig is used by Thunderbird. Autodiscover is (in theory) used by Microsoft.",
 			fmt.Sprintf(`autoconfig.%s.         CNAME %s.`, d, h),

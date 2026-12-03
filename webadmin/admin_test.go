@@ -473,8 +473,8 @@ func tneedErrorMsg(t *testing.T, substr string, fn func()) {
 	fn()
 }
 
-// Test configuring send-only domains, and the DNS records suggested for them.
-func TestDomainSendOnly(t *testing.T) {
+// Test configuring external MX domains, and the DNS records suggested for them.
+func TestDomainExternalMX(t *testing.T) {
 	os.RemoveAll("../testdata/webadmin/data")
 	defer os.RemoveAll("../testdata/webadmin/data")
 	defer os.RemoveAll("../testdata/webadmin/dkim")
@@ -494,39 +494,39 @@ func TestDomainSendOnly(t *testing.T) {
 	api := Admin{}
 
 	// The domain of the mail server hostname must receive email, e.g. for postmaster.
-	tneedErrorMsg(t, "send-only domain cannot be the hostname of this mail server", func() { api.DomainSendOnlySave(ctxbg, "mox.example", true) })
+	tneedErrorMsg(t, "external MX domain cannot be the hostname of this mail server", func() { api.DomainExternalMXSave(ctxbg, "mox.example", true) })
 
 	// New domains get DMARC and TLSRPT reporting addresses at the domain itself,
-	// which isn't possible for send-only domains.
-	api.DomainAdd(ctxbg, false, "sendonly.example", "mjl", "")
-	tneedErrorMsg(t, "send-only domain cannot have TLSRPT", func() { api.DomainSendOnlySave(ctxbg, "sendonly.example", true) })
-	api.DomainTLSRPTAddressSave(ctxbg, "sendonly.example", "", "", "", "")
-	tneedErrorMsg(t, "DMARC reporting address cannot be at send-only domain", func() { api.DomainSendOnlySave(ctxbg, "sendonly.example", true) })
+	// which isn't possible for external MX domains.
+	api.DomainAdd(ctxbg, false, "externalmx.example", "mjl", "")
+	tneedErrorMsg(t, "external MX domain cannot have TLSRPT", func() { api.DomainExternalMXSave(ctxbg, "externalmx.example", true) })
+	api.DomainTLSRPTAddressSave(ctxbg, "externalmx.example", "", "", "", "")
+	tneedErrorMsg(t, "DMARC reporting address cannot be at external MX domain", func() { api.DomainExternalMXSave(ctxbg, "externalmx.example", true) })
 
-	// With DMARC reports going to another domain, the domain can be send-only.
-	api.DomainDMARCAddressSave(ctxbg, "sendonly.example", "dmarcreports", "mox.example", "mjl", "DMARC")
-	api.DomainSendOnlySave(ctxbg, "sendonly.example", true)
-	tcompare(t, api.DomainConfig(ctxbg, "sendonly.example").SendOnly, true)
+	// With DMARC reports going to another domain, the domain can have an external MX.
+	api.DomainDMARCAddressSave(ctxbg, "externalmx.example", "dmarcreports", "mox.example", "mjl", "DMARC")
+	api.DomainExternalMXSave(ctxbg, "externalmx.example", true)
+	tcompare(t, api.DomainConfig(ctxbg, "externalmx.example").ExternalMX, true)
 
-	// Settings for incoming email are not possible for send-only domains.
-	tneedErrorMsg(t, "send-only domain cannot have TLSRPT", func() {
-		api.DomainTLSRPTAddressSave(ctxbg, "sendonly.example", "tlsreports", "mox.example", "mjl", "TLSRPT")
+	// Settings for incoming email are not possible for external MX domains.
+	tneedErrorMsg(t, "external MX domain cannot have TLSRPT", func() {
+		api.DomainTLSRPTAddressSave(ctxbg, "externalmx.example", "tlsreports", "mox.example", "mjl", "TLSRPT")
 	})
-	tneedErrorMsg(t, "send-only domain cannot have MTA-STS", func() {
-		api.DomainMTASTSSave(ctxbg, "sendonly.example", "id0", mtasts.ModeEnforce, time.Hour, []string{"mail.mox.example"})
+	tneedErrorMsg(t, "external MX domain cannot have MTA-STS", func() {
+		api.DomainMTASTSSave(ctxbg, "externalmx.example", "id0", mtasts.ModeEnforce, time.Hour, []string{"mail.mox.example"})
 	})
-	tneedErrorMsg(t, "send-only domain cannot have aliases", func() {
-		api.AliasAdd(ctxbg, "team", "sendonly.example", config.Alias{Addresses: []string{"mjl@mox.example"}})
+	tneedErrorMsg(t, "external MX domain cannot have aliases", func() {
+		api.AliasAdd(ctxbg, "team", "externalmx.example", config.Alias{Addresses: []string{"mjl@mox.example"}})
 	})
-	tneedErrorMsg(t, "send-only domain cannot have catchall address", func() { api.AddressAdd(ctxbg, "@sendonly.example", "mjl") })
-	tneedErrorMsg(t, "DMARC reporting address cannot be at send-only domain", func() {
-		api.DomainDMARCAddressSave(ctxbg, "mox.example", "dmarcreports", "sendonly.example", "mjl", "DMARC")
+	tneedErrorMsg(t, "external MX domain cannot have catchall address", func() { api.AddressAdd(ctxbg, "@externalmx.example", "mjl") })
+	tneedErrorMsg(t, "DMARC reporting address cannot be at external MX domain", func() {
+		api.DomainDMARCAddressSave(ctxbg, "mox.example", "dmarcreports", "externalmx.example", "mjl", "DMARC")
 	})
-	tneedErrorMsg(t, "TLSRPT reporting address cannot be at send-only domain", func() {
-		api.DomainTLSRPTAddressSave(ctxbg, "mox.example", "tlsreports", "sendonly.example", "mjl", "TLSRPT")
+	tneedErrorMsg(t, "TLSRPT reporting address cannot be at external MX domain", func() {
+		api.DomainTLSRPTAddressSave(ctxbg, "mox.example", "tlsreports", "externalmx.example", "mjl", "TLSRPT")
 	})
 	// Regular addresses are fine, for use as message From address.
-	api.AddressAdd(ctxbg, "mjl@sendonly.example", "mjl")
+	api.AddressAdd(ctxbg, "mjl@externalmx.example", "mjl")
 
 	// The host name of an SMTP listener must receive email too, like the host name
 	// of the mail server.
@@ -534,40 +534,40 @@ func TestDomainSendOnly(t *testing.T) {
 	listeners := maps.Clone(origListeners)
 	l := listeners["local"]
 	l.SMTP.Enabled = true
-	l.HostnameDomain = dns.Domain{ASCII: "sendonly.example"}
+	l.HostnameDomain = dns.Domain{ASCII: "externalmx.example"}
 	listeners["local"] = l
 	func() {
 		mox.Conf.Static.Listeners = listeners
 		defer func() { mox.Conf.Static.Listeners = origListeners }()
-		tneedErrorMsg(t, "send-only domain cannot be the hostname of an smtp listener", func() { api.DomainSendOnlySave(ctxbg, "sendonly.example", true) })
+		tneedErrorMsg(t, "external MX domain cannot be the hostname of an smtp listener", func() { api.DomainExternalMXSave(ctxbg, "externalmx.example", true) })
 	}()
 
-	// DNS records for a send-only domain have no records for incoming email.
+	// DNS records for an external MX domain have no records for incoming email.
 	hasRecord := func(records []string, substr string) bool {
 		return slices.ContainsFunc(records, func(s string) bool {
 			return !strings.HasPrefix(s, ";") && strings.Contains(s, substr)
 		})
 	}
-	domConf := api.DomainConfig(ctxbg, "sendonly.example")
+	domConf := api.DomainConfig(ctxbg, "externalmx.example")
 	records, err := admin.DomainRecords(domConf, domConf.Domain, false, "", "")
 	tcheck(t, err, "dns records")
-	for _, s := range []string{" MX ", "autoconfig.", "_autodiscover.", "_imaps._tcp.", "_mta-sts.", "_smtp._tls.sendonly.example."} {
+	for _, s := range []string{" MX ", "autoconfig.", "_autodiscover.", "_imaps._tcp.", "_mta-sts.", "_smtp._tls.externalmx.example."} {
 		if hasRecord(records, s) {
-			t.Fatalf("dns records for send-only domain have %q:\n%s", s, strings.Join(records, "\n"))
+			t.Fatalf("dns records for external MX domain have %q:\n%s", s, strings.Join(records, "\n"))
 		}
 	}
-	for _, s := range []string{"._domainkey.sendonly.example.", `_dmarc.sendonly.example.`, "mailto:dmarcreports@mox.example", `sendonly.example.                    TXT "v=spf1 `} {
+	for _, s := range []string{"._domainkey.externalmx.example.", `_dmarc.externalmx.example.`, "mailto:dmarcreports@mox.example", `externalmx.example.                    TXT "v=spf1 `} {
 		if !hasRecord(records, s) {
-			t.Fatalf("dns records for send-only domain missing %q:\n%s", s, strings.Join(records, "\n"))
+			t.Fatalf("dns records for external MX domain missing %q:\n%s", s, strings.Join(records, "\n"))
 		}
 	}
 	if hasRecord(records, "v=spf1") && hasRecord(records, " mx ") {
-		t.Fatalf("spf record for send-only domain allows mx hosts:\n%s", strings.Join(records, "\n"))
+		t.Fatalf("spf record for external MX domain allows mx hosts:\n%s", strings.Join(records, "\n"))
 	}
 
-	// Same checks against the same domain that isn't send-only, to verify the checks
+	// Same checks against the same domain without external MX, to verify the checks
 	// above can find records.
-	domConf.SendOnly = false
+	domConf.ExternalMX = false
 	records, err = admin.DomainRecords(domConf, domConf.Domain, false, "", "")
 	tcheck(t, err, "dns records")
 	for _, s := range []string{" MX ", "autoconfig.", "_autodiscover.", "_imaps._tcp.", " mx "} {
@@ -577,25 +577,25 @@ func TestDomainSendOnly(t *testing.T) {
 	}
 
 	// Domain can be made to receive email again.
-	api.DomainSendOnlySave(ctxbg, "sendonly.example", false)
-	tcompare(t, api.DomainConfig(ctxbg, "sendonly.example").SendOnly, false)
+	api.DomainExternalMXSave(ctxbg, "externalmx.example", false)
+	tcompare(t, api.DomainConfig(ctxbg, "externalmx.example").ExternalMX, false)
 }
 
-// Test the DNS checks for send-only domains skip checks for incoming email.
-func TestCheckDomainSendOnly(t *testing.T) {
+// Test the DNS checks for external MX domains skip checks for incoming email.
+func TestCheckDomainExternalMX(t *testing.T) {
 	resolver := dns.MockResolver{
 		MX: map[string][]*net.MX{
-			// MX pointing to this host is an error for send-only domains.
-			"sendonly.example.": {{Host: "mail.mox.example.", Pref: 10}},
+			// MX pointing to this host is an error for external MX domains.
+			"externalmx.example.": {{Host: "mail.mox.example.", Pref: 10}},
 		},
 		A: map[string][]string{
 			"mail.mox.example.": {"127.0.0.2"},
 			"mox.example.":      {"127.0.0.2"},
 		},
 		TXT: map[string][]string{
-			"mox.example.":             {"v=spf1 a -all"},
-			"sendonly.example.":        {"v=spf1 ip4:127.0.0.2 -all"},
-			"_dmarc.sendonly.example.": {"v=DMARC1; p=reject"},
+			"mox.example.":               {"v=spf1 a -all"},
+			"externalmx.example.":        {"v=spf1 ip4:127.0.0.2 -all"},
+			"_dmarc.externalmx.example.": {"v=DMARC1; p=reject"},
 		},
 	}
 
@@ -614,12 +614,12 @@ func TestCheckDomainSendOnly(t *testing.T) {
 		"public": listener,
 	}
 	mox.Conf.Dynamic.Domains = map[string]config.Domain{
-		"sendonly.example": {SendOnly: true, Domain: dns.Domain{ASCII: "sendonly.example"}},
+		"externalmx.example": {ExternalMX: true, Domain: dns.Domain{ASCII: "externalmx.example"}},
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	r := checkDomain(ctx, resolver, &net.Dialer{}, "sendonly.example")
+	r := checkDomain(ctx, resolver, &net.Dialer{}, "externalmx.example")
 
 	for name, res := range map[string]Result{
 		"TLS":          r.TLS.Result,
@@ -630,18 +630,18 @@ func TestCheckDomainSendOnly(t *testing.T) {
 		"Autoconf":     r.Autoconf.Result,
 		"Autodiscover": r.Autodiscover.Result,
 	} {
-		if len(res.Errors) != 0 || len(res.Warnings) != 0 || !slices.Equal(res.Instructions, []string{sendOnlyNotApplicable}) {
-			t.Fatalf("check %s for send-only domain: got %#v, expected only not-applicable instruction", name, res)
+		if len(res.Errors) != 0 || len(res.Warnings) != 0 || !slices.Equal(res.Instructions, []string{externalMXNotApplicable}) {
+			t.Fatalf("check %s for external MX domain: got %#v, expected only not-applicable instruction", name, res)
 		}
 	}
 
-	if len(r.MX.Errors) != 1 || !strings.Contains(r.MX.Errors[0], "Domain is send-only, but mx") {
-		t.Fatalf("mx check for send-only domain with mx pointing to this host: got errors %#v", r.MX.Errors)
+	if len(r.MX.Errors) != 1 || !strings.Contains(r.MX.Errors[0], "Domain has an external MX, but mx") {
+		t.Fatalf("mx check for external MX domain with mx pointing to this host: got errors %#v", r.MX.Errors)
 	}
 	if len(r.MX.Instructions) != 1 || strings.Contains(r.MX.Instructions[0], " MX 10 ") {
-		t.Fatalf("mx instructions for send-only domain: got %#v", r.MX.Instructions)
+		t.Fatalf("mx instructions for external MX domain: got %#v", r.MX.Instructions)
 	}
 	if len(r.SPF.Errors) != 0 || len(r.SPF.Instructions) == 0 || strings.Contains(r.SPF.Instructions[0], " mx ") {
-		t.Fatalf("spf check for send-only domain: got %#v", r.SPF.Result)
+		t.Fatalf("spf check for external MX domain: got %#v", r.SPF.Result)
 	}
 }

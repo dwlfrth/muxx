@@ -13,9 +13,9 @@ import (
 	"github.com/mjl-/mox/mlog"
 )
 
-// Send-only domains have no autoconfig DNS records, so no TLS certificate is
+// External MX domains have no autoconfig DNS records, so no TLS certificate is
 // requested for their autoconfig host name.
-func TestAllowACMEHostsSendOnly(t *testing.T) {
+func TestAllowACMEHostsExternalMX(t *testing.T) {
 	log := mlog.New("mox", nil)
 	shutdown := make(chan struct{})
 	defer close(shutdown)
@@ -38,8 +38,8 @@ func TestAllowACMEHostsSendOnly(t *testing.T) {
 		},
 		Dynamic: config.Dynamic{
 			Domains: map[string]config.Domain{
-				"receive.example":  {Domain: dns.Domain{ASCII: "receive.example"}},
-				"sendonly.example": {Domain: dns.Domain{ASCII: "sendonly.example"}, SendOnly: true},
+				"receive.example":    {Domain: dns.Domain{ASCII: "receive.example"}},
+				"externalmx.example": {Domain: dns.Domain{ASCII: "externalmx.example"}, ExternalMX: true},
 			},
 		},
 	}
@@ -52,7 +52,7 @@ func TestAllowACMEHostsSendOnly(t *testing.T) {
 	if !hosts["autoconfig.receive.example"] {
 		t.Fatalf("missing autoconfig host for regular domain, got %v", hosts)
 	}
-	if hosts["autoconfig.sendonly.example"] {
-		t.Fatalf("got autoconfig host for send-only domain: %v", hosts)
+	if hosts["autoconfig.externalmx.example"] {
+		t.Fatalf("got autoconfig host for external MX domain: %v", hosts)
 	}
 }

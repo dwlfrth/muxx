@@ -13,7 +13,7 @@ links the latest release.
 
 | Feature | Setting | Release |
 |---|---|---|
-| Send-only domains: a domain that only sends email through this server, and never receives it here | `SendOnly` in a domain in `domains.conf` | [muxx-202611210226](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611210226) |
+| External MX domains: a domain that only sends email through this server, and never receives it here | `ExternalMX` in a domain in `domains.conf` | [muxx-202611210226](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611210226) |
 | Leave the server's own private IP address out of the Received header | `HidePrivateReceivedIP` in `muxx.conf` | [muxx-202611211643](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611211643) |
 | Spam filtering and training with rspamd, see [rspamd/README.md](rspamd/README.md) | `Rspamd` section in `muxx.conf` | [muxx-202611232229](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611232229) |
 | rspamd checks without password, so rspamd's greylisting, rate limits, neural network and reputation apply | `CheckURL` in the `Rspamd` section | [latest](https://github.com/dwlfrth/muxx/releases/latest) |

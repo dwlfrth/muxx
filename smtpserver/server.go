@@ -2016,13 +2016,13 @@ func (c *conn) cmdRcpt(p *parser) {
 			xsmtpUserErrorf(smtp.C550MailboxUnavail, smtp.SeAddr1UnknownDestMailbox1, "not accepting email for ip")
 		}
 		c.recipients = append(c.recipients, recipient{fpath, nil, nil})
-	} else if dc, ok := mox.Conf.Domain(fpath.IPDomain.Domain); ok && dc.SendOnly && !dc.Disabled && !Localserve {
-		// Send-only domains don't receive email here, their addresses are all remote.
-		// This is not handled in LookupAddress because addresses at send-only domains are
+	} else if dc, ok := mox.Conf.Domain(fpath.IPDomain.Domain); ok && dc.ExternalMX && !dc.Disabled && !Localserve {
+		// External MX domains don't receive email here, their addresses are all remote.
+		// This is not handled in LookupAddress because addresses at external MX domains are
 		// still used for authorizing message From addresses and logins. Disabled domains
 		// are handled by LookupAddress, with a temporary error.
 		if !c.submission {
-			c.log.Info("smtp recipient for send-only domain", slog.Any("domain", fpath.IPDomain.Domain))
+			c.log.Info("smtp recipient for external MX domain", slog.Any("domain", fpath.IPDomain.Domain))
 			xsmtpUserErrorf(smtp.C550MailboxUnavail, smtp.SeAddr1UnknownDestMailbox1, "not accepting email for domain")
 		}
 		// We'll be delivering this email.

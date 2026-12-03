@@ -563,10 +563,10 @@ test email
 	})
 }
 
-// Test send-only domains: addresses are remote for submission, incoming deliveries
+// Test external MX domains: addresses are remote for submission, incoming deliveries
 // are rejected, and addresses can still be used for login, as message From and
 // SMTP MAIL FROM address, with DKIM signing.
-func TestSendOnly(t *testing.T) {
+func TestExternalMX(t *testing.T) {
 	resolver := dns.MockResolver{
 		A: map[string][]string{
 			"example.org.": {"127.0.0.10"}, // For mx check.
@@ -578,7 +578,7 @@ func TestSendOnly(t *testing.T) {
 	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
 	defer ts.close()
 
-	// Make mox2.example send-only, with DKIM signing. Account mjl has address
+	// Make mox2.example an external MX domain, with DKIM signing. Account mjl has address
 	// mjl@mox2.example.
 	dom, _ := mox.Conf.Domain(dns.Domain{ASCII: "mox2.example"})
 	sel := config.Selector{
@@ -591,14 +591,14 @@ func TestSendOnly(t *testing.T) {
 		Selectors: map[string]config.Selector{"testsel": sel},
 		Sign:      []string{"testsel"},
 	}
-	dom.SendOnly = true
+	dom.ExternalMX = true
 	mox.Conf.Dynamic.Domains["mox2.example"] = dom
 	pubkey := sel.Key.Public().(ed25519.PublicKey)
 	resolver.TXT = map[string][]string{
 		"testsel._domainkey.mox2.example.": {"v=DKIM1;k=ed25519;p=" + base64.StdEncoding.EncodeToString(pubkey)},
 	}
 
-	// Incoming delivery to an address at a send-only domain is rejected, even though
+	// Incoming delivery to an address at an external MX domain is rejected, even though
 	// the address is configured for an account.
 	ts.run(func(client *smtpclient.Client) {
 		mailFrom := "remote@example.org"
@@ -607,13 +607,13 @@ func TestSendOnly(t *testing.T) {
 		cerr := ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SeAddr1UnknownDestMailbox1})
 		// Rejected for the recipient, before the message is transferred.
 		if cerr.Command != "rcptto" {
-			ts.t.Fatalf("incoming delivery to send-only domain rejected at %q, expected at rcptto", cerr.Command)
+			ts.t.Fatalf("incoming delivery to external MX domain rejected at %q, expected at rcptto", cerr.Command)
 		}
 	})
 	ts.checkCount("Inbox", 0)
 
 	ts.submission = true
-	ts.user = "mjl@mox2.example" // Login with address at send-only domain still works.
+	ts.user = "mjl@mox2.example" // Login with address at external MX domain still works.
 	ts.pass = password0
 
 	queueCount := func() int {
@@ -623,21 +623,21 @@ func TestSendOnly(t *testing.T) {
 		return len(msgs)
 	}
 
-	// Submission to addresses at a send-only domain, both configured for an account
+	// Submission to addresses at an external MX domain, both configured for an account
 	// and unknown, are queued for remote delivery, not delivered locally.
 	for _, rcptTo := range []string{"mjl@mox2.example", "unknown@mox2.example"} {
 		n := queueCount()
 		ts.run(func(client *smtpclient.Client) {
 			mailFrom := "mjl@mox.example"
 			err := client.Deliver(ctxbg, mailFrom, rcptTo, int64(len(submitMessage)), strings.NewReader(submitMessage), false, false, false)
-			tcheck(t, err, "submit to send-only domain")
+			tcheck(t, err, "submit to external MX domain")
 		})
 		tcompare(t, queueCount(), n+1)
 		ts.checkCount("Inbox", 0)
 	}
 
-	// Address at send-only domain can be used as SMTP MAIL FROM and message From, and
-	// the message is DKIM-signed for the send-only domain.
+	// Address at external MX domain can be used as SMTP MAIL FROM and message From, and
+	// the message is DKIM-signed for the external MX domain.
 	msg := strings.ReplaceAll(`From: <mjl@mox2.example>
 To: <remote@example.org>
 Subject: test
@@ -647,7 +647,7 @@ test email
 `, "\n", "\r\n")
 	ts.run(func(client *smtpclient.Client) {
 		err := client.Deliver(ctxbg, "mjl@mox2.example", "remote@example.org", int64(len(msg)), strings.NewReader(msg), false, false, false)
-		tcheck(t, err, "submit from send-only domain")
+		tcheck(t, err, "submit from external MX domain")
 	})
 	msgs, err := queue.List(ctxbg, queue.Filter{}, queue.Sort{})
 	tcheck(t, err, "listing queue")
@@ -664,10 +664,10 @@ test email
 	tcompare(t, results[0].Status, dkim.StatusPass)
 	tcompare(t, results[0].Sig.Domain.ASCII, "mox2.example")
 
-	// A send-only domain that is also disabled gets the temporary error for disabled
+	// An external MX domain that is also disabled gets the temporary error for disabled
 	// domains.
 	ddom, _ := mox.Conf.Domain(dns.Domain{ASCII: "disabled.example"})
-	ddom.SendOnly = true
+	ddom.ExternalMX = true
 	mox.Conf.Dynamic.Domains["disabled.example"] = ddom
 	ts.run(func(client *smtpclient.Client) {
 		err := client.Deliver(ctxbg, "mjl@mox.example", "mjl@disabled.example", int64(len(submitMessage)), strings.NewReader(submitMessage), false, false, false)

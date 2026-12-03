@@ -2003,8 +2003,8 @@
 			"Returns": []
 		},
 		{
-			"Name": "DomainSendOnlySave",
-			"Docs": "DomainSendOnlySave saves the SendOnly setting for a domain. A send-only domain\ndoes not receive email on this host.",
+			"Name": "DomainExternalMXSave",
+			"Docs": "DomainExternalMXSave saves the ExternalMX setting for a domain. An external MX domain\ndoes not receive email on this host.",
 			"Params": [
 				{
 					"Name": "domainName",
@@ -2013,7 +2013,7 @@
 					]
 				},
 				{
-					"Name": "sendOnly",
+					"Name": "externalMX",
 					"Typewords": [
 						"bool"
 					]
@@ -3479,7 +3479,7 @@
 					]
 				},
 				{
-					"Name": "SendOnly",
+					"Name": "ExternalMX",
 					"Docs": "",
 					"Typewords": [
 						"bool"
