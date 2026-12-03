@@ -466,7 +466,7 @@ func unptr[T any](l []*T) []T {
 }
 
 // Instruction for checks that are only relevant for domains that receive email.
-const sendOnlyNotApplicable = "Not applicable: domain is send-only, this host does not receive email for the domain."
+const externalMXNotApplicable = "Not applicable: domain has an external MX, this host does not receive email for the domain."
 
 func checkDomain(ctx context.Context, resolver dns.Resolver, dialer *net.Dialer, domainName string) (r CheckResult) {
 	log := pkglog.WithContext(ctx)
@@ -725,9 +725,9 @@ EOF
 			if isUnspecifiedNAT {
 				continue
 			}
-			if domConf.SendOnly {
+			if domConf.ExternalMX {
 				if len(ourIPs) > 0 {
-					addf(&r.MX.Errors, "Domain is send-only, but mx %q points to IPs of this host: %v. Incoming email for the domain is rejected by this host.", mx.Host, ourIPs)
+					addf(&r.MX.Errors, "Domain has an external MX, but mx %q points to IPs of this host: %v. Incoming email for the domain is rejected by this host.", mx.Host, ourIPs)
 				}
 				continue
 			}
@@ -738,9 +738,9 @@ EOF
 			}
 
 		}
-		if domConf.SendOnly {
+		if domConf.ExternalMX {
 			r.MX.Instructions = []string{
-				"Domain is send-only, this host does not receive email for the domain. Ensure the DNS MX records of the domain point to the mail servers that receive email for the domain, not to this host.",
+				"Domain has an external MX, this host does not receive email for the domain. Ensure the DNS MX records of the domain point to the mail servers that receive email for the domain, not to this host.",
 			}
 			return
 		}
@@ -756,9 +756,9 @@ EOF
 		defer logPanic(ctx)
 		defer wg.Done()
 
-		// The MX hosts of send-only domains are other mail servers.
-		if domConf.SendOnly {
-			addf(&r.TLS.Instructions, "%s", sendOnlyNotApplicable)
+		// The MX hosts of external MX domains are other mail servers.
+		if domConf.ExternalMX {
+			addf(&r.TLS.Instructions, "%s", externalMXNotApplicable)
 			return
 		}
 
@@ -862,9 +862,9 @@ EOF
 		defer logPanic(ctx)
 		defer wg.Done()
 
-		// The MX hosts of send-only domains are other mail servers.
-		if domConf.SendOnly {
-			addf(&r.DANE.Instructions, "%s", sendOnlyNotApplicable)
+		// The MX hosts of external MX domains are other mail servers.
+		if domConf.ExternalMX {
+			addf(&r.DANE.Instructions, "%s", externalMXNotApplicable)
 			return
 		}
 
@@ -1033,8 +1033,8 @@ EOF
 			for _, ip := range ips {
 				checkSPFIP(ip)
 			}
-			// The MX hosts of send-only domains are other mail servers.
-			if !isHost && !domConf.SendOnly {
+			// The MX hosts of external MX domains are other mail servers.
+			if !isHost && !domConf.ExternalMX {
 				spfr.Directives = append(spfr.Directives, spf.Directive{Mechanism: "mx"})
 			}
 
@@ -1227,8 +1227,8 @@ EOF
 		defer wg.Done()
 
 		// TLSRPT for the domain is for reporting about incoming email.
-		if !isHost && domConf.SendOnly {
-			addf(&result.Instructions, "%s", sendOnlyNotApplicable)
+		if !isHost && domConf.ExternalMX {
+			addf(&result.Instructions, "%s", externalMXNotApplicable)
 			return
 		}
 
@@ -1319,8 +1319,8 @@ HostTLSRPT:
 		defer logPanic(ctx)
 		defer wg.Done()
 
-		if domConf.SendOnly {
-			addf(&r.MTASTS.Instructions, "%s", sendOnlyNotApplicable)
+		if domConf.ExternalMX {
+			addf(&r.MTASTS.Instructions, "%s", externalMXNotApplicable)
 			return
 		}
 
@@ -1417,8 +1417,8 @@ When enabling MTA-STS, or updating a policy, always update the policy first (thr
 		defer logPanic(ctx)
 		defer wg.Done()
 
-		if domConf.SendOnly {
-			addf(&r.SRVConf.Instructions, "%s", sendOnlyNotApplicable)
+		if domConf.ExternalMX {
+			addf(&r.SRVConf.Instructions, "%s", externalMXNotApplicable)
 			return
 		}
 
@@ -1524,8 +1524,8 @@ When enabling MTA-STS, or updating a policy, always update the policy first (thr
 		defer logPanic(ctx)
 		defer wg.Done()
 
-		if domConf.SendOnly {
-			addf(&r.Autoconf.Instructions, "%s", sendOnlyNotApplicable)
+		if domConf.ExternalMX {
+			addf(&r.Autoconf.Instructions, "%s", externalMXNotApplicable)
 			return
 		}
 
@@ -1573,8 +1573,8 @@ When enabling MTA-STS, or updating a policy, always update the policy first (thr
 		defer logPanic(ctx)
 		defer wg.Done()
 
-		if domConf.SendOnly {
-			addf(&r.Autodiscover.Instructions, "%s", sendOnlyNotApplicable)
+		if domConf.ExternalMX {
+			addf(&r.Autodiscover.Instructions, "%s", externalMXNotApplicable)
 			return
 		}
 
@@ -2862,14 +2862,14 @@ func (Admin) DomainDisabledSave(ctx context.Context, domainName string, disabled
 	xcheckf(ctx, err, "saving disabled setting for domain")
 }
 
-// DomainSendOnlySave saves the SendOnly setting for a domain. A send-only domain
+// DomainExternalMXSave saves the ExternalMX setting for a domain. An external MX domain
 // does not receive email on this host.
-func (Admin) DomainSendOnlySave(ctx context.Context, domainName string, sendOnly bool) {
+func (Admin) DomainExternalMXSave(ctx context.Context, domainName string, externalMX bool) {
 	err := admin.DomainSave(ctx, domainName, func(d *config.Domain) error {
-		d.SendOnly = sendOnly
+		d.ExternalMX = externalMX
 		return nil
 	})
-	xcheckf(ctx, err, "saving send-only setting for domain")
+	xcheckf(ctx, err, "saving external MX setting for domain")
 }
 
 func xparseAddress(ctx context.Context, lp, domain string) smtp.Address {
