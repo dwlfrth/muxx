@@ -86,6 +86,8 @@ release, e.g. `muxx dev (mox v0.0.18-…-531ebb8…)`:
 
     go build -o muxx -ldflags "-X github.com/mjl-/mox/moxvar.Distribution=muxx-dev"
 
+Without the `-ldflags` setting, the result is a plain mox build.
+
 ## Image
 
 Each release is published as a container image for linux/amd64, named after the
@@ -101,7 +103,6 @@ the base image by digest. To build it yourself, from a commit with a muxx tag:
 
     tag=$(git describe --tags --exact-match --match 'muxx-*') &&
       docker build -f Dockerfile.muxx --build-arg DISTRIBUTION=$tag -t muxx:${tag#muxx-} .
-Without the `-ldflags` setting, the result is a plain mox build.
 
 ## Source
 
