@@ -161,16 +161,20 @@ func rspamdAnalyze(ctx context.Context, log mlog.Log, d delivery, mailbox string
 	if errors.Is(err, rspamd.ErrTooOld) {
 		reasonErr = err.Error()
 	}
+	failReason := rspamd.FailureReason(err)
 	if err == nil && result.IsSkipped && (result.Action == "" || result.Action == rspamd.ActionNoAction) {
 		// A skip with a verdict, e.g. for the GTUBE test pattern, is applied below.
 		err = errors.New("rspamd skipped the message without verdict")
 		reasonErr = err.Error()
+		failReason = rspamd.ReasonNoVerdict
 	} else if err == nil && !result.Action.Known() {
 		err = fmt.Errorf("unknown rspamd action %q", result.Action)
 		reasonErr = err.Error()
+		failReason = rspamd.ReasonNoVerdict
 	}
 	if err != nil {
 		rspamd.CheckResult(rspamd.ResultFallback)
+		rspamd.CheckFailed(failReason)
 		log.Errorx("rspamd check failed, mox's own checks decide", err)
 		addReasonText("rspamd: %s, mox's own checks decide", reasonErr)
 		return analysis{}, false

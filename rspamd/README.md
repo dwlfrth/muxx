@@ -417,10 +417,21 @@ refusals.
   muxx builds):
   - `mox_rspamd_check_total{result}`: the action applied, `fallback`, or
     `reused`;
+  - `mox_rspamd_check_failed_total{reason}`: each `fallback` by its reason:
+    `timeout` (`Timeout` reached), `shutdown` (muxx was stopping),
+    `unreachable` (e.g. DNS or connection error), `http` (an error status or a
+    redirect), `tooold`, `noverdict` (skipped without verdict, or an unknown
+    action), `error` (anything else, e.g. an unreadable response);
   - `mox_rspamd_check_duration_seconds`;
   - `mox_rspamd_learn_total{result}`: `ok`, `already`, `refused`, `failed`,
     `dropped`;
+  - `mox_rspamd_learn_failed_total{reason}`: each `failed` by its reason:
+    `timeout`, `unreachable`, `http` or `error` (also when the message could
+    not be read), as for checks;
   - `mox_rspamd_learn_queue_length`.
+
+  Every result and reason listed is on `/metrics` from startup, at 0, so an
+  alert on its increase sees the first one.
 - **Logs.** `rspamd analyzed` with action and score per check; `trained rspamd`
   per learned message at debug level, failures at error level. Each check
   sends muxx's queue ID to rspamd, for matching the two sides.

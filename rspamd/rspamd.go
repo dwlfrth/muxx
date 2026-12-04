@@ -233,13 +233,13 @@ func decodeCheckResult(resp *http.Response, r *Result) error {
 		if err == io.EOF {
 			return errors.New("rspamd: no result part in response")
 		} else if err != nil {
-			return fmt.Errorf("rspamd: reading response: %v", err)
+			return fmt.Errorf("rspamd: reading response: %w", err)
 		}
 		if p.FormName() != "result" {
 			continue
 		}
 		if err := json.NewDecoder(io.LimitReader(p, 4<<20)).Decode(r); err != nil {
-			return fmt.Errorf("rspamd: parsing result: %v", err)
+			return fmt.Errorf("rspamd: parsing result: %w", err)
 		}
 		return nil
 	}
@@ -272,7 +272,7 @@ func Learn(ctx context.Context, conf config.Rspamd, spam bool, deliverTo string,
 			Success bool `json:"success"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&result); err != nil {
-			return fmt.Errorf("rspamd: parsing response: %v", err)
+			return fmt.Errorf("rspamd: parsing response: %w", err)
 		} else if !result.Success {
 			return errors.New("rspamd: learning not successful")
 		}
@@ -429,7 +429,7 @@ func do(ctx context.Context, conf config.Rspamd, baseURL, password, method, path
 	if resp.StatusCode/100 == 3 {
 		resp.Body.Close()
 		cancel()
-		return nil, fmt.Errorf("rspamd: refusing redirect (http status %d) from %s", resp.StatusCode, req.URL)
+		return nil, statusError(fmt.Sprintf("rspamd: refusing redirect (http status %d) from %s", resp.StatusCode, req.URL))
 	}
 	resp.Body = cancelCloser{resp.Body, cancel}
 	return resp, nil
@@ -447,6 +447,12 @@ func (c cancelCloser) Close() error {
 	return err
 }
 
+// statusError is an error status or a redirect from rspamd, for telling it apart
+// in metrics.
+type statusError string
+
+func (e statusError) Error() string { return string(e) }
+
 // responseError returns an error with the status and the error message from the
 // response: rspamd's "error" field, or else a plain-text body of a single line of
 // at most 200 characters. Other content is not used.
@@ -456,10 +462,10 @@ func responseError(resp *http.Response) error {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(buf, &e) == nil && e.Error != "" {
-		return fmt.Errorf("rspamd: http status %d: %s", resp.StatusCode, e.Error)
+		return statusError(fmt.Sprintf("rspamd: http status %d: %s", resp.StatusCode, e.Error))
 	}
 	if s := strings.TrimSpace(string(buf)); s != "" && len(s) <= 200 && !strings.ContainsAny(s, "\r\n") {
-		return fmt.Errorf("rspamd: http status %d: %s", resp.StatusCode, s)
+		return statusError(fmt.Sprintf("rspamd: http status %d: %s", resp.StatusCode, s))
 	}
-	return fmt.Errorf("rspamd: http status %d", resp.StatusCode)
+	return statusError(fmt.Sprintf("rspamd: http status %d", resp.StatusCode))
 }

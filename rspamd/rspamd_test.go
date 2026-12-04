@@ -14,13 +14,17 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
 	"github.com/mjl-/mox/config"
@@ -192,9 +196,15 @@ func TestRedirectRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "refusing redirect") {
 		t.Fatalf("got %v, expected redirect refused", err)
 	}
+	if r := FailureReason(err); r != ReasonHTTP {
+		t.Fatalf("check redirect: reason %q, expected %q", r, ReasonHTTP)
+	}
 	err = Learn(context.Background(), conf, true, "", strings.NewReader(testMsg))
 	if err == nil || !strings.Contains(err.Error(), "refusing redirect") {
 		t.Fatalf("got %v, expected redirect refused", err)
+	}
+	if r := FailureReason(err); r != ReasonHTTP {
+		t.Fatalf("learn redirect: reason %q, expected %q", r, ReasonHTTP)
 	}
 	if n := targetHit.Load(); n != 0 {
 		t.Fatalf("redirect target received %d requests, with the password", n)
@@ -351,6 +361,129 @@ func TestTimeout(t *testing.T) {
 	}
 }
 
+// After Register, each known label value is listed at 0, before anything is
+// counted. Run in a new process: other tests in this package count values.
+func TestRegisterZero(t *testing.T) {
+	if os.Getenv("RSPAMD_TEST_REGISTER_ZERO") == "" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestRegisterZero$", "-test.count=1")
+		cmd.Env = append(os.Environ(), "RSPAMD_TEST_REGISTER_ZERO=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("in new process: %v\n%s", err, out)
+		}
+		return
+	}
+
+	Register()
+	exp := map[string][]string{
+		"mox_rspamd_check_total":        {"no action", "greylist", "add header", "rewrite subject", "soft reject", "reject", "fallback", "reused"},
+		"mox_rspamd_check_failed_total": {"timeout", "shutdown", "unreachable", "http", "tooold", "noverdict", "error"},
+		"mox_rspamd_learn_total":        {"ok", "already", "refused", "failed", "dropped"},
+		"mox_rspamd_learn_failed_total": {"timeout", "unreachable", "http", "error"},
+	}
+	mfs, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	got := map[string][]string{}
+	for _, mf := range mfs {
+		if _, ok := exp[mf.GetName()]; !ok {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			if v := m.GetCounter().GetValue(); v != 0 {
+				t.Fatalf("%s %v: value %v, expected 0", mf.GetName(), m.GetLabel(), v)
+			}
+			for _, lp := range m.GetLabel() {
+				got[mf.GetName()] = append(got[mf.GetName()], lp.GetValue())
+			}
+		}
+	}
+	for name, values := range exp {
+		slices.Sort(values)
+		g := got[name]
+		slices.Sort(g)
+		if !slices.Equal(g, values) {
+			t.Fatalf("%s: listed %q, expected %q", name, g, values)
+		}
+	}
+}
+
+// Each way a check or training fails is counted under its own reason.
+func TestFailureReason(t *testing.T) {
+	// The first path element is the mode, so a slow handler still running does not
+	// share it with the next case.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		mode, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		switch mode {
+		case "slow":
+			time.Sleep(time.Second)
+		case "slowbody":
+			// Headers in time, the body too late: reading the response times out.
+			w.Header().Set("Content-Type", "multipart/form-data; boundary=x")
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			time.Sleep(time.Second)
+		case "redirect":
+			http.Redirect(w, r, "/ok/elsewhere", http.StatusFound)
+		case "notfound":
+			w.WriteHeader(http.StatusNotFound)
+		case "status":
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte(`{"error":"internal"}`))
+		case "garbage":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{}`))
+		}
+	}))
+	defer srv.Close()
+
+	// An address nothing listens on.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	closedURL := "http://" + l.Addr().String()
+	l.Close()
+
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	req := Request{IP: net.ParseIP("192.0.2.1")}
+	for _, tc := range []struct {
+		name, url    string
+		ctx          context.Context
+		check, learn string // Expected reasons.
+	}{
+		{"timeout", srv.URL + "/slow", context.Background(), ReasonTimeout, ReasonTimeout},
+		{"timeout reading response", srv.URL + "/slowbody", context.Background(), ReasonTimeout, ReasonTimeout},
+		{"shutdown", srv.URL + "/ok", canceled, ReasonShutdown, ReasonShutdown},
+		{"unreachable", closedURL, context.Background(), ReasonUnreachable, ReasonUnreachable},
+		{"redirect", srv.URL + "/redirect", context.Background(), ReasonHTTP, ReasonHTTP},
+		{"error status", srv.URL + "/status", context.Background(), ReasonHTTP, ReasonHTTP},
+		{"not found", srv.URL + "/notfound", context.Background(), ReasonTooOld, ReasonHTTP},
+		{"unreadable response", srv.URL + "/garbage", context.Background(), ReasonError, ReasonError},
+	} {
+		conf := config.Rspamd{ControllerURL: tc.url, Timeout: 100 * time.Millisecond}
+		_, err := Check(tc.ctx, conf, req, strings.NewReader(testMsg))
+		if got := FailureReason(err); got != tc.check {
+			t.Fatalf("%s: check failure reason %q, expected %q (err %v)", tc.name, got, tc.check, err)
+		}
+		err = Learn(tc.ctx, conf, true, "", strings.NewReader(testMsg))
+		if got := FailureReason(err); got != tc.learn {
+			t.Fatalf("%s: learn failure reason %q, expected %q (err %v)", tc.name, got, tc.learn, err)
+		}
+	}
+
+	// A failed DNS lookup is unreachable too, also when not wrapped in a dial error.
+	if got := FailureReason(fmt.Errorf("rspamd: %w", &net.DNSError{Err: "no such host", Name: "rspamd.example", IsNotFound: true})); got != ReasonUnreachable {
+		t.Fatalf("dns error: reason %q, expected %q", got, ReasonUnreachable)
+	}
+	if got := FailureReason(nil); got != "" {
+		t.Fatalf("no error: reason %q, expected none", got)
+	}
+}
+
 func TestLearn(t *testing.T) {
 	var status int
 	var body, gotPath, gotDeliverTo string
@@ -502,6 +635,16 @@ func learnCount(t *testing.T, result string) float64 {
 	return m.GetCounter().GetValue()
 }
 
+// learnFailedCount returns the value of the training failure counter for reason.
+func learnFailedCount(t *testing.T, reason string) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := metricLearnFailed.WithLabelValues(reason).Write(&m); err != nil {
+		t.Fatalf("reading metric: %v", err)
+	}
+	return m.GetCounter().GetValue()
+}
+
 // Each outcome of a training job is counted under its own result.
 func TestLearnResults(t *testing.T) {
 	var status int
@@ -516,12 +659,18 @@ func TestLearnResults(t *testing.T) {
 	conf := config.Rspamd{ControllerURL: srv.URL}
 	openMsg := func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(testMsg)), nil }
 
-	check := func(open func() (io.ReadCloser, error), s int, b, expResult string) {
+	// expResult is the result counted; expReason, for failed, the reason counted.
+	check := func(open func() (io.ReadCloser, error), s int, b, expResult, expReason string) {
 		t.Helper()
 		status, body = s, b
 		before := map[string]float64{}
 		for _, r := range []string{learnOK, learnAlready, learnRefused, learnFailed, learnDropped} {
 			before[r] = learnCount(t, r)
+		}
+		reasons := []string{ReasonTimeout, ReasonShutdown, ReasonUnreachable, ReasonHTTP, ReasonTooOld, ReasonNoVerdict, ReasonError}
+		beforeReason := map[string]float64{}
+		for _, r := range reasons {
+			beforeReason[r] = learnFailedCount(t, r)
 		}
 		learnOne(LearnJob{Log: log, Conf: conf, Spam: true, Open: open})
 		for r, n := range before {
@@ -533,15 +682,24 @@ func TestLearnResults(t *testing.T) {
 				t.Fatalf("result %q counted %v, expected %v (expected result %q)", r, got, exp, expResult)
 			}
 		}
+		for r, n := range beforeReason {
+			exp := n
+			if r == expReason {
+				exp++
+			}
+			if got := learnFailedCount(t, r); got != exp {
+				t.Fatalf("failure reason %q counted %v, expected %v (expected reason %q)", r, got, exp, expReason)
+			}
+		}
 	}
-	check(openMsg, http.StatusOK, `{"success":true}`, learnOK)
-	check(openMsg, http.StatusAlreadyReported, `{"error":"<abc> has been already learned as spam, ignore it"}`, learnAlready)
-	check(openMsg, http.StatusNoContent, "", learnRefused)
-	check(openMsg, http.StatusInternalServerError, `{"error":"internal"}`, learnFailed)
-	check(openMsg, http.StatusOK, `{"success":false}`, learnFailed)
-	check(func() (io.ReadCloser, error) { return nil, fmt.Errorf("open: %w", fs.ErrNotExist) }, http.StatusOK, "", learnDropped)
-	check(func() (io.ReadCloser, error) { return nil, errors.New("disk error") }, http.StatusOK, "", learnFailed)
-	check(func() (io.ReadCloser, error) { panic("boom") }, http.StatusOK, "", learnFailed)
+	check(openMsg, http.StatusOK, `{"success":true}`, learnOK, "")
+	check(openMsg, http.StatusAlreadyReported, `{"error":"<abc> has been already learned as spam, ignore it"}`, learnAlready, "")
+	check(openMsg, http.StatusNoContent, "", learnRefused, "")
+	check(openMsg, http.StatusInternalServerError, `{"error":"internal"}`, learnFailed, ReasonHTTP)
+	check(openMsg, http.StatusOK, `{"success":false}`, learnFailed, ReasonError)
+	check(func() (io.ReadCloser, error) { return nil, fmt.Errorf("open: %w", fs.ErrNotExist) }, http.StatusOK, "", learnDropped, "")
+	check(func() (io.ReadCloser, error) { return nil, errors.New("disk error") }, http.StatusOK, "", learnFailed, ReasonError)
+	check(func() (io.ReadCloser, error) { panic("boom") }, http.StatusOK, "", learnFailed, ReasonError)
 }
 
 // With the queue full, a message is dropped and counted.
