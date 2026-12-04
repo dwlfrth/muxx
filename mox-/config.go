@@ -661,19 +661,15 @@ func PrepareStaticConfig(ctx context.Context, log mlog.Log, configFile string, c
 		}
 		// Not quoted in errors, they are secret. Control characters can't be sent in a
 		// header.
-		if strings.ContainsFunc(r.Password, unicode.IsControl) {
-			addErrorf("rspamd: password must not contain control characters")
-		}
-		if strings.ContainsFunc(r.EnablePassword, unicode.IsControl) {
-			addErrorf("rspamd: enable password must not contain control characters")
-		}
-		// HTTP removes spaces at the start and end of a header value, so rspamd would get
-		// another password.
-		if strings.HasPrefix(r.Password, " ") || strings.HasSuffix(r.Password, " ") {
-			addErrorf("rspamd: password must not start or end with a space")
-		}
-		if strings.HasPrefix(r.EnablePassword, " ") || strings.HasSuffix(r.EnablePassword, " ") {
-			addErrorf("rspamd: enable password must not start or end with a space")
+		for _, p := range []struct{ name, pw string }{{"password", r.Password}, {"enable password", r.EnablePassword}} {
+			if strings.ContainsFunc(p.pw, unicode.IsControl) {
+				addErrorf("rspamd: %s must not contain control characters", p.name)
+			}
+			// HTTP removes spaces at the start and end of a header value, so rspamd would get
+			// another password.
+			if strings.HasPrefix(p.pw, " ") || strings.HasSuffix(p.pw, " ") {
+				addErrorf("rspamd: %s must not start or end with a space", p.name)
+			}
 		}
 		if r.Timeout < 0 {
 			addErrorf("rspamd: timeout must not be negative")
