@@ -2440,7 +2440,7 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 		xk := k[len(moxvar.HeaderPrefix()+"Extra-"):]
 		// We don't allow duplicate keys.
 		if _, ok := extra[xk]; ok || len(vl) > 1 {
-			xsmtpUserErrorf(smtp.C554TransactionFailed, smtp.SeMsg6Other0, "duplicate x-mox-extra- key %q", xk)
+			xsmtpUserErrorf(smtp.C554TransactionFailed, smtp.SeMsg6Other0, moxvar.Rename("duplicate x-mox-extra- key %q"), xk)
 		}
 		extra[xk] = vl[len(vl)-1]
 	}
