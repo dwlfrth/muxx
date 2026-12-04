@@ -73,7 +73,7 @@ func learnOne(job LearnJob) {
 			log.Error("unhandled panic while training rspamd", slog.Any("x", x))
 			debug.PrintStack()
 			metrics.PanicInc(metrics.Store)
-			metricLearn.WithLabelValues(learnFailed).Inc()
+			learnFail(ReasonError)
 		}
 	}()
 
@@ -85,7 +85,7 @@ func learnOne(job LearnJob) {
 		return
 	} else if err != nil {
 		log.Errorx("opening message for training rspamd", err, slog.Bool("spam", job.Spam))
-		metricLearn.WithLabelValues(learnFailed).Inc()
+		learnFail(ReasonError)
 		return
 	}
 	defer func() {
@@ -105,12 +105,19 @@ func learnOne(job LearnJob) {
 	case err != nil:
 		result = learnFailed
 	}
-	metricLearn.WithLabelValues(result).Inc()
 	if result == learnFailed {
+		learnFail(FailureReason(err))
 		log.Errorx("training rspamd", err, slog.Bool("spam", job.Spam))
 	} else {
+		metricLearn.WithLabelValues(result).Inc()
 		log.Debugx("trained rspamd", err, slog.Bool("spam", job.Spam), slog.String("result", result))
 	}
+}
+
+// learnFail counts a failed training, in total and by reason.
+func learnFail(reason string) {
+	metricLearn.WithLabelValues(learnFailed).Inc()
+	metricLearnFailed.WithLabelValues(reason).Inc()
 }
 
 // LearnQueueLength returns the number of messages waiting to be sent for training.

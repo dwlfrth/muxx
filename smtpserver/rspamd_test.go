@@ -129,26 +129,31 @@ func TestRspamd(t *testing.T) {
 	mox.Conf.Static.Rspamd = &config.Rspamd{ControllerURL: srv.URL}
 	defer func() { mox.Conf.Static.Rspamd = nil }()
 
-	// checkTotal returns the mox_rspamd_check_total counter for a result, as served
-	// on /metrics.
+	// counter returns the counter name{label=value}, as served on /metrics.
 	rspamd.Register()
-	checkTotal := func(result string) float64 {
+	counter := func(name, label, value string) float64 {
 		t.Helper()
 		mfs, err := prometheus.DefaultGatherer.Gather()
 		tcheck(t, err, "gather metrics")
 		for _, mf := range mfs {
-			if mf.GetName() != "mox_rspamd_check_total" {
+			if mf.GetName() != name {
 				continue
 			}
 			for _, m := range mf.GetMetric() {
 				for _, lp := range m.GetLabel() {
-					if lp.GetName() == "result" && lp.GetValue() == result {
+					if lp.GetName() == label && lp.GetValue() == value {
 						return m.GetCounter().GetValue()
 					}
 				}
 			}
 		}
 		return 0
+	}
+	checkTotal := func(result string) float64 {
+		return counter("mox_rspamd_check_total", "result", result)
+	}
+	checkFailed := func(reason string) float64 {
+		return counter("mox_rspamd_check_failed_total", "reason", reason)
 	}
 	// expCheckTotal checks the counter for result went up by delta since before.
 	expCheckTotal := func(result string, before, delta float64) {
@@ -307,23 +312,38 @@ func TestRspamd(t *testing.T) {
 	expErr(deliver(), true, smtp.C550MailboxUnavail, smtp.SePol7DeliveryUnauth1)
 
 	// Without a usable verdict, mox's own checks decide: these accept the message.
+	// Each is also counted with its reason.
 	for _, tc := range []struct {
-		status        int
-		result, check string
+		status                int
+		result, check, reason string
 	}{
-		{http.StatusOK, verdict("no action", true), "skipped the message without verdict"},
-		{http.StatusInternalServerError, "", "rspamd: unavailable, mox's own checks decide"},
-		{http.StatusNotFound, "", "rspamd 4.1.1 or later is required"},
-		{http.StatusOK, verdict("bogus", false), "unknown rspamd action"},
+		{http.StatusOK, verdict("no action", true), "skipped the message without verdict", rspamd.ReasonNoVerdict},
+		{http.StatusInternalServerError, "", "rspamd: unavailable, mox's own checks decide", rspamd.ReasonHTTP},
+		{http.StatusNotFound, "", "rspamd 4.1.1 or later is required", rspamd.ReasonTooOld},
+		{http.StatusOK, verdict("bogus", false), "unknown rspamd action", rspamd.ReasonNoVerdict},
 	} {
 		fake.set(tc.status, tc.result)
 		n := fake.count()
 		fallback0 := checkTotal(rspamd.ResultFallback)
+		reasons := []string{rspamd.ReasonTimeout, rspamd.ReasonShutdown, rspamd.ReasonUnreachable, rspamd.ReasonHTTP, rspamd.ReasonTooOld, rspamd.ReasonNoVerdict, rspamd.ReasonError}
+		failed0 := map[string]float64{}
+		for _, r := range reasons {
+			failed0[r] = checkFailed(r)
+		}
 		tcheck(t, deliver(), "deliver")
 		if fake.count() != n+1 {
 			t.Fatalf("rspamd not consulted")
 		}
 		expCheckTotal(rspamd.ResultFallback, fallback0, 1)
+		for _, r := range reasons {
+			exp := 0.0
+			if r == tc.reason {
+				exp = 1
+			}
+			if got := checkFailed(r) - failed0[r]; got != exp {
+				t.Fatalf("mox_rspamd_check_failed_total{reason=%q} went up by %v, expected %v", r, got, exp)
+			}
+		}
 		expReason("Inbox", tc.check)
 		expReason("Inbox", "mox's own checks decide")
 		// Details of errors talking to rspamd, such as its URL, are only in the log.
