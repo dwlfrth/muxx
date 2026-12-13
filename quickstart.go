@@ -914,12 +914,10 @@ and check the admin page for the needed DNS records.`)
 
 	// Build config in memory, so we can easily comment out the DNSBLs config.
 	var sb strings.Builder
-	sc.CheckUpdates = true // Commented out below.
 	if err := sconf.WriteDocs(&sb, &sc); err != nil {
 		fatalf("generating static config: %v", err)
 	}
 	confstr := sb.String()
-	confstr = strings.ReplaceAll(confstr, "\nCheckUpdates: true\n", "\n#\n# RECOMMENDED: please enable to stay up to date\n#\n#CheckUpdates: true\n")
 	confstr = strings.ReplaceAll(confstr, "DNSBLs:\n", "#DNSBLs:\n")
 	for _, bl := range public.SMTP.DNSBLs {
 		confstr = strings.ReplaceAll(confstr, "- "+bl+"\n", "#- "+bl+"\n")

@@ -1,4 +1,4 @@
-# The muxx release image, see MUXX.md. A copy of upstream's Dockerfile, with:
+# The muxx release image, see MUXX.md. A copy of mox's Dockerfile, with:
 # the release tag as build variable, git and the repository for the version
 # stamp (see Dockerfile.muxx.dockerignore), the Go version CI tests with, and
 # the muxx names.

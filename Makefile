@@ -50,7 +50,6 @@ install-xshadow:
 
 check:
 	CGO_ENABLED=0 go vet -tags integration
-	CGO_ENABLED=0 go vet -tags website website/website.go
 	CGO_ENABLED=0 go vet -tags link rfc/link.go
 	CGO_ENABLED=0 go vet -tags errata rfc/errata.go
 	CGO_ENABLED=0 go vet -tags xr rfc/xr.go
@@ -58,14 +57,12 @@ check:
 	CGO_ENABLED=0 ineffassign ./...
 	CGO_ENABLED=0 staticcheck ./...
 	CGO_ENABLED=0 staticcheck -tags integration
-	CGO_ENABLED=0 staticcheck -tags website website/website.go
 	CGO_ENABLED=0 staticcheck -tags link rfc/link.go
 	CGO_ENABLED=0 staticcheck -tags errata rfc/errata.go
 	CGO_ENABLED=0 staticcheck -tags xr rfc/xr.go
 
 	CGO_ENABLED=0 go vet -vettool=$$(which xshadow) ./...
 	CGO_ENABLED=0 go vet -tags integration -vettool=$$(which xshadow)
-	CGO_ENABLED=0 go vet -tags website -vettool=$$(which xshadow) website/website.go
 	CGO_ENABLED=0 go vet -tags link -vettool=$$(which xshadow) rfc/link.go
 	CGO_ENABLED=0 go vet -tags errata -vettool=$$(which xshadow) rfc/errata.go
 	CGO_ENABLED=0 go vet -tags xr -vettool=$$(which xshadow) rfc/xr.go
@@ -157,23 +154,11 @@ webaccount/account.js: webaccount/account.ts webaccount/api.ts lib.ts
 
 frontend: node_modules/.bin/tsc webadmin/admin.js webaccount/account.js webmail/webmail.js webmail/msg.js webmail/text.js
 
-install-apidiff:
-	CGO_ENABLED=0 go install golang.org/x/exp/cmd/apidiff@v0.0.0-20231206192017-f3f8817b8deb
-
-genapidiff:
-	./apidiff.sh
-
 fetch-publicsuffixlist:
 	curl https://publicsuffix.org/list/public_suffix_list.dat >publicsuffix/public_suffix_list.txt
 
 docker:
 	docker build -t mox:dev .
-
-docker-release:
-	./docker-release.sh
-
-genwebsite:
-	./genwebsite.sh
 
 buildall:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm go build

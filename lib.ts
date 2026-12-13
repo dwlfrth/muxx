@@ -223,11 +223,11 @@ const style = (x: {[k: string]: string | number}) => { return {_styles: x}}
 const prop = (x: {[k: string]: any}) => { return {_props: x}}
 
 // For builds as a distribution of mox, the version starts with the product name,
-// e.g. "muxx 202611191730 (mox v0.0.18-...)". Versions of plain mox don't contain
-// " (mox ". The format comes from withDistribution in moxvar/distribution.go,
+// e.g. "muxx 202611191730 (v0.0.18-...)". Versions of plain mox don't contain
+// " (". The format comes from withDistribution in moxvar/distribution.go,
 // whose tests pin it.
 const productName = (version: string): string => {
-	if (!version || version.indexOf(' (mox ') < 0) {
+	if (!version || version.indexOf(' (') < 0) {
 		return 'mox'
 	}
 	return version.substring(0, version.indexOf(' '))

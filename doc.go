@@ -18,126 +18,125 @@ any parameters. Followed by the help and usage information for each command.
 
 # Usage
 
-	mox [-config config/mox.conf] [-pedantic] ...
-	mox serve
-	mox quickstart [-skipdial] [-existing-webserver] [-hostname host] $user@domain [$user | $uid]
-	mox stop
-	mox setaccountpassword $account
-	mox setadminpassword
-	mox loglevels [$level [$pkg]]
-	mox queue holdrules list
-	mox queue holdrules add [ruleflags]
-	mox queue holdrules remove $ruleid
-	mox queue list [filtersortflags]
-	mox queue hold [filterflags]
-	mox queue unhold [filterflags]
-	mox queue schedule [filterflags] [-now] $duration
-	mox queue transport [filterflags] $transport
-	mox queue requiretls [filterflags] {yes | no | default}
-	mox queue fail [filterflags]
-	mox queue drop [filterflags]
-	mox queue dump $id
-	mox queue retired list [filtersortflags]
-	mox queue retired print $id
-	mox queue suppress list [-account account]
-	mox queue suppress add $account $address
-	mox queue suppress remove $account $address
-	mox queue suppress lookup [-account account] $address
-	mox queue webhook list [filtersortflags]
-	mox queue webhook schedule [filterflags] $duration
-	mox queue webhook cancel [filterflags]
-	mox queue webhook print $id
-	mox queue webhook retired list [filtersortflags]
-	mox queue webhook retired print $id
-	mox import maildir $accountname $mailboxname $maildir
-	mox import mbox $accountname $mailboxname $mbox
-	mox export maildir [-single] $dstdir $accountpath [$mailbox]
-	mox export mbox [-single] $dstdir $accountpath [$mailbox]
-	mox localserve
-	mox help [$command ...]
-	mox backup $destdir
-	mox verifydata $datadir
-	mox licenses
-	mox config test
-	mox config dnscheck $domain
-	mox config dnsrecords $domain
-	mox config describe-domains >domains.conf
-	mox config describe-static >mox.conf
-	mox config account list
-	mox config account addresses $account
-	mox config account add $account $address
-	mox config account rm $account
-	mox config account disable $account $message
-	mox config account enable $account
-	mox config address add $address $account
-	mox config address rm $address
-	mox config address account $address
-	mox config domain add [-disabled] $domain $account [$localpart]
-	mox config domain rm $domain
-	mox config domain disable $domain
-	mox config domain enable $domain
-	mox config tlspubkey list [$account]
-	mox config tlspubkey get $fingerprint
-	mox config tlspubkey add $address [$name] < cert.pem
-	mox config tlspubkey rm $fingerprint
-	mox config tlspubkey gen $stem
-	mox config alias list $domain
-	mox config alias print $alias
-	mox config alias add $alias@domain $rcpt1@domain ...
-	mox config alias update $alias@domain [-postpublic false|true -listmembers false|true -allowmsgfrom false|true]
-	mox config alias rm $alias@domain
-	mox config alias addaddr $alias@domain $rcpt1@domain ...
-	mox config alias rmaddr $alias@domain $rcpt1@domain ...
-	mox config describe-sendmail >/etc/moxsubmit.conf
-	mox config printservice >mox.service
-	mox config ensureacmehostprivatekeys
-	mox config example [$name]
-	mox admin imapserve $preauthaddress
-	mox checkupdate
-	mox cid $cid
-	mox clientconfig $domain
-	mox dane dial $host:$port
-	mox dane dialmx $domain [$desthost]
-	mox dane makerecord $usage $selector $matchtype [certificate.pem | publickey.pem | privatekey.pem]
-	mox dns lookup [ptr | mx | cname | ips | a | aaaa | ns | txt | srv | tlsa] $name
-	mox dkim gened25519 >$selector._domainkey.$domain.ed25519.privatekey.pkcs8.pem
-	mox dkim genrsa >$selector._domainkey.$domain.rsa2048.privatekey.pkcs8.pem
-	mox dkim lookup $selector $domain
-	mox dkim txt <$selector._domainkey.$domain.key.pkcs8.pem
-	mox dkim verify $messagefile
-	mox dkim sign $messagefile
-	mox dmarc lookup $domain
-	mox dmarc parsereportmsg $messagefile ...
-	mox dmarc verify $remoteip $mailfromaddress $helodomain < messagefile
-	mox dmarc checkreportaddrs $domain
-	mox dnsbl check $zone $ip
-	mox dnsbl checkhealth $zone
-	mox mtasts lookup $domain
-	mox rdap domainage $domain
-	mox retrain [$accountname]
-	mox sendmail [-Fname] [ignoredflags] [-t] [< messagefile]
-	mox smtp dial $host[:$port]
-	mox spf check $domain $ip
-	mox spf lookup $domain
-	mox spf parse $txtrecord
-	mox tlsrpt lookup $domain
-	mox tlsrpt parsereportmsg $messagefile ...
-	mox version
-	mox webapi [$method [$baseurl-with-credentials]
-	mox example [$name]
-	mox bumpuidvalidity $account [$mailbox]
-	mox reassignuids $account [$mailboxid]
-	mox fixuidmeta $account
-	mox fixmsgsize [$account]
-	mox reparse [$account]
-	mox ensureparsed $account
-	mox recalculatemailboxcounts $account
-	mox message parse $messagefile
-	mox reassignthreads [$account]
+	muxx [-config config/muxx.conf] [-pedantic] ...
+	muxx serve
+	muxx quickstart [-skipdial] [-existing-webserver] [-hostname host] $user@domain [$user | $uid]
+	muxx stop
+	muxx setaccountpassword $account
+	muxx setadminpassword
+	muxx loglevels [$level [$pkg]]
+	muxx queue holdrules list
+	muxx queue holdrules add [ruleflags]
+	muxx queue holdrules remove $ruleid
+	muxx queue list [filtersortflags]
+	muxx queue hold [filterflags]
+	muxx queue unhold [filterflags]
+	muxx queue schedule [filterflags] [-now] $duration
+	muxx queue transport [filterflags] $transport
+	muxx queue requiretls [filterflags] {yes | no | default}
+	muxx queue fail [filterflags]
+	muxx queue drop [filterflags]
+	muxx queue dump $id
+	muxx queue retired list [filtersortflags]
+	muxx queue retired print $id
+	muxx queue suppress list [-account account]
+	muxx queue suppress add $account $address
+	muxx queue suppress remove $account $address
+	muxx queue suppress lookup [-account account] $address
+	muxx queue webhook list [filtersortflags]
+	muxx queue webhook schedule [filterflags] $duration
+	muxx queue webhook cancel [filterflags]
+	muxx queue webhook print $id
+	muxx queue webhook retired list [filtersortflags]
+	muxx queue webhook retired print $id
+	muxx import maildir $accountname $mailboxname $maildir
+	muxx import mbox $accountname $mailboxname $mbox
+	muxx export maildir [-single] $dstdir $accountpath [$mailbox]
+	muxx export mbox [-single] $dstdir $accountpath [$mailbox]
+	muxx localserve
+	muxx help [$command ...]
+	muxx backup $destdir
+	muxx verifydata $datadir
+	muxx licenses
+	muxx config test
+	muxx config dnscheck $domain
+	muxx config dnsrecords $domain
+	muxx config describe-domains >domains.conf
+	muxx config describe-static >muxx.conf
+	muxx config account list
+	muxx config account addresses $account
+	muxx config account add $account $address
+	muxx config account rm $account
+	muxx config account disable $account $message
+	muxx config account enable $account
+	muxx config address add $address $account
+	muxx config address rm $address
+	muxx config address account $address
+	muxx config domain add [-disabled] $domain $account [$localpart]
+	muxx config domain rm $domain
+	muxx config domain disable $domain
+	muxx config domain enable $domain
+	muxx config tlspubkey list [$account]
+	muxx config tlspubkey get $fingerprint
+	muxx config tlspubkey add $address [$name] < cert.pem
+	muxx config tlspubkey rm $fingerprint
+	muxx config tlspubkey gen $stem
+	muxx config alias list $domain
+	muxx config alias print $alias
+	muxx config alias add $alias@domain $rcpt1@domain ...
+	muxx config alias update $alias@domain [-postpublic false|true -listmembers false|true -allowmsgfrom false|true]
+	muxx config alias rm $alias@domain
+	muxx config alias addaddr $alias@domain $rcpt1@domain ...
+	muxx config alias rmaddr $alias@domain $rcpt1@domain ...
+	muxx config describe-sendmail >/etc/moxsubmit.conf
+	muxx config printservice >muxx.service
+	muxx config ensureacmehostprivatekeys
+	muxx config example [$name]
+	muxx admin imapserve $preauthaddress
+	muxx cid $cid
+	muxx clientconfig $domain
+	muxx dane dial $host:$port
+	muxx dane dialmx $domain [$desthost]
+	muxx dane makerecord $usage $selector $matchtype [certificate.pem | publickey.pem | privatekey.pem]
+	muxx dns lookup [ptr | mx | cname | ips | a | aaaa | ns | txt | srv | tlsa] $name
+	muxx dkim gened25519 >$selector._domainkey.$domain.ed25519.privatekey.pkcs8.pem
+	muxx dkim genrsa >$selector._domainkey.$domain.rsa2048.privatekey.pkcs8.pem
+	muxx dkim lookup $selector $domain
+	muxx dkim txt <$selector._domainkey.$domain.key.pkcs8.pem
+	muxx dkim verify $messagefile
+	muxx dkim sign $messagefile
+	muxx dmarc lookup $domain
+	muxx dmarc parsereportmsg $messagefile ...
+	muxx dmarc verify $remoteip $mailfromaddress $helodomain < messagefile
+	muxx dmarc checkreportaddrs $domain
+	muxx dnsbl check $zone $ip
+	muxx dnsbl checkhealth $zone
+	muxx mtasts lookup $domain
+	muxx rdap domainage $domain
+	muxx retrain [$accountname]
+	muxx sendmail [-Fname] [ignoredflags] [-t] [< messagefile]
+	muxx smtp dial $host[:$port]
+	muxx spf check $domain $ip
+	muxx spf lookup $domain
+	muxx spf parse $txtrecord
+	muxx tlsrpt lookup $domain
+	muxx tlsrpt parsereportmsg $messagefile ...
+	muxx version
+	muxx webapi [$method [$baseurl-with-credentials]
+	muxx example [$name]
+	muxx bumpuidvalidity $account [$mailbox]
+	muxx reassignuids $account [$mailboxid]
+	muxx fixuidmeta $account
+	muxx fixmsgsize [$account]
+	muxx reparse [$account]
+	muxx ensureparsed $account
+	muxx recalculatemailboxcounts $account
+	muxx message parse $messagefile
+	muxx reassignthreads [$account]
 
-# mox serve
+# muxx serve
 
-Start mox, serving SMTP/IMAP/HTTPS.
+Start muxx, serving SMTP/IMAP/HTTPS.
 
 Incoming email is accepted over SMTP. Email can be retrieved by users using
 IMAP. HTTP listeners are started for the admin/account web interfaces, and for
@@ -146,56 +145,56 @@ requested, other TLS certificates are requested on demand.
 
 Only implemented on unix systems, not Windows.
 
-	usage: mox serve
+	usage: muxx serve
 
-# mox quickstart
+# muxx quickstart
 
-Quickstart generates configuration files and prints instructions to quickly set up a mox instance.
+Quickstart generates configuration files and prints instructions to quickly set up a muxx instance.
 
 Quickstart writes configuration files, prints initial admin and account
 passwords, DNS records you should create. If you run it on Linux it writes a
-systemd service file and prints commands to enable and start mox as service.
+systemd service file and prints commands to enable and start muxx as service.
 
 All output is written to quickstart.log for later reference.
 
-The user or uid is optional, defaults to "mox", and is the user or uid/gid mox
+The user or uid is optional, defaults to "muxx", and is the user or uid/gid muxx
 will run as after initialization.
 
-Quickstart assumes mox will run on the machine you run quickstart on and uses
+Quickstart assumes muxx will run on the machine you run quickstart on and uses
 its host name and public IPs. On many systems the hostname is not a fully
 qualified domain name, but only the first dns "label", e.g. "mail" in case of
 "mail.example.org". If so, quickstart does a reverse DNS lookup to find the
 hostname, and as fallback uses the label plus the domain of the email address
-you specified. Use flag -hostname to explicitly specify the hostname mox will
+you specified. Use flag -hostname to explicitly specify the hostname muxx will
 run on.
 
-Mox is by far easiest to operate if you let it listen on port 443 (HTTPS) and
+Muxx is by far easiest to operate if you let it listen on port 443 (HTTPS) and
 80 (HTTP). TLS will be fully automatic with ACME with Let's Encrypt.
 
-You can run mox along with an existing webserver, but because of MTA-STS and
-autoconfig, you'll need to forward HTTPS traffic for two domains to mox. Run
-"mox quickstart -existing-webserver ..." to generate configuration files and
-instructions for configuring mox along with an existing webserver.
+You can run muxx along with an existing webserver, but because of MTA-STS and
+autoconfig, you'll need to forward HTTPS traffic for two domains to muxx. Run
+"muxx quickstart -existing-webserver ..." to generate configuration files and
+instructions for configuring muxx along with an existing webserver.
 
-But please first consider configuring mox on port 443. It can itself serve
+But please first consider configuring muxx on port 443. It can itself serve
 domains with HTTP/HTTPS, including with automatic TLS with ACME, is easily
 configured through both configuration files and admin web interface, and can act
 as a reverse proxy (and static file server for that matter), so you can forward
 traffic to your existing backend applications. Look for "WebHandlers:" in the
-output of "mox config describe-domains" and see the output of
-"mox config example webhandlers".
+output of "muxx config describe-domains" and see the output of
+"muxx config example webhandlers".
 
-	usage: mox quickstart [-skipdial] [-existing-webserver] [-hostname host] $user@domain [$user | $uid]
+	usage: muxx quickstart [-skipdial] [-existing-webserver] [-hostname host] $user@domain [$user | $uid]
 	  -existing-webserver
-	    	use if a webserver is already running, so mox won't listen on port 80 and 443; you'll have to provide tls certificates/keys, and configure the existing webserver as reverse proxy, forwarding requests to mox.
+	    	use if a webserver is already running, so muxx won't listen on port 80 and 443; you'll have to provide tls certificates/keys, and configure the existing webserver as reverse proxy, forwarding requests to muxx.
 	  -hostname string
-	    	hostname mox will run on, by default the hostname of the machine quickstart runs on; if specified, the IPs for the hostname are configured for the public listener
+	    	hostname muxx will run on, by default the hostname of the machine quickstart runs on; if specified, the IPs for the hostname are configured for the public listener
 	  -skipdial
 	    	skip check for outgoing smtp (port 25) connectivity or for domain age with rdap
 
-# mox stop
+# muxx stop
 
-Shut mox down, giving connections maximum 3 seconds to stop before closing them.
+Shut muxx down, giving connections maximum 3 seconds to stop before closing them.
 
 While shutting down, new IMAP and SMTP connections will get a status response
 indicating temporary unavailability. Existing connections will get a 3 second
@@ -203,9 +202,9 @@ period to finish their transaction and shut down. Under normal circumstances,
 only IMAP has long-living connections, with the IDLE command to get notified of
 new mail deliveries.
 
-	usage: mox stop
+	usage: muxx stop
 
-# mox setaccountpassword
+# muxx setaccountpassword
 
 Set new password an account.
 
@@ -218,22 +217,22 @@ The parameter is an account name, as configured under Accounts in domains.conf
 and as present in the data/accounts/ directory, not a configured email address
 for an account.
 
-	usage: mox setaccountpassword $account
+	usage: muxx setaccountpassword $account
 
-# mox setadminpassword
+# muxx setadminpassword
 
 Set a new admin password, for the web interface.
 
 The password is read from stdin. Its bcrypt hash is stored in a file named
 "adminpasswd" in the configuration directory.
 
-	usage: mox setadminpassword
+	usage: muxx setadminpassword
 
-# mox loglevels
+# muxx loglevels
 
 Print the log levels, or set a new default log level, or a level for the given package.
 
-By default, a single log level applies to all logging in mox. But for each
+By default, a single log level applies to all logging in muxx. But for each
 "pkg", an overriding log level can be configured. Examples of packages:
 smtpserver, smtpclient, queue, imapserver, spf, dkim, dmarc, junk, message,
 etc.
@@ -242,18 +241,18 @@ Specify a pkg and an empty level to clear the configured level for a package.
 
 Valid labels: error, info, debug, trace, traceauth, tracedata.
 
-	usage: mox loglevels [$level [$pkg]]
+	usage: muxx loglevels [$level [$pkg]]
 
-# mox queue holdrules list
+# muxx queue holdrules list
 
 List hold rules for the delivery queue.
 
 Messages submitted to the queue that match a hold rule will be marked as on hold
 and not scheduled for delivery.
 
-	usage: mox queue holdrules list
+	usage: muxx queue holdrules list
 
-# mox queue holdrules add
+# muxx queue holdrules add
 
 Add hold rule for the delivery queue.
 
@@ -261,7 +260,7 @@ Add a hold rule to mark matching newly submitted messages as on hold. Set the
 matching rules with the flags. Don't specify any flags to match all submitted
 messages.
 
-	usage: mox queue holdrules add [ruleflags]
+	usage: muxx queue holdrules add [ruleflags]
 	  -account string
 	    	account submitting the message
 	  -recipientdom string
@@ -269,21 +268,21 @@ messages.
 	  -senderdom string
 	    	sender domain
 
-# mox queue holdrules remove
+# muxx queue holdrules remove
 
 Remove hold rule for the delivery queue.
 
 Remove a hold rule by its id.
 
-	usage: mox queue holdrules remove $ruleid
+	usage: muxx queue holdrules remove $ruleid
 
-# mox queue list
+# muxx queue list
 
 List matching messages in the delivery queue.
 
 Prints the message with its ID, last and next delivery attempts, last error.
 
-	usage: mox queue list [filtersortflags]
+	usage: muxx queue list [filtersortflags]
 	  -account string
 	    	account that queued the message
 	  -asc
@@ -307,14 +306,14 @@ Prints the message with its ID, last and next delivery attempts, last error.
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue hold
+# muxx queue hold
 
 Mark matching messages on hold.
 
 Messages that are on hold are not delivered until marked as off hold again, or
 otherwise handled by the admin.
 
-	usage: mox queue hold [filterflags]
+	usage: muxx queue hold [filterflags]
 	  -account string
 	    	account that queued the message
 	  -from string
@@ -334,14 +333,14 @@ otherwise handled by the admin.
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue unhold
+# muxx queue unhold
 
 Mark matching messages off hold.
 
 Once off hold, messages can be delivered according to their current next
 delivery attempt. See the "queue schedule" command.
 
-	usage: mox queue unhold [filterflags]
+	usage: muxx queue unhold [filterflags]
 	  -account string
 	    	account that queued the message
 	  -from string
@@ -361,7 +360,7 @@ delivery attempt. See the "queue schedule" command.
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue schedule
+# muxx queue schedule
 
 Change next delivery attempt for matching messages.
 
@@ -369,9 +368,9 @@ The next delivery attempt is adjusted by the duration parameter. If the -now
 flag is set, the new delivery attempt is set to the duration added to the
 current time, instead of added to the current scheduled time.
 
-Schedule immediate delivery with "mox queue schedule -now 0".
+Schedule immediate delivery with "muxx queue schedule -now 0".
 
-	usage: mox queue schedule [filterflags] [-now] $duration
+	usage: muxx queue schedule [filterflags] [-now] $duration
 	  -account string
 	    	account that queued the message
 	  -from string
@@ -393,7 +392,7 @@ Schedule immediate delivery with "mox queue schedule -now 0".
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue transport
+# muxx queue transport
 
 Set transport for matching messages.
 
@@ -402,7 +401,7 @@ and common case is direct delivery with SMTP. Messages can get a previously
 configured transport assigned to use for delivery, e.g. using submission to
 another mail server or with connections over a SOCKS proxy.
 
-	usage: mox queue transport [filterflags] $transport
+	usage: muxx queue transport [filterflags] $transport
 	  -account string
 	    	account that queued the message
 	  -from string
@@ -422,7 +421,7 @@ another mail server or with connections over a SOCKS proxy.
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue requiretls
+# muxx queue requiretls
 
 Set TLS requirements for delivery of matching messages.
 
@@ -436,7 +435,7 @@ through other mail servers they will apply their own default TLS policy.
 Value "default" is the default behaviour, currently for unverified opportunistic
 TLS.
 
-	usage: mox queue requiretls [filterflags] {yes | no | default}
+	usage: muxx queue requiretls [filterflags] {yes | no | default}
 	  -account string
 	    	account that queued the message
 	  -from string
@@ -456,7 +455,7 @@ TLS.
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue fail
+# muxx queue fail
 
 Fail delivery of matching messages, delivering DSNs.
 
@@ -464,7 +463,7 @@ Failing a message is handled similar to how delivery is given up after all
 delivery attempts failed. The DSN (delivery status notification) message
 contains a line saying the message was canceled by the admin.
 
-	usage: mox queue fail [filterflags]
+	usage: muxx queue fail [filterflags]
 	  -account string
 	    	account that queued the message
 	  -from string
@@ -484,14 +483,14 @@ contains a line saying the message was canceled by the admin.
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue drop
+# muxx queue drop
 
 Remove matching messages from the queue.
 
 Dangerous operation, this completely removes the message. If you want to store
 the message, use "queue dump" before removing.
 
-	usage: mox queue drop [filterflags]
+	usage: muxx queue drop [filterflags]
 	  -account string
 	    	account that queued the message
 	  -from string
@@ -511,21 +510,21 @@ the message, use "queue dump" before removing.
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue dump
+# muxx queue dump
 
 Dump a message from the queue.
 
 The message is printed to stdout and is in standard internet mail format.
 
-	usage: mox queue dump $id
+	usage: muxx queue dump $id
 
-# mox queue retired list
+# muxx queue retired list
 
 List matching messages in the retired queue.
 
 Prints messages with their ID and results.
 
-	usage: mox queue retired list [filtersortflags]
+	usage: muxx queue retired list [filtersortflags]
 	  -account string
 	    	account that queued the message
 	  -asc
@@ -549,49 +548,49 @@ Prints messages with their ID and results.
 	  -transport value
 	    	transport to use for messages, empty string sets the default behaviour
 
-# mox queue retired print
+# muxx queue retired print
 
 Print a message from the retired queue.
 
 Prints a JSON representation of the information from the retired queue.
 
-	usage: mox queue retired print $id
+	usage: muxx queue retired print $id
 
-# mox queue suppress list
+# muxx queue suppress list
 
 Print addresses in suppression list.
 
-	usage: mox queue suppress list [-account account]
+	usage: muxx queue suppress list [-account account]
 	  -account string
 	    	only show suppression list for this account
 
-# mox queue suppress add
+# muxx queue suppress add
 
 Add address to suppression list for account.
 
-	usage: mox queue suppress add $account $address
+	usage: muxx queue suppress add $account $address
 
-# mox queue suppress remove
+# muxx queue suppress remove
 
 Remove address from suppression list for account.
 
-	usage: mox queue suppress remove $account $address
+	usage: muxx queue suppress remove $account $address
 
-# mox queue suppress lookup
+# muxx queue suppress lookup
 
 Check if address is present in suppression list, for any or specific account.
 
-	usage: mox queue suppress lookup [-account account] $address
+	usage: muxx queue suppress lookup [-account account] $address
 	  -account string
 	    	only check address in specified account
 
-# mox queue webhook list
+# muxx queue webhook list
 
 List matching webhooks in the queue.
 
 Prints list of webhooks, their IDs and basic information.
 
-	usage: mox queue webhook list [filtersortflags]
+	usage: muxx queue webhook list [filtersortflags]
 	  -account string
 	    	account that queued the message/webhook
 	  -asc
@@ -609,7 +608,7 @@ Prints list of webhooks, their IDs and basic information.
 	  -submitted string
 	    	filter by time of submission relative to now, value must start with "<" (before now) or ">" (after now)
 
-# mox queue webhook schedule
+# muxx queue webhook schedule
 
 Change next delivery attempt for matching webhooks.
 
@@ -617,9 +616,9 @@ The next delivery attempt is adjusted by the duration parameter. If the -now
 flag is set, the new delivery attempt is set to the duration added to the
 current time, instead of added to the current scheduled time.
 
-Schedule immediate delivery with "mox queue schedule -now 0".
+Schedule immediate delivery with "muxx queue schedule -now 0".
 
-	usage: mox queue webhook schedule [filterflags] $duration
+	usage: muxx queue webhook schedule [filterflags] $duration
 	  -account string
 	    	account that queued the message/webhook
 	  -event value
@@ -635,11 +634,11 @@ Schedule immediate delivery with "mox queue schedule -now 0".
 	  -submitted string
 	    	filter by time of submission relative to now, value must start with "<" (before now) or ">" (after now)
 
-# mox queue webhook cancel
+# muxx queue webhook cancel
 
 Fail delivery of matching webhooks.
 
-	usage: mox queue webhook cancel [filterflags]
+	usage: muxx queue webhook cancel [filterflags]
 	  -account string
 	    	account that queued the message/webhook
 	  -event value
@@ -653,21 +652,21 @@ Fail delivery of matching webhooks.
 	  -submitted string
 	    	filter by time of submission relative to now, value must start with "<" (before now) or ">" (after now)
 
-# mox queue webhook print
+# muxx queue webhook print
 
 Print details of a webhook from the queue.
 
 The webhook is printed to stdout as JSON.
 
-	usage: mox queue webhook print $id
+	usage: muxx queue webhook print $id
 
-# mox queue webhook retired list
+# muxx queue webhook retired list
 
 List matching webhooks in the retired queue.
 
 Prints list of retired webhooks, their IDs and basic information.
 
-	usage: mox queue webhook retired list [filtersortflags]
+	usage: muxx queue webhook retired list [filtersortflags]
 	  -account string
 	    	account that queued the message/webhook
 	  -asc
@@ -685,23 +684,23 @@ Prints list of retired webhooks, their IDs and basic information.
 	  -submitted string
 	    	filter by time of submission relative to now, value must start with "<" (before now) or ">" (after now)
 
-# mox queue webhook retired print
+# muxx queue webhook retired print
 
 Print details of a webhook from the retired queue.
 
 The retired webhook is printed to stdout as JSON.
 
-	usage: mox queue webhook retired print $id
+	usage: muxx queue webhook retired print $id
 
-# mox import maildir
+# muxx import maildir
 
 Import a maildir into an account.
 
-The mbox/maildir archive is accessed and imported by the running mox process, so
+The mbox/maildir archive is accessed and imported by the running muxx process, so
 it must have access to the archive files. The default suggested systemd service
-file isolates mox from most of the file system, with only the "data/" directory
+file isolates muxx from most of the file system, with only the "data/" directory
 accessible, so you may want to put the mbox/maildir archive files in a
-directory like "data/import/" to make it available to mox.
+directory like "data/import/" to make it available to muxx.
 
 By default, messages will train the junk filter based on their flags and, if
 "automatic junk flags" configuration is set, based on mailbox naming.
@@ -719,19 +718,19 @@ result in duplicate messages.
 Mailbox flags, like "seen", "answered", will be imported. An optional
 dovecot-keywords file can specify additional flags, like Forwarded/Junk/NotJunk.
 
-	usage: mox import maildir $accountname $mailboxname $maildir
+	usage: muxx import maildir $accountname $mailboxname $maildir
 
-# mox import mbox
+# muxx import mbox
 
 Import an mbox into an account.
 
 Using mbox is not recommended, maildir is a better defined format.
 
-The mbox/maildir archive is accessed and imported by the running mox process, so
+The mbox/maildir archive is accessed and imported by the running muxx process, so
 it must have access to the archive files. The default suggested systemd service
-file isolates mox from most of the file system, with only the "data/" directory
+file isolates muxx from most of the file system, with only the "data/" directory
 accessible, so you may want to put the mbox/maildir archive files in a
-directory like "data/import/" to make it available to mox.
+directory like "data/import/" to make it available to muxx.
 
 By default, messages will train the junk filter based on their flags and, if
 "automatic junk flags" configuration is set, based on mailbox naming.
@@ -746,29 +745,29 @@ uploading a zip or tgz file with mbox and/or maildirs.
 Messages are imported even if already present. Importing messages twice will
 result in duplicate messages.
 
-	usage: mox import mbox $accountname $mailboxname $mbox
+	usage: muxx import mbox $accountname $mailboxname $mbox
 
-# mox export maildir
+# muxx export maildir
 
 Export one or all mailboxes from an account in maildir format.
 
-Export bypasses a running mox instance. It opens the account mailbox/message
-database file directly. This may block if a running mox instance also has the
+Export bypasses a running muxx instance. It opens the account mailbox/message
+database file directly. This may block if a running muxx instance also has the
 database open, e.g. for IMAP connections. To export from a running instance, use
 the accounts web page or webmail.
 
-	usage: mox export maildir [-single] $dstdir $accountpath [$mailbox]
+	usage: muxx export maildir [-single] $dstdir $accountpath [$mailbox]
 	  -single
 	    	export single mailbox, without any children. disabled if mailbox isn't specified.
 
-# mox export mbox
+# muxx export mbox
 
 Export messages from one or all mailboxes in an account in mbox format.
 
 Using mbox is not recommended. Maildir is a better format.
 
-Export bypasses a running mox instance. It opens the account mailbox/message
-database file directly. This may block if a running mox instance also has the
+Export bypasses a running muxx instance. It opens the account mailbox/message
+database file directly. This may block if a running muxx instance also has the
 database open, e.g. for IMAP connections. To export from a running instance, use
 the accounts web page or webmail.
 
@@ -776,27 +775,27 @@ For mbox export, "mboxrd" is used where message lines starting with the magic
 "From " string are escaped by prepending a >. All ">*From " are escaped,
 otherwise reconstructing the original could lose a ">".
 
-	usage: mox export mbox [-single] $dstdir $accountpath [$mailbox]
+	usage: muxx export mbox [-single] $dstdir $accountpath [$mailbox]
 	  -single
 	    	export single mailbox, without any children. disabled if mailbox isn't specified.
 
-# mox localserve
+# muxx localserve
 
 Start a local SMTP/IMAP server that accepts all messages, useful when testing/developing software that sends email.
 
-Localserve starts mox with a configuration suitable for local email-related
+Localserve starts muxx with a configuration suitable for local email-related
 software development/testing. It listens for SMTP/Submission(s), IMAP(s) and
 HTTP(s), on the regular port numbers + 1000.
 
 Data is stored in the system user's configuration directory under
-"mox-localserve", e.g. $HOME/.config/mox-localserve/ on linux, but can be
+"muxx-localserve", e.g. $HOME/.config/muxx-localserve/ on linux, but can be
 overridden with the -dir flag. If the directory does not yet exist, it is
 automatically initialized with configuration files, an account with email
 address mox@localhost and password moxmoxmox, and a newly generated self-signed
 TLS certificate.
 
 Incoming messages are delivered as normal, falling back to accepting and
-delivering to the mox account for unknown addresses.
+delivering to the muxx account for unknown addresses.
 Submitted messages are added to the queue, which delivers by ignoring the
 destination servers, always connecting to itself instead.
 
@@ -810,7 +809,7 @@ Recipient addresses with the following localpart suffixes are handled specially:
 If the localpart begins with "mailfrom" or "rcptto", the error is returned
 during those commands instead of during "data".
 
-	usage: mox localserve
+	usage: muxx localserve
 	  -dir string
 	    	configuration storage directory (default "$userconfigdir/mox-localserve")
 	  -initonly
@@ -818,16 +817,16 @@ during those commands instead of during "data".
 	  -ip string
 	    	serve on this ip instead of default 127.0.0.1 and ::1. only used when writing configuration, at first launch.
 
-# mox help
+# muxx help
 
 Prints help about matching commands.
 
 If multiple commands match, they are listed along with the first line of their help text.
 If a single command matches, its usage and full help text is printed.
 
-	usage: mox help [$command ...]
+	usage: muxx help [$command ...]
 
-# mox backup
+# muxx backup
 
 Creates a backup of the config and data directory.
 
@@ -836,7 +835,7 @@ Backup copies the config directory to <destdir>/config, and creates
 and copies other files from the data directory. Empty directories are not
 copied. The backup can then be stored elsewhere for long-term storage, or used
 to fall back to should an upgrade fail. Simply copying files in the data
-directory while mox is running can result in unusable database files.
+directory while muxx is running can result in unusable database files.
 
 Message files never change (they are read-only, though can be removed) and are
 hard-linked so they don't consume additional space. If hardlinking fails, for
@@ -857,24 +856,24 @@ Exit code 0 indicates the backup was successful. A clean successful backup does
 not print any output, but may print warnings. Use the -verbose flag for
 details, including timing.
 
-To restore a backup, first shut down mox, move away the old data directory and
-move an earlier backed up directory in its place, run "mox verifydata
-<datadir>", possibly with the "-fix" option, and restart mox. After the
-restore, you may also want to run "mox bumpuidvalidity" for each account for
+To restore a backup, first shut down muxx, move away the old data directory and
+move an earlier backed up directory in its place, run "muxx verifydata
+<datadir>", possibly with the "-fix" option, and restart muxx. After the
+restore, you may also want to run "muxx bumpuidvalidity" for each account for
 which messages in a mailbox changed, to force IMAP clients to synchronize
 mailbox state.
 
 Before upgrading, to check if the upgrade will likely succeed, first make a
-backup, then use the new mox binary to run "mox verifydata <backupdir>/data".
+backup, then use the new muxx binary to run "muxx verifydata <backupdir>/data".
 This can change the backup files (e.g. upgrade database files, move away
 unrecognized message files), so you should make a new backup before actually
 upgrading.
 
-	usage: mox backup $destdir
+	usage: muxx backup $destdir
 	  -verbose
 	    	print progress
 
-# mox verifydata
+# muxx verifydata
 
 Verify the contents of a data directory, typically of a backup.
 
@@ -888,40 +887,40 @@ Consistency of message/mailbox UID, UIDNEXT and UIDVALIDITY is verified as
 well.
 
 Because verifydata opens the database files, schema upgrades may automatically
-be applied. This can happen if you use a new mox release. It is useful to run
-"mox verifydata" with a new binary before attempting an upgrade, but only on a
-copy of the database files, as made with "mox backup". Before upgrading, make a
-new backup again since "mox verifydata" may have upgraded the database files,
+be applied. This can happen if you use a new muxx release. It is useful to run
+"muxx verifydata" with a new binary before attempting an upgrade, but only on a
+copy of the database files, as made with "muxx backup". Before upgrading, make a
+new backup again since "muxx verifydata" may have upgraded the database files,
 possibly making them potentially no longer readable by the previous version.
 
-	usage: mox verifydata $datadir
+	usage: muxx verifydata $datadir
 	  -fix
 	    	fix fixable problems, such as moving away message files not referenced by their database
 	  -skip-size-check
 	    	skip the check for message size
 
-# mox licenses
+# muxx licenses
 
-Print licenses of mox source code and dependencies.
+Print licenses of muxx source code and dependencies.
 
-	usage: mox licenses
+	usage: muxx licenses
 
-# mox config test
+# muxx config test
 
 Parses and validates the configuration files.
 
 If valid, the command exits with status 0. If not valid, all errors encountered
 are printed.
 
-	usage: mox config test
+	usage: muxx config test
 
-# mox config dnscheck
+# muxx config dnscheck
 
 Check the DNS records with the configuration for the domain, and print any errors/warnings.
 
-	usage: mox config dnscheck $domain
+	usage: muxx config dnscheck $domain
 
-# mox config dnsrecords
+# muxx config dnsrecords
 
 Prints annotated DNS records as zone file that should be created for the domain.
 
@@ -929,44 +928,44 @@ The zone file can be imported into existing DNS software. You should review the
 DNS records, especially if your domain previously/currently has email
 configured.
 
-	usage: mox config dnsrecords $domain
+	usage: muxx config dnsrecords $domain
 
-# mox config describe-domains
+# muxx config describe-domains
 
 Prints an annotated empty configuration for use as domains.conf.
 
 The domains configuration file contains the domains and their configuration,
 and accounts and their configuration. This includes the configured email
-addresses. The mox admin web interface, and the mox command line interface, can
-make changes to this file. Mox automatically reloads this file when it changes.
+addresses. The muxx admin web interface, and the muxx command line interface, can
+make changes to this file. Muxx automatically reloads this file when it changes.
 
 Like the static configuration, the example domains.conf printed by this command
 needs modifications to make it valid.
 
-	usage: mox config describe-domains >domains.conf
+	usage: muxx config describe-domains >domains.conf
 
-# mox config describe-static
+# muxx config describe-static
 
-Prints an annotated empty configuration for use as mox.conf.
+Prints an annotated empty configuration for use as muxx.conf.
 
-The static configuration file cannot be reloaded while mox is running. Mox has
+The static configuration file cannot be reloaded while muxx is running. Muxx has
 to be restarted for changes to the static configuration file to take effect.
 
 This configuration file needs modifications to make it valid. For example, it
 may contain unfinished list items.
 
-	usage: mox config describe-static >mox.conf
+	usage: muxx config describe-static >muxx.conf
 
-# mox config account list
+# muxx config account list
 
 List all accounts.
 
 Each account is printed on a line, with optional additional tab-separated
 information, such as "(disabled)".
 
-	usage: mox config account list
+	usage: muxx config account list
 
-# mox config account addresses
+# muxx config account addresses
 
 List all addresses for an account.
 
@@ -975,18 +974,18 @@ An address starting with an "@" indicate it is a catchall address for the domain
 
 Does not check whether account is disabled.
 
-	usage: mox config account addresses $account
+	usage: muxx config account addresses $account
 
-# mox config account add
+# muxx config account add
 
 Add an account with an email address and reload the configuration.
 
 Email can be delivered to this address/account. A password has to be configured
 explicitly, see the setaccountpassword command.
 
-	usage: mox config account add $account $address
+	usage: muxx config account add $account $address
 
-# mox config account rm
+# muxx config account rm
 
 Remove an account and reload the configuration.
 
@@ -995,9 +994,9 @@ these addresses will be rejected.
 
 All data for the account will be removed.
 
-	usage: mox config account rm $account
+	usage: muxx config account rm $account
 
-# mox config account disable
+# muxx config account disable
 
 Disable login for an account, showing message to users when they try to login.
 
@@ -1007,34 +1006,34 @@ account will still be delivered. No new login sessions are possible.
 Message must be non-empty, ascii-only without control characters including
 newline, and maximum 256 characters because it is used in SMTP/IMAP.
 
-	usage: mox config account disable $account $message
+	usage: muxx config account disable $account $message
 
-# mox config account enable
+# muxx config account enable
 
 Enable login again for an account.
 
 Login attempts by the user no long result in an error message.
 
-	usage: mox config account enable $account
+	usage: muxx config account enable $account
 
-# mox config address add
+# muxx config address add
 
 Adds an address to an account and reloads the configuration.
 
 If address starts with a @ (i.e. a missing localpart), this is a catchall
 address for the domain.
 
-	usage: mox config address add $address $account
+	usage: muxx config address add $address $account
 
-# mox config address rm
+# muxx config address rm
 
 Remove an address and reload the configuration.
 
 Incoming email for this address will be rejected after removing an address.
 
-	usage: mox config address rm $address
+	usage: muxx config address rm $address
 
-# mox config address account
+# muxx config address account
 
 Print the account an address belongs to.
 
@@ -1043,9 +1042,9 @@ looking up the account.
 
 Does not check whether account is disabled.
 
-	usage: mox config address account $address
+	usage: muxx config address account $address
 
-# mox config domain add
+# muxx config domain add
 
 Adds a new domain to the configuration and reloads the configuration.
 
@@ -1057,54 +1056,54 @@ The domain can be created in disabled mode, preventing automatically requesting
 TLS certificates with ACME, and rejecting incoming/outgoing messages involving
 the domain, but allowing further configuration of the domain.
 
-	usage: mox config domain add [-disabled] $domain $account [$localpart]
+	usage: muxx config domain add [-disabled] $domain $account [$localpart]
 	  -disabled
 	    	disable the new domain
 
-# mox config domain rm
+# muxx config domain rm
 
 Remove a domain from the configuration and reload the configuration.
 
 This is a dangerous operation. Incoming email delivery for this domain will be
 rejected.
 
-	usage: mox config domain rm $domain
+	usage: muxx config domain rm $domain
 
-# mox config domain disable
+# muxx config domain disable
 
 Disable a domain and reload the configuration.
 
 This is a dangerous operation. Incoming/outgoing messages involving this domain
 will be rejected.
 
-	usage: mox config domain disable $domain
+	usage: muxx config domain disable $domain
 
-# mox config domain enable
+# muxx config domain enable
 
 Enable a domain and reload the configuration.
 
 Incoming/outgoing messages involving this domain will be accepted again.
 
-	usage: mox config domain enable $domain
+	usage: muxx config domain enable $domain
 
-# mox config tlspubkey list
+# muxx config tlspubkey list
 
 List TLS public keys for TLS client certificate authentication.
 
 If account is absent, the TLS public keys for all accounts are listed.
 
-	usage: mox config tlspubkey list [$account]
+	usage: muxx config tlspubkey list [$account]
 
-# mox config tlspubkey get
+# muxx config tlspubkey get
 
 Get a TLS public key for a fingerprint.
 
 Prints the type, name, account and address for the key, and the certificate in
 PEM format.
 
-	usage: mox config tlspubkey get $fingerprint
+	usage: muxx config tlspubkey get $fingerprint
 
-# mox config tlspubkey add
+# muxx config tlspubkey add
 
 Add a TLS public key to the account of the given address.
 
@@ -1113,17 +1112,17 @@ The public key is read from the certificate.
 The optional name is a human-readable descriptive name of the key. If absent,
 the CommonName from the certificate is used.
 
-	usage: mox config tlspubkey add $address [$name] < cert.pem
+	usage: muxx config tlspubkey add $address [$name] < cert.pem
 	  -no-imap-preauth
 	    	Don't automatically switch new IMAP connections authenticated with this key to "authenticated" state after the TLS handshake. For working around clients that ignore the untagged IMAP PREAUTH response and try to authenticate while already authenticated.
 
-# mox config tlspubkey rm
+# muxx config tlspubkey rm
 
 Remove TLS public key for fingerprint.
 
-	usage: mox config tlspubkey rm $fingerprint
+	usage: muxx config tlspubkey rm $fingerprint
 
-# mox config tlspubkey gen
+# muxx config tlspubkey gen
 
 Generate an ed25519 private key and minimal certificate for use a TLS public key and write to files starting with stem.
 
@@ -1132,29 +1131,29 @@ The certificate is written to $stem.$timestamp.certificate.pem.
 The private key and certificate are also written to
 $stem.$timestamp.ed25519privatekey-certificate.pem.
 
-The certificate can be added to an account with "mox config account tlspubkey add".
+The certificate can be added to an account with "muxx config account tlspubkey add".
 
-The combined file can be used with "mox sendmail".
+The combined file can be used with "muxx sendmail".
 
 The private key is also written to standard error in raw-url-base64-encoded
-form, also for use with "mox sendmail". The fingerprint is written to standard
+form, also for use with "muxx sendmail". The fingerprint is written to standard
 error too, for reference.
 
-	usage: mox config tlspubkey gen $stem
+	usage: muxx config tlspubkey gen $stem
 
-# mox config alias list
+# muxx config alias list
 
 Show aliases (lists) for domain.
 
-	usage: mox config alias list $domain
+	usage: muxx config alias list $domain
 
-# mox config alias print
+# muxx config alias print
 
 Print settings and members of alias (list).
 
-	usage: mox config alias print $alias
+	usage: muxx config alias print $alias
 
-# mox config alias add
+# muxx config alias add
 
 Add new alias (list) with one or more addresses and public posting enabled.
 
@@ -1162,13 +1161,13 @@ An alias is used for delivering incoming email to multiple recipients. If you
 want to add an address to an account, don't use an alias, just add the address
 to the account.
 
-	usage: mox config alias add $alias@domain $rcpt1@domain ...
+	usage: muxx config alias add $alias@domain $rcpt1@domain ...
 
-# mox config alias update
+# muxx config alias update
 
 Update alias (list) configuration.
 
-	usage: mox config alias update $alias@domain [-postpublic false|true -listmembers false|true -allowmsgfrom false|true]
+	usage: muxx config alias update $alias@domain [-postpublic false|true -listmembers false|true -allowmsgfrom false|true]
 	  -allowmsgfrom string
 	    	whether alias address can be used in message from header
 	  -listmembers string
@@ -1176,72 +1175,72 @@ Update alias (list) configuration.
 	  -postpublic string
 	    	whether anyone or only list members can post
 
-# mox config alias rm
+# muxx config alias rm
 
 Remove alias (list).
 
-	usage: mox config alias rm $alias@domain
+	usage: muxx config alias rm $alias@domain
 
-# mox config alias addaddr
+# muxx config alias addaddr
 
 Add addresses to alias (list).
 
-	usage: mox config alias addaddr $alias@domain $rcpt1@domain ...
+	usage: muxx config alias addaddr $alias@domain $rcpt1@domain ...
 
-# mox config alias rmaddr
+# muxx config alias rmaddr
 
 Remove addresses from alias (list).
 
-	usage: mox config alias rmaddr $alias@domain $rcpt1@domain ...
+	usage: muxx config alias rmaddr $alias@domain $rcpt1@domain ...
 
-# mox config describe-sendmail
+# muxx config describe-sendmail
 
-Describe configuration for mox when invoked as sendmail.
+Describe configuration for muxx when invoked as sendmail.
 
-	usage: mox config describe-sendmail >/etc/moxsubmit.conf
+	usage: muxx config describe-sendmail >/etc/moxsubmit.conf
 
-# mox config printservice
+# muxx config printservice
 
-Prints a systemd unit service file for mox.
+Prints a systemd unit service file for muxx.
 
 This is the same file as generated using quickstart. If the systemd service file
-has changed with a newer version of mox, use this command to generate an up to
+has changed with a newer version of muxx, use this command to generate an up to
 date version.
 
-	usage: mox config printservice >mox.service
+	usage: muxx config printservice >muxx.service
 
-# mox config ensureacmehostprivatekeys
+# muxx config ensureacmehostprivatekeys
 
 Ensure host private keys exist for TLS listeners with ACME.
 
-In mox.conf, each listener can have TLS configured. Long-lived private key files
+In muxx.conf, each listener can have TLS configured. Long-lived private key files
 can be specified, which will be used when requesting ACME certificates.
 Configuring these private keys makes it feasible to publish DANE TLSA records
 for the corresponding public keys in DNS, protected with DNSSEC, allowing TLS
 certificate verification without depending on a list of Certificate Authorities
-(CAs). Previous versions of mox did not pre-generate private keys for use with
+(CAs). Previous versions of muxx did not pre-generate private keys for use with
 ACME certificates, but would generate private keys on-demand. By explicitly
 configuring private keys, they will not change automatedly with new
 certificates, and the DNS TLSA records stay valid.
 
-This command looks for listeners in mox.conf with TLS with ACME configured. For
+This command looks for listeners in muxx.conf with TLS with ACME configured. For
 each missing host private key (of type rsa-2048 and ecdsa-p256) a key is written
 to config/hostkeys/. If a certificate exists in the ACME "cache", its private
 key is copied. Otherwise a new private key is generated. Snippets for manually
-updating/editing mox.conf are printed.
+updating/editing muxx.conf are printed.
 
-After running this command, and updating mox.conf, run "mox config dnsrecords"
+After running this command, and updating muxx.conf, run "muxx config dnsrecords"
 for a domain and create the TLSA DNS records it suggests to enable DANE.
 
-	usage: mox config ensureacmehostprivatekeys
+	usage: muxx config ensureacmehostprivatekeys
 
-# mox config example
+# muxx config example
 
 List available config examples, or print a specific example.
 
-	usage: mox config example [$name]
+	usage: muxx config example [$name]
 
-# mox admin imapserve
+# muxx admin imapserve
 
 Initiate a preauthenticated IMAP connection on stdin/stdout.
 
@@ -1253,32 +1252,21 @@ during migrations.
 
 TLS is not possible on the connection, and authentication does not require TLS.
 
-	usage: mox admin imapserve $preauthaddress
+	usage: muxx admin imapserve $preauthaddress
 	  -fd0
 	    	write IMAP to file descriptor 0 (stdin) instead of stdout
 
-# mox checkupdate
-
-Check if a newer version of mox is available.
-
-A single DNS TXT lookup to _updates.xmox.nl tells if a new version is
-available. If so, a changelog is fetched from https://updates.xmox.nl, and the
-individual entries verified with a builtin public key. The changelog is
-printed.
-
-	usage: mox checkupdate
-
-# mox cid
+# muxx cid
 
 Turn an ID from a Received header into a cid, for looking up in logs.
 
-A cid is essentially a connection counter initialized when mox starts. Each log
-line contains a cid. Received headers added by mox contain a unique ID that can
-be decrypted to a cid by admin of a mox instance only.
+A cid is essentially a connection counter initialized when muxx starts. Each log
+line contains a cid. Received headers added by muxx contain a unique ID that can
+be decrypted to a cid by admin of a muxx instance only.
 
-	usage: mox cid $cid
+	usage: muxx cid $cid
 
-# mox clientconfig
+# muxx clientconfig
 
 Print the configuration for email clients for a domain.
 
@@ -1290,20 +1278,20 @@ connection with STARTTLS). For IMAP, the port with TLS is 993 and without is
 Without TLS/STARTTLS, passwords are sent in clear text, which should only be
 configured over otherwise secured connections, like a VPN.
 
-	usage: mox clientconfig $domain
+	usage: muxx clientconfig $domain
 
-# mox dane dial
+# muxx dane dial
 
 Dial the address using TLS with certificate verification using DANE.
 
 Data is copied between connection and stdin/stdout until either side closes the
 connection.
 
-	usage: mox dane dial $host:$port
+	usage: muxx dane dial $host:$port
 	  -usages string
 	    	allowed usages for dane, comma-separated list (default "pkix-ta,pkix-ee,dane-ta,dane-ee")
 
-# mox dane dialmx
+# muxx dane dialmx
 
 Connect to MX server for domain using STARTTLS verified with DANE.
 
@@ -1325,11 +1313,11 @@ either side closes the connection.
 This command follows the same logic as delivery attempts made from the queue,
 sharing most of its code.
 
-	usage: mox dane dialmx $domain [$desthost]
+	usage: muxx dane dialmx $domain [$desthost]
 	  -ehlohostname string
 	    	hostname to send in smtp ehlo command (default "localhost")
 
-# mox dane makerecord
+# muxx dane makerecord
 
 Print TLSA record for given certificate/key and parameters.
 
@@ -1349,9 +1337,9 @@ record. In case of selector "cert", a certificate is required. Otherwise the
 "subject public key info" (spki) of the first certificate or public or private
 key (pkcs#8, pkcs#1 or ec private key) is used.
 
-	usage: mox dane makerecord $usage $selector $matchtype [certificate.pem | publickey.pem | privatekey.pem]
+	usage: muxx dane makerecord $usage $selector $matchtype [certificate.pem | publickey.pem | privatekey.pem]
 
-# mox dns lookup
+# muxx dns lookup
 
 Lookup DNS name of given type.
 
@@ -1359,14 +1347,14 @@ Lookup always prints whether the response was DNSSEC-protected.
 
 Examples:
 
-mox dns lookup ptr 1.1.1.1
-mox dns lookup mx xmox.nl
-mox dns lookup txt _dmarc.xmox.nl.
-mox dns lookup tlsa _25._tcp.xmox.nl
+muxx dns lookup ptr 1.1.1.1
+muxx dns lookup mx xmox.nl
+muxx dns lookup txt _dmarc.xmox.nl.
+muxx dns lookup tlsa _25._tcp.xmox.nl
 
-	usage: mox dns lookup [ptr | mx | cname | ips | a | aaaa | ns | txt | srv | tlsa] $name
+	usage: muxx dns lookup [ptr | mx | cname | ips | a | aaaa | ns | txt | srv | tlsa] $name
 
-# mox dkim gened25519
+# muxx dkim gened25519
 
 Generate a new ed25519 key for use with DKIM.
 
@@ -1375,32 +1363,32 @@ strength. This is convenient because of maximum DNS message sizes. At the time
 of writing, not many mail servers appear to support ed25519 DKIM keys though,
 so it is recommended to sign messages with both RSA and ed25519 keys.
 
-	usage: mox dkim gened25519 >$selector._domainkey.$domain.ed25519.privatekey.pkcs8.pem
+	usage: muxx dkim gened25519 >$selector._domainkey.$domain.ed25519.privatekey.pkcs8.pem
 
-# mox dkim genrsa
+# muxx dkim genrsa
 
 Generate a new 2048 bit RSA private key for use with DKIM.
 
 The generated file is in PEM format, and has a comment it is generated for use
-with DKIM, by mox.
+with DKIM, by muxx.
 
-	usage: mox dkim genrsa >$selector._domainkey.$domain.rsa2048.privatekey.pkcs8.pem
+	usage: muxx dkim genrsa >$selector._domainkey.$domain.rsa2048.privatekey.pkcs8.pem
 
-# mox dkim lookup
+# muxx dkim lookup
 
 Lookup and print the DKIM record for the selector at the domain.
 
-	usage: mox dkim lookup $selector $domain
+	usage: muxx dkim lookup $selector $domain
 
-# mox dkim txt
+# muxx dkim txt
 
 Print a DKIM DNS TXT record with the public key derived from the private key read from stdin.
 
 The DNS should be configured as a TXT record at $selector._domainkey.$domain.
 
-	usage: mox dkim txt <$selector._domainkey.$domain.key.pkcs8.pem
+	usage: muxx dkim txt <$selector._domainkey.$domain.key.pkcs8.pem
 
-# mox dkim verify
+# muxx dkim verify
 
 Verify the DKIM signatures in a message and print the results.
 
@@ -1409,9 +1397,9 @@ of older messages may fail because the DNS records have been removed or changed
 by now, or because the signature header may have specified an expiration time
 that was passed.
 
-	usage: mox dkim verify $messagefile
+	usage: muxx dkim verify $messagefile
 
-# mox dkim sign
+# muxx dkim sign
 
 Sign a message, adding DKIM-Signature headers based on the domain in the From header.
 
@@ -1419,15 +1407,15 @@ The message is parsed, the domain looked up in the configuration files, and
 DKIM-Signature headers generated. The message is printed with the DKIM-Signature
 headers prepended.
 
-	usage: mox dkim sign $messagefile
+	usage: muxx dkim sign $messagefile
 
-# mox dmarc lookup
+# muxx dmarc lookup
 
 Lookup dmarc policy for domain, a DNS TXT record at _dmarc.<domain>, validate and print it.
 
-	usage: mox dmarc lookup $domain
+	usage: muxx dmarc lookup $domain
 
-# mox dmarc parsereportmsg
+# muxx dmarc parsereportmsg
 
 Parse a DMARC report from an email message, and print its extracted details.
 
@@ -1437,9 +1425,9 @@ domain in a From header. This may or may not be legatimate email. DMARC reports
 contain summaries of evaluations of DMARC and DKIM/SPF, which can help
 understand email deliverability problems.
 
-	usage: mox dmarc parsereportmsg $messagefile ...
+	usage: muxx dmarc parsereportmsg $messagefile ...
 
-# mox dmarc verify
+# muxx dmarc verify
 
 Parse an email message and evaluate it against the DMARC policy of the domain in the From-header.
 
@@ -1451,9 +1439,9 @@ For DSN messages, that address may be empty. The helo domain was specified at
 the beginning of the SMTP transaction that delivered the message. These values
 can be found in message headers.
 
-	usage: mox dmarc verify $remoteip $mailfromaddress $helodomain < messagefile
+	usage: muxx dmarc verify $remoteip $mailfromaddress $helodomain < messagefile
 
-# mox dmarc checkreportaddrs
+# muxx dmarc checkreportaddrs
 
 For each reporting address in the domain's DMARC record, check if it has opted into receiving reports (if needed).
 
@@ -1463,27 +1451,27 @@ and that of the report destination address do not match, the destination
 address must opt-in to receiving DMARC reports by creating a DMARC record at
 <dmarcdomain>._report._dmarc.<reportdestdomain>.
 
-	usage: mox dmarc checkreportaddrs $domain
+	usage: muxx dmarc checkreportaddrs $domain
 
-# mox dnsbl check
+# muxx dnsbl check
 
 Test if IP is in the DNS blocklist of the zone, e.g. bl.spamcop.net.
 
 If the IP is in the blocklist, an explanation is printed. This is typically a
 URL with more information.
 
-	usage: mox dnsbl check $zone $ip
+	usage: muxx dnsbl check $zone $ip
 
-# mox dnsbl checkhealth
+# muxx dnsbl checkhealth
 
 Check the health of the DNS blocklist represented by zone, e.g. bl.spamcop.net.
 
 The health of a DNS blocklist can be checked by querying for 127.0.0.1 and
 127.0.0.2. The second must and the first must not be present.
 
-	usage: mox dnsbl checkhealth $zone
+	usage: muxx dnsbl checkhealth $zone
 
-# mox mtasts lookup
+# muxx mtasts lookup
 
 Lookup the MTASTS record and policy for the domain.
 
@@ -1494,9 +1482,9 @@ fetched at https://mta-sts.<domain>/.well-known/mta-sts.txt. The policy
 specifies the mode (enforce, testing, none), which MX servers support TLS and
 should be used, and how long the policy can be cached.
 
-	usage: mox mtasts lookup $domain
+	usage: muxx mtasts lookup $domain
 
-# mox rdap domainage
+# muxx rdap domainage
 
 Lookup the age of domain in RDAP based on latest registration.
 
@@ -1512,25 +1500,25 @@ On each invocation, a bootstrap file with a list of registries (of top-level
 domains) is retrieved, without caching. Do not run this command too often with
 automation.
 
-	usage: mox rdap domainage $domain
+	usage: muxx rdap domainage $domain
 
-# mox retrain
+# muxx retrain
 
 Recreate and retrain the junk filter for the account or all accounts.
 
 Useful after having made changes to the junk filter configuration, or if the
 implementation has changed.
 
-	usage: mox retrain [$accountname]
+	usage: muxx retrain [$accountname]
 
-# mox sendmail
+# muxx sendmail
 
 Sendmail is a drop-in replacement for /usr/sbin/sendmail to deliver emails sent by unix processes like cron.
 
 If invoked as "sendmail", it will act as sendmail for sending messages. Its
 intention is to let processes like cron send emails. Messages are submitted to
 an actual mail server over SMTP. The destination mail server and credentials are
-configured in /etc/moxsubmit.conf, see mox config describe-sendmail. The From
+configured in /etc/moxsubmit.conf, see muxx config describe-sendmail. The From
 message header is rewritten to the configured address. When the addressee
 appears to be a local user, because without @, the message is sent to the
 configured default address.
@@ -1547,16 +1535,16 @@ removed and the addresses do not receive the email.
 binary should be setgid that group:
 
 	groupadd moxsubmit
-	install -m 2755 -o root -g moxsubmit mox /usr/sbin/sendmail
+	install -m 2755 -o root -g moxsubmit muxx /usr/sbin/sendmail
 	touch /etc/moxsubmit.conf
 	chown root:moxsubmit /etc/moxsubmit.conf
 	chmod 640 /etc/moxsubmit.conf
 	# edit /etc/moxsubmit.conf
 
 
-	usage: mox sendmail [-Fname] [ignoredflags] [-t] [< messagefile]
+	usage: muxx sendmail [-Fname] [ignoredflags] [-t] [< messagefile]
 
-# mox smtp dial
+# muxx smtp dial
 
 Dial the address, initialize the SMTP session, including using STARTTLS to enable TLS if the server supports it.
 
@@ -1570,10 +1558,10 @@ issues.
 
 No MTA-STS or DANE verification is done.
 
-Hint: Use "mox -loglevel trace smtp dial ..." to see the protocol messages
+Hint: Use "muxx -loglevel trace smtp dial ..." to see the protocol messages
 exchanged during connection set up.
 
-	usage: mox smtp dial $host[:$port]
+	usage: muxx smtp dial $host[:$port]
 	  -ehlohostname string
 	    	our hostname to use during the SMTP EHLO command
 	  -forcetls
@@ -1601,7 +1589,7 @@ exchanged during connection set up.
 	  -tlsversionmin string
 	    	minimum TLS version, empty value uses TLS stack default; values: tls1.2, etc.
 
-# mox spf check
+# muxx spf check
 
 Check the status of IP for the policy published in DNS for the domain.
 
@@ -1610,21 +1598,21 @@ between. If not allowed, an explanation may be provided by the policy. If so,
 the explanation is printed. The SPF mechanism that matched (if any) is also
 printed.
 
-	usage: mox spf check $domain $ip
+	usage: muxx spf check $domain $ip
 
-# mox spf lookup
+# muxx spf lookup
 
 Lookup the SPF record for the domain and print it.
 
-	usage: mox spf lookup $domain
+	usage: muxx spf lookup $domain
 
-# mox spf parse
+# muxx spf parse
 
 Parse the record as SPF record. If valid, nothing is printed.
 
-	usage: mox spf parse $txtrecord
+	usage: muxx spf parse $txtrecord
 
-# mox tlsrpt lookup
+# muxx tlsrpt lookup
 
 Lookup the TLSRPT record for the domain.
 
@@ -1633,55 +1621,55 @@ connectivity should be sent. Mail servers attempting delivery to our domain
 should attempt to use TLS. TLSRPT lets them report how many connection
 successfully used TLS, and how what kind of errors occurred otherwise.
 
-	usage: mox tlsrpt lookup $domain
+	usage: muxx tlsrpt lookup $domain
 
-# mox tlsrpt parsereportmsg
+# muxx tlsrpt parsereportmsg
 
 Parse and print the TLSRPT in the message.
 
 The report is printed in formatted JSON.
 
-	usage: mox tlsrpt parsereportmsg $messagefile ...
+	usage: muxx tlsrpt parsereportmsg $messagefile ...
 
-# mox version
+# muxx version
 
-Prints this mox version.
+Prints this muxx version.
 
-	usage: mox version
+	usage: muxx version
 
-# mox webapi
+# muxx webapi
 
 Lists available methods, prints request/response parameters for method, or calls a method with a request read from standard input.
 
-	usage: mox webapi [$method [$baseurl-with-credentials]
+	usage: muxx webapi [$method [$baseurl-with-credentials]
 
-# mox example
+# muxx example
 
 List available examples, or print a specific example.
 
-	usage: mox example [$name]
+	usage: muxx example [$name]
 
-# mox bumpuidvalidity
+# muxx bumpuidvalidity
 
 Change the IMAP UID validity of the mailbox, causing IMAP clients to refetch messages.
 
 This can be useful after manually repairing metadata about the account/mailbox.
 
-Opens account database file directly. Ensure mox does not have the account
+Opens account database file directly. Ensure muxx does not have the account
 open, or is not running.
 
-	usage: mox bumpuidvalidity $account [$mailbox]
+	usage: muxx bumpuidvalidity $account [$mailbox]
 
-# mox reassignuids
+# muxx reassignuids
 
 Reassign UIDs in one mailbox or all mailboxes in an account and bump UID validity, causing IMAP clients to refetch messages.
 
-Opens account database file directly. Ensure mox does not have the account
+Opens account database file directly. Ensure muxx does not have the account
 open, or is not running.
 
-	usage: mox reassignuids $account [$mailboxid]
+	usage: muxx reassignuids $account [$mailboxid]
 
-# mox fixuidmeta
+# muxx fixuidmeta
 
 Fix inconsistent UIDVALIDITY and UIDNEXT in messages/mailboxes/account.
 
@@ -1693,42 +1681,42 @@ Each mailbox has a UIDVALIDITY sequence number, which should always be lower
 than the per-account next UIDVALIDITY to use. If it is not, the account next
 UIDVALIDITY is updated.
 
-Opens account database file directly. Ensure mox does not have the account
+Opens account database file directly. Ensure muxx does not have the account
 open, or is not running.
 
-	usage: mox fixuidmeta $account
+	usage: muxx fixuidmeta $account
 
-# mox fixmsgsize
+# muxx fixmsgsize
 
 Ensure message sizes in the database matching the sum of the message prefix length and on-disk file size.
 
 Messages with an inconsistent size are also parsed again.
 
-If an inconsistency is found, you should probably also run "mox
+If an inconsistency is found, you should probably also run "muxx
 bumpuidvalidity" on the mailboxes or entire account to force IMAP clients to
 refetch messages.
 
-	usage: mox fixmsgsize [$account]
+	usage: muxx fixmsgsize [$account]
 
-# mox reparse
+# muxx reparse
 
 Parse all messages in the account or all accounts again.
 
-Can be useful after upgrading mox with improved message parsing. Messages are
+Can be useful after upgrading muxx with improved message parsing. Messages are
 parsed in batches, so other access to the mailboxes/messages are not blocked
 while reparsing all messages.
 
-	usage: mox reparse [$account]
+	usage: muxx reparse [$account]
 
-# mox ensureparsed
+# muxx ensureparsed
 
 Ensure messages in the database have a pre-parsed MIME form in the database.
 
-	usage: mox ensureparsed $account
+	usage: muxx ensureparsed $account
 	  -all
 	    	store new parsed message for all messages
 
-# mox recalculatemailboxcounts
+# muxx recalculatemailboxcounts
 
 Recalculate message counts for all mailboxes in the account, and total message size for quota.
 
@@ -1738,17 +1726,17 @@ the mailbox, and the total message size for the account. In case of a bug in
 this accounting, the numbers could become incorrect. This command will find, fix
 and print them.
 
-	usage: mox recalculatemailboxcounts $account
+	usage: muxx recalculatemailboxcounts $account
 
-# mox message parse
+# muxx message parse
 
 Parse message, print JSON representation.
 
-	usage: mox message parse $messagefile
+	usage: muxx message parse $messagefile
 	  -smtputf8
 	    	check if message needs smtputf8
 
-# mox reassignthreads
+# muxx reassignthreads
 
 Reassign message threads.
 
@@ -1780,7 +1768,7 @@ message is deleted in the future, the message can still be linked to the earlier
 ancestors. If the direct parent already wasn't available while matching, this is
 stored as the message having a "missing link" to its stored ancestors.
 
-	usage: mox reassignthreads [$account]
+	usage: muxx reassignthreads [$account]
 */
 package main
 

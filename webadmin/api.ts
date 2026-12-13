@@ -2003,15 +2003,6 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
 	}
 
-	// CheckUpdatesEnabled returns whether checking for updates is enabled.
-	async CheckUpdatesEnabled(): Promise<boolean> {
-		const fn: string = "CheckUpdatesEnabled"
-		const paramTypes: string[][] = []
-		const returnTypes: string[][] = [["bool"]]
-		const params: any[] = []
-		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as boolean
-	}
-
 	// RspamdStatus returns the status of rspamd.
 	async RspamdStatus(): Promise<RspamdStatus> {
 		const fn: string = "RspamdStatus"

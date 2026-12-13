@@ -98,7 +98,7 @@ jobs:
       run: |
         version=$(docker run --rm muxx:check /bin/muxx version | head -1)
         echo "$version"
-        echo "$version" | grep -q "^muxx ${DISTRIBUTION#muxx-} (mox " || { echo "version does not name the release" >&2; exit 1; }
+        echo "$version" | grep -q "^muxx ${DISTRIBUTION#muxx-} (" || { echo "version does not name the release" >&2; exit 1; }
         if echo "$version" | grep -q '+dirty'; then echo "version stamp reports local changes" >&2; exit 1; fi
 
     - if: steps.release.outputs.push == 'true'

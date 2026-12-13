@@ -41,7 +41,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 
 	# Directory where all data is stored, e.g. queue, accounts and messages, ACME TLS
 	# certs/keys. If this is a relative path, it is relative to the directory of
-	# mox.conf.
+	# muxx.conf.
 	DataDir:
 
 	# Default log level, one of: error, info, debug, trace, traceauth, tracedata.
@@ -56,23 +56,21 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	PackageLogLevels:
 		x:
 
-	# User to switch to after binding to all sockets as root. Default: mox. If the
+	# User to switch to after binding to all sockets as root. Default: muxx. If the
 	# value is not a known user, it is parsed as integer and used as uid and gid.
 	# (optional)
 	User:
 
 	# If true, do not automatically fix file permissions when starting up. By default,
-	# mox will ensure reasonable owner/permissions on the working, data and config
-	# directories (and files), and mox binary (if present). (optional)
+	# muxx will ensure reasonable owner/permissions on the working, data and config
+	# directories (and files), and muxx binary (if present). (optional)
 	NoFixPermissions: false
 
 	# Full hostname of system, e.g. mail.<domain>
 	Hostname:
 
-	# If enabled, a single DNS TXT lookup of _updates.xmox.nl is done every 24h to
-	# check for a new release. Each time a new release is found, a changelog is
-	# fetched from https://updates.xmox.nl/changelog and delivered to the postmaster
-	# mailbox. (optional)
+	# Ignored: there is no update check. Kept so that configuration files that set it
+	# still load. (optional)
 	CheckUpdates: false
 
 	# In pedantic mode protocol violations (that happen in the wild) for SMTP/IMAP/etc
@@ -138,7 +136,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				# File containing the base64url-encoded key used to sign account requests with
 				# external account binding. The ACME provider will verify the account request is
 				# correctly signed by the key. File is evaluated relative to the directory of
-				# mox.conf.
+				# muxx.conf.
 				KeyFile:
 
 	# File containing hash of admin password, for authentication in the web admin
@@ -155,7 +153,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		x:
 
 			# Use 0.0.0.0 to listen on all IPv4 and/or :: to listen on all IPv6 addresses, but
-			# it is better to explicitly specify the IPs you want to use for email, as mox
+			# it is better to explicitly specify the IPs you want to use for email, as muxx
 			# will make sure outgoing connections will only be made from one of those IPs. If
 			# both outgoing IPv4 and IPv6 connectivity is possible, and only one family has
 			# explicitly configured addresses, both address families are still used for
@@ -189,7 +187,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				ACME:
 
 				# Keys and certificates to use for this listener. The files are opened by the
-				# privileged root process and passed to the unprivileged mox process, so no
+				# privileged root process and passed to the unprivileged muxx process, so no
 				# special permissions are required on the files. If the private key will not be
 				# replaced when refreshing certificates, also consider adding the private key to
 				# HostPrivateKeyFiles and configuring DANE TLSA DNS records. (optional)
@@ -296,7 +294,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				# Layer Protocol Negotiation allows clients to request a specific protocol from
 				# the server as part of the TLS connection setup. When this setting is enabled and
 				# a client requests the 'smtp' protocol after TLS, it will be able to talk SMTP to
-				# Mox on port 443. This is meant to be useful as a censorship circumvention
+				# Muxx on port 443. This is meant to be useful as a censorship circumvention
 				# technique for Delta Chat. (optional)
 				EnabledOnHTTPS: false
 
@@ -325,7 +323,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				# Protocol Negotiation allows clients to request a specific protocol from the
 				# server as part of the TLS connection setup. When this setting is enabled and a
 				# client requests the 'imap' protocol after TLS, it will be able to talk IMAP to
-				# Mox on port 443. This is meant to be useful as a censorship circumvention
+				# Muxx on port 443. This is meant to be useful as a censorship circumvention
 				# technique for Delta Chat. (optional)
 				EnabledOnHTTPS: false
 
@@ -366,7 +364,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 			# Admin web interface, for managing domains, accounts, etc. Default path is
 			# /admin/. Preferably only enable on non-public IPs. Hint: use 'ssh -L
 			# 8080:localhost:80 you@yourmachine' and open http://localhost:8080/admin/, or set
-			# up a tunnel (e.g. WireGuard) and add its IP to the mox 'internal' listener.
+			# up a tunnel (e.g. WireGuard) and add its IP to the muxx 'internal' listener.
 			# (optional)
 			AdminHTTP:
 				Enabled: false
@@ -474,7 +472,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				# Default 8010. (optional)
 				Port: 0
 
-			# Serve /debug/pprof/ for profiling a running mox instance. Do not enable this on
+			# Serve /debug/pprof/ for profiling a running muxx instance. Do not enable this on
 			# a public IP! (optional)
 			PprofHTTP:
 				Enabled: false
@@ -818,11 +816,11 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# the account has SubjectPass; 'greylist' and 'soft reject' reject with a
 	# temporary error, always, so the sender tries again. If rspamd cannot be used,
 	# e.g. it is unreachable, too old, rejects the message for its size, or skipped
-	# the message without a verdict, the error is logged and mox's own checks decide,
+	# the message without a verdict, the error is logged and muxx's own checks decide,
 	# as without rspamd. Each check sends rspamd the connecting IP, which is that of
 	# the relay if mail arrives through a relay: rspamd's external_relay module can
 	# find the original sender. The same holds for mail from a forwarding service: a
-	# ruleset with IsForward only affects mox's own checks and the DMARC reject
+	# ruleset with IsForward only affects muxx's own checks and the DMARC reject
 	# policy, while rspamd judges the message with the forwarder's IP, unless its
 	# external_relay module is configured for the forwarder. rspamd skips several
 	# checks (e.g. SPF, greylisting, DNSBLs) for IPs in its local_addrs, private
@@ -858,7 +856,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# they are added, e.g. on delivery with its own verdict or by upload. Training is
 	# sent after the change is saved, in the background, one message at a time, and is
 	# best-effort: up to 1000 messages are queued, more are dropped and counted, and
-	# queued messages are lost when mox stops. rspamd's autolearn can learn during
+	# queued messages are lost when muxx stops. rspamd's autolearn can learn during
 	# delivery. rspamd's greylisting and rate limits need a Redis server configured in
 	# rspamd, and its Bayes classifier, also with per-user statistics, uses Redis as
 	# its default backend. The admin web interface shows the status of rspamd with a
@@ -874,13 +872,13 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		# (/learnspam and /learnham), status (/stat) and, without CheckURL, checks
 		# (/checkv3). The controller serves /checkv3 since rspamd 4.1.1, though rspamd's
 		# documentation lists it only for the normal worker and the proxy; with an older
-		# controller, mox logs that rspamd is too old and its own checks decide. Must be
+		# controller, muxx logs that rspamd is too old and its own checks decide. Must be
 		# http or https, without credentials, query string or fragment. Across an
 		# untrusted network, use https (served natively by the controller since rspamd
 		# 4.0): it is the only option that protects the messages and the password. On the
 		# same machine or a trusted network, http is fine, with the controller's secure_ip
-		# listing mox's IP, or a Password. secure_ip encrypts nothing. Requests go through
-		# a proxy if mox's environment sets one (HTTP_PROXY, HTTPS_PROXY, NO_PROXY),
+		# listing muxx's IP, or a Password. secure_ip encrypts nothing. Requests go through
+		# a proxy if muxx's environment sets one (HTTP_PROXY, HTTPS_PROXY, NO_PROXY),
 		# except to loopback addresses; a proxy sees the password and messages unless the
 		# URL is https. The admin web interface links to this URL for rspamd's own web
 		# interface, so it should be reachable from the browser for the link to work.
@@ -891,7 +889,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		# treats any request with a Password header as a manual test, not as mail, and
 		# then skips several of its modules, e.g. greylisting (which then never remembers
 		# a message, so the sender is refused until it gives up), rate limits, the neural
-		# network and reputation. Without CheckURL and with a Password, mox logs a warning
+		# network and reputation. Without CheckURL and with a Password, muxx logs a warning
 		# at startup and the admin web interface shows one. The normal worker has no
 		# password: limit who can reach it, e.g. by its bind_socket or a firewall. The
 		# same rules as for ControllerURL apply. rspamd's proxy worker is not an
@@ -904,13 +902,13 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		# passwords: password, for read-only commands such as checks, and enable_password,
 		# for privileged commands such as training. If the controller has only one of them
 		# set, it is used for both, and this one field is enough. Not needed if the
-		# controller's secure_ip lists mox's IP. (optional)
+		# controller's secure_ip lists muxx's IP. (optional)
 		Password:
 
 		# The controller's enable_password, sent as Password header with training
 		# (/learnspam and /learnham), which rspamd only accepts with enable_password when
 		# that is set. If empty, Password is sent with training too. Not needed if the
-		# controller's secure_ip lists mox's IP. (optional)
+		# controller's secure_ip lists muxx's IP. (optional)
 		EnablePassword:
 
 		# Timeout for each request to rspamd, e.g. 30s. Default 16s: twice rspamd's
@@ -924,7 +922,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		# the Junk special-use role is delivered to the normal mailbox with the $Junk flag
 		# set, where the account's AutomaticJunkFlags apply, as for any delivery: with the
 		# default AutomaticJunkFlags, Inbox is neutral and the flag is cleared, so the
-		# verdict is only in the X-Mox-Reason header of the message. By default, the Junk
+		# verdict is only in the X-Muxx-Reason header of the message. By default, the Junk
 		# mailbox is created, or an existing mailbox with its name gets the role.
 		# (optional)
 		NoJunkMailboxCreate: false
@@ -1208,7 +1206,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 					# message From header. (optional)
 					AllowMsgFrom: false
 
-	# Accounts represent mox users, each with a password and email address(es) to
+	# Accounts represent muxx users, each with a password and email address(es) to
 	# which email can be delivered (possibly at different domains). Each account has
 	# its own on-disk directory holding its messages and index database. An account
 	# name is not an email address.
@@ -1595,7 +1593,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				StripPrefix:
 
 				# Directory to serve files from for this handler. Keep in mind that relative paths
-				# are relative to the working directory of mox.
+				# are relative to the working directory of muxx.
 				Root:
 
 				# If set, and a directory is requested, and no index.html is present that can be
@@ -1707,7 +1705,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 
 	# DNS blocklists to periodically check with if IPs we send from are present,
 	# without using them for checking incoming deliveries.. Also see DNSBLs in SMTP
-	# listeners in mox.conf, which specifies DNSBLs to use both for incoming
+	# listeners in muxx.conf, which specifies DNSBLs to use both for incoming
 	# deliveries and for checking our IPs against. Example DNSBLs: sbl.spamhaus.org,
 	# bl.spamcop.net. (optional)
 	MonitorDNSBLs:
@@ -1758,7 +1756,7 @@ config example <name>". Below are all examples included in mox.
 				# With ListFiles true, if a directory does not contain an index.html, the contents are listed.
 				ListFiles: true
 				ResponseHeaders:
-					X-Mox: hi
+					X-Muxx: hi
 		-
 			LogName: redir
 			Domain: www.mox.example
@@ -1800,7 +1798,7 @@ config example <name>". Below are all examples included in mox.
 
 # Example transport
 
-	# Snippet for mox.conf, defining a transport called Example that connects on the
+	# Snippet for muxx.conf, defining a transport called Example that connects on the
 	# SMTP submission with TLS port 465 ("submissions"), authenticating with
 	# SCRAM-SHA-256-PLUS (other providers may not support SCRAM-SHA-256-PLUS, but they
 	# typically do support the older CRAM-MD5).:

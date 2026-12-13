@@ -7,10 +7,11 @@ import (
 	"strings"
 )
 
-// Distribution is set at build time with -ldflags -X for release builds of a
-// distribution of mox, to the name of the release tag, e.g. "muxx-202611191730":
-// the product name, a dash, and the release. Builds without it are plain mox.
-var Distribution string
+// Distribution is the product name, a dash, and the release. Release builds set
+// it with -ldflags -X to the name of the release tag, e.g. "muxx-202611191730";
+// every other build is "muxx-dev". An empty value builds plain mox, which only
+// tests use.
+var Distribution = "muxx-dev"
 
 // distributionParts returns the product name and release from Distribution, or
 // "mox" and "" for a plain mox build.
@@ -80,28 +81,38 @@ func EnvName(suffix string) string {
 }
 
 // UserAgent returns the value for User-Agent headers, "mox/<version>" unless built
-// as a distribution, e.g. "muxx/202611191730 (mox v0.0.18-...)".
+// as a distribution, e.g. "muxx/202611191730 (v0.0.18-...)".
 func UserAgent() string {
 	product, release := distributionParts()
 	if product == "mox" {
 		return "mox/" + Version
 	}
-	return product + "/" + release + " (mox " + baseVersion + ")"
+	return product + "/" + release + " (" + baseVersion + ")"
+}
+
+// SourceRef returns the git ref of muxx's source that this build was made from,
+// for links to it: the release tag for a release build, "main" otherwise.
+func SourceRef() string {
+	_, release := distributionParts()
+	if release == "" || release == "dev" {
+		return "main"
+	}
+	return Distribution
 }
 
 // withDistribution returns the version to show for a build with distribution
-// dist, based on the mox version base. Without distribution, base is returned.
-// The web interfaces derive the product name from this format, by the " (mox "
-// in it, see productName in lib.ts.
+// dist, based on the version base from the Go build. Without distribution, base
+// is returned. The web interfaces derive the product name from this format, by
+// the " (" in it, see productName in lib.ts.
 func withDistribution(dist, base string) string {
 	product, release := parseDistribution(dist)
 	if product == "mox" {
 		return base
 	}
 	if release == "" {
-		return product + " (mox " + base + ")"
+		return product + " (" + base + ")"
 	}
-	return product + " " + release + " (mox " + base + ")"
+	return product + " " + release + " (" + base + ")"
 }
 
 // Matches the word mox in its usual spellings, and the documented environment

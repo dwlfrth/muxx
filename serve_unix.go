@@ -15,7 +15,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
-	"strings"
 	"syscall"
 	"time"
 
@@ -24,14 +23,11 @@ import (
 
 	"github.com/mjl-/mox/dns"
 	"github.com/mjl-/mox/dnsbl"
-	"github.com/mjl-/mox/message"
 	"github.com/mjl-/mox/metrics"
 	"github.com/mjl-/mox/mlog"
 	"github.com/mjl-/mox/mox-"
 	"github.com/mjl-/mox/moxvar"
 	"github.com/mjl-/mox/queue"
-	"github.com/mjl-/mox/store"
-	"github.com/mjl-/mox/updates"
 )
 
 var metricDNSBL = promauto.NewGaugeVec(
@@ -260,108 +256,6 @@ Only implemented on unix systems, not Windows.
 		log.Fatalx("start", err)
 	}
 	log.Print("ready to serve")
-
-	if mox.Conf.Static.CheckUpdates {
-		checkUpdates := func() time.Duration {
-			next := 24 * time.Hour
-			current, lastknown, mtime, err := store.LastKnown()
-			if err != nil {
-				log.Infox("determining own version before checking for updates, trying again in 24h", err)
-				return next
-			}
-
-			// We don't want to check for updates at every startup. So we sleep based on file
-			// mtime. But file won't exist initially.
-			if !mtime.IsZero() && time.Since(mtime) < 24*time.Hour {
-				d := 24*time.Hour - time.Since(mtime)
-				log.Debug("sleeping for next check for updates", slog.Duration("sleep", d))
-				time.Sleep(d)
-				next = 0
-			}
-			now := time.Now()
-			if err := os.Chtimes(mox.DataDirPath("lastknownversion"), now, now); err != nil {
-				if !os.IsNotExist(err) {
-					log.Infox("setting mtime on lastknownversion file, continuing", err)
-				}
-			}
-
-			log.Debug("checking for updates", slog.Any("lastknown", lastknown))
-			updatesctx, updatescancel := context.WithTimeout(mox.Context, time.Minute)
-			latest, _, changelog, err := updates.Check(updatesctx, log.Logger, dns.StrictResolver{Log: log.Logger}, dns.Domain{ASCII: changelogDomain}, lastknown, changelogURL, changelogPubKey)
-			updatescancel()
-			if err != nil {
-				log.Infox("checking for updates", err, slog.Any("latest", latest))
-				return next
-			}
-			if !latest.After(lastknown) {
-				log.Debug("no new version available")
-				return next
-			}
-			if len(changelog.Changes) == 0 {
-				log.Info("new version available, but changelog is empty, ignoring", slog.Any("latest", latest))
-				return next
-			}
-
-			var cl strings.Builder
-			for _, c := range changelog.Changes {
-				cl.WriteString("----\n\n" + strings.TrimSpace(c.Text) + "\n\n")
-			}
-			cl.WriteString("----")
-
-			a, err := store.OpenAccount(log, mox.Conf.Static.Postmaster.Account, false)
-			if err != nil {
-				log.Infox("open account for postmaster changelog delivery", err)
-				return next
-			}
-			defer func() {
-				err := a.Close()
-				log.Check(err, "closing account")
-			}()
-			f, err := store.CreateMessageTemp(log, "changelog")
-			if err != nil {
-				log.Infox("making temporary message file for changelog delivery", err)
-				return next
-			}
-			defer store.CloseRemoveTempFile(log, f, "message for changelog delivery")
-
-			m := store.Message{
-				Received: time.Now(),
-				Flags:    store.Flags{Flagged: true},
-			}
-			n, err := fmt.Fprintf(f, "Date: %s\r\nSubject: mox %s available\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8-bit\r\n\r\nHi!\r\n\r\nVersion %s of mox is available, this install is at %s.\r\n\r\nChanges:\r\n\r\n%s\r\n\r\nPlease report any issues at https://github.com/mjl-/mox, thanks!\r\n\r\nCheers,\r\nmox\r\n", time.Now().Format(message.RFC5322Z), latest, latest, current, strings.ReplaceAll(cl.String(), "\n", "\r\n"))
-			if err != nil {
-				log.Infox("writing temporary message file for changelog delivery", err)
-				return next
-			}
-			m.Size = int64(n)
-
-			var derr error
-			a.WithWLock(func() {
-				derr = a.DeliverMailbox(log, mox.Conf.Static.Postmaster.Mailbox, "", &m, f)
-			})
-			if derr != nil {
-				log.Errorx("changelog delivery", derr)
-				return next
-			}
-
-			log.Info("delivered changelog",
-				slog.Any("current", current),
-				slog.Any("lastknown", lastknown),
-				slog.Any("latest", latest))
-			if err := store.StoreLastKnown(latest); err != nil {
-				// This will be awkward, we'll keep notifying the postmaster once every 24h...
-				log.Infox("updating last known version", err)
-			}
-			return next
-		}
-
-		go func() {
-			for {
-				next := checkUpdates()
-				time.Sleep(next)
-			}
-		}()
-	}
 
 	go monitorDNSBL(log)
 

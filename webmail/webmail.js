@@ -211,7 +211,7 @@
 		return { _props: x };
 	}, "prop");
 	var productName = /* @__PURE__ */ __name((version) => {
-		if (!version || version.indexOf(" (mox ") < 0) {
+		if (!version || version.indexOf(" (") < 0) {
 			return "mox";
 		}
 		return version.substring(0, version.indexOf(" "));
@@ -2377,7 +2377,7 @@
 			["0", "first attachment"],
 			["$", "next attachment"],
 			["d", "download"]
-		].map((t) => dom.tr(dom.td(t[0]), dom.td(t[1])))), dom.div(style({ marginTop: "2ex", marginBottom: "1ex" }), dom.span("Underdotted text", attr.title("Underdotted text shows additional information on hover.")), " show an explanation or additional information when hovered."), dom.div(style({ marginBottom: "1ex" }), "Multiple messages can be selected by clicking messages while holding the control and/or shift keys. Dragging messages and dropping them on a mailbox moves the messages to that mailbox."), dom.div(style({ marginBottom: "1ex" }), "Text that changes ", dom.span(attr.title("Unicode blocks, e.g. from basic latin to cyrillic, or to emoticons."), '"character groups"'), " without whitespace has an ", dom.span(dom._class("scriptswitch"), "orange underline"), ", which can be a sign of an intent to mislead (e.g. phishing)."), dom.div(style({ marginTop: "2ex" }), productTitle(moxversion) + " is open source email server software, this is version ", moxversion, ", see ", dom.a(attr.href("licenses.txt"), "licenses"), ".", dom.br(), "Feedback, including bug reports, is appreciated! ", link("https://github.com/mjl-/mox/issues/new")))));
+		].map((t) => dom.tr(dom.td(t[0]), dom.td(t[1])))), dom.div(style({ marginTop: "2ex", marginBottom: "1ex" }), dom.span("Underdotted text", attr.title("Underdotted text shows additional information on hover.")), " show an explanation or additional information when hovered."), dom.div(style({ marginBottom: "1ex" }), "Multiple messages can be selected by clicking messages while holding the control and/or shift keys. Dragging messages and dropping them on a mailbox moves the messages to that mailbox."), dom.div(style({ marginBottom: "1ex" }), "Text that changes ", dom.span(attr.title("Unicode blocks, e.g. from basic latin to cyrillic, or to emoticons."), '"character groups"'), " without whitespace has an ", dom.span(dom._class("scriptswitch"), "orange underline"), ", which can be a sign of an intent to mislead (e.g. phishing)."), dom.div(style({ marginTop: "2ex" }), productTitle(moxversion) + " is open source email server software, this is version ", moxversion, ", see ", dom.a(attr.href("licenses.txt"), "licenses"), ".", dom.br(), "Feedback, including bug reports, is appreciated! ", link("https://github.com/dwlfrth/muxx/issues/new")))));
 	}, "cmdHelp");
 	var cmdTooltip = /* @__PURE__ */ __name(async () => {
 		let elems = [];
@@ -7137,7 +7137,7 @@ Details of the error and browser:
 
 \`\`\`
 ` + msg + "```\n";
-			const remove = popup(style({ maxWidth: "60em" }), dom.h1("A JavaScript error occurred"), dom.pre(dom._class("mono"), css("unhandledErrorMsg", { backgroundColor: styles.backgroundColorMild, padding: "1ex", borderRadius: ".15em", border: "1px solid", borderColor: styles.borderColor, whiteSpace: "pre-wrap" }), msg), dom.br(), dom.div("There is a good chance this is a bug in " + productTitled("Mox Webmail", moxversion) + "."), dom.div('Consider filing a bug report ("issue") at ', link("https://github.com/mjl-/mox/issues/new?title=" + encodeURIComponent('mox webmail js error: "' + xerrmsg + '"') + "&body=" + encodeURIComponent(body), "https://github.com/mjl-/mox/issues/new"), ". The link includes the error details."), dom.div("Before reporting you could check previous ", link('https://github.com/mjl-/mox/issues?q=is%3Aissue+"mox+webmail+js+error%3A"', "webmail bug reports"), "."), dom.br(), dom.div("Your feedback will help improve mox, thanks!"), dom.br(), dom.div(style({ textAlign: "right" }), dom.clickbutton("Close and silence errors for 1 week", /* @__PURE__ */ __name(function click2() {
+			const remove = popup(style({ maxWidth: "60em" }), dom.h1("A JavaScript error occurred"), dom.pre(dom._class("mono"), css("unhandledErrorMsg", { backgroundColor: styles.backgroundColorMild, padding: "1ex", borderRadius: ".15em", border: "1px solid", borderColor: styles.borderColor, whiteSpace: "pre-wrap" }), msg), dom.br(), dom.div("There is a good chance this is a bug in " + productTitled("Mox Webmail", moxversion) + "."), dom.div('Consider filing a bug report ("issue") at ', link("https://github.com/dwlfrth/muxx/issues/new?title=" + encodeURIComponent('muxx webmail js error: "' + xerrmsg + '"') + "&body=" + encodeURIComponent(body), "https://github.com/dwlfrth/muxx/issues/new"), ". The link includes the error details."), dom.div("Before reporting you could check previous ", link('https://github.com/dwlfrth/muxx/issues?q=is%3Aissue+"muxx+webmail+js+error%3A"', "webmail bug reports"), "."), dom.br(), dom.div("Your feedback will help improve muxx, thanks!"), dom.br(), dom.div(style({ textAlign: "right" }), dom.clickbutton("Close and silence errors for 1 week", /* @__PURE__ */ __name(function click2() {
 				remove();
 				settingsPut({ ...settings, ignoreErrorsUntil: Math.round((/* @__PURE__ */ new Date()).getTime() / 1e3 + 7 * 24 * 3600) });
 			}, "click")), " ", dom.clickbutton("Close", /* @__PURE__ */ __name(function click2() {

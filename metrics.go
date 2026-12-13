@@ -24,7 +24,6 @@ import (
 	"github.com/mjl-/mox/spf"
 	"github.com/mjl-/mox/subjectpass"
 	"github.com/mjl-/mox/tlsrpt"
-	"github.com/mjl-/mox/updates"
 )
 
 var metricHTTPClient = promauto.NewHistogramVec(
@@ -226,23 +225,6 @@ func init() {
 		prometheus.HistogramOpts{
 			Name:    "mox_tlsrpt_lookup_duration_seconds",
 			Help:    "TLSRPT lookups with result.",
-			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30},
-		},
-		[]string{"result"},
-	)}
-
-	updates.MetricLookup = histogramVec{promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "mox_updates_lookup_duration_seconds",
-			Help:    "Updates lookup with result.",
-			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30},
-		},
-		[]string{"result"},
-	)}
-	updates.MetricFetchChangelog = histogramVec{promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "mox_updates_fetchchangelog_duration_seconds",
-			Help:    "Fetch changelog with result.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30},
 		},
 		[]string{"result"},
