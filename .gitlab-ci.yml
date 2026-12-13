@@ -6,10 +6,10 @@ stages:
 # Branch pipelines only: without this, the jobs' catch-all rule would also add
 # a merge request pipeline to every push to an MR branch, running everything
 # twice. A release tag gets a pipeline with only "release": its commit is one
-# main already tested, and GitHub builds the image. Other tags, such as
-# upstream's that travel with a sync branch, get none. To save compute minutes,
+# main already tested, and GitHub builds the image. Other tags, such as mox's,
+# get none. To save compute minutes,
 # branches run only "checks" and secret detection: GitHub Actions runs
-# upstream's build and tests for free on every push there, main included, so
+# build-test.yml, from mox, for free on every push there, main included, so
 # GitLab does not repeat them. Main also runs race and SAST, after the merge.
 workflow:
   rules:
@@ -38,11 +38,11 @@ secret_detection:
   stage: secret-detection
 
 # The project runs this file from main for every branch (CI/CD configuration
-# file ".gitlab-ci.yml@<group>/muxx:main"), so feature branches from upstream,
-# which have no CI file, get pipelines too. A branch with its own, changed
+# file ".gitlab-ci.yml@<group>/muxx:main"), so a branch without a CI file, such
+# as one from mox, gets pipelines too. A branch with its own, changed
 # version of this file is tested with that version instead: "ci-changes" runs it
 # as a child pipeline, and "checks", which extends .skip-when-ci-changes, skips
-# itself in the parent, so it runs once. Upstream-based branches lack the file,
+# itself in the parent, so it runs once. A branch from mox lacks the file,
 # hence "exists".
 .skip-when-ci-changes:
   rules:
@@ -77,12 +77,12 @@ ci-changes:
       file: .gitlab-ci.yml
     strategy: depend
 
-# Beyond upstream's CI: the checks of upstream's "make check", with pinned
+# Beyond build-test.yml: the checks of "make check", with pinned
 # versions, the vulnerability scan, and actionlint on muxx's own workflow, all
-# blocking. staticcheck skips SA1019: its findings are deprecations in upstream's
-# code (CLAUDE.md, "Do not fix"). actionlint checks the workflow's shell scripts
-# only when shellcheck is installed, hence the install. Branches from upstream
-# don't have the workflow, so both are skipped there.
+# blocking. staticcheck skips SA1019: its findings are deprecations in code from
+# mox, not fixed yet (CLAUDE.md, "Decisions"). actionlint checks the workflow's shell scripts
+# only when shellcheck is installed, hence the install. A branch from mox
+# doesn't have the workflow, so both are skipped there.
 checks:
   extends: .skip-when-ci-changes
   stage: test
@@ -103,7 +103,7 @@ checks:
       echo "no muxx image workflow on this branch, actionlint skipped"
     fi
 
-# The whole test suite under the race detector, with upstream's target. Go
+# The whole test suite under the race detector, with the Makefile's target. Go
 # stable only, and on main only, to save compute minutes.
 race:
   extends: .main-only

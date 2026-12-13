@@ -4,11 +4,10 @@ muxx can use an [rspamd](https://rspamd.com) server to judge incoming mail and
 trains it with what users mark as junk or not junk. This document explains how
 the integration behaves, how to configure both sides, and why it was built the
 way it is. The configuration reference itself is the `Rspamd` section of
-`muxx.conf` (`mox.conf` for plain mox; see `config/doc.go`); this document does
-not replace it.
+`muxx.conf` (see `config/doc.go`); this document does not replace it.
 
-Without an `Rspamd` section in `muxx.conf`, nothing changes: muxx behaves
-exactly like mox, and none of the code below runs.
+Without an `Rspamd` section in `muxx.conf`, none of the code below runs: muxx
+judges incoming mail with its own checks, the ones it took over from mox.
 
 Requires rspamd 4.1.1 or later.
 
@@ -472,8 +471,8 @@ served only as a source of lessons, never as a reason to keep something.
   a spammer would let later ones bypass rspamd.
 - **DMARC reject before rspamd,** to respect the domain owner's published
   policy (RFC 7489), with mox's exceptions for forwarded mail.
-- **No ARC.** ARC is being moved to Historic by the IETF, and upstream mox
-  declined an implementation. Forwarded mail stays handled by rulesets with
+- **No ARC.** ARC is being moved to Historic by the IETF, and mox declined an
+  implementation before muxx forked. Forwarded mail stays handled by rulesets with
   `IsForward`, and on the rspamd side by `external_relay`.
 - **Junk to the Junk mailbox, not rejected.** A delivered junk message can be
   rescued and trained; a rejected one only through Rejects.

@@ -1,6 +1,6 @@
-# Used instead of .dockerignore for Dockerfile.muxx. Unlike upstream's, it keeps
+# Used instead of .dockerignore for Dockerfile.muxx. Unlike .dockerignore, it keeps
 # .git and all tracked files in the build context, so the binary's version stamp
-# names the commit and the mox version, and does not report local changes that
+# names the commit, and does not report local changes that
 # are only files left out. Excluded are only files git does not track.
 /mox
 /muxx

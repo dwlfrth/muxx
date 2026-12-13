@@ -1,8 +1,9 @@
 # muxx
 
-A copy of [mox](https://github.com/mjl-/mox), developed in a private GitLab
-project and published to <https://github.com/dwlfrth/muxx>. Upstream code is
-mjl's; this file covers only what is specific to this copy. It is public: no
+A fork of [mox](https://github.com/mjl-/mox), developed in a private GitLab
+project and published to <https://github.com/dwlfrth/muxx>. Since 2026-12-13
+muxx no longer follows mox: any code may be rewritten, and nothing needs to stay
+compatible with mox or mergeable into it (see "Decisions"). It is public: no
 hostnames, addresses or deployment details here. Anything about the machines
 that run muxx lives in the private `dotfiles` repo.
 
@@ -13,42 +14,28 @@ that run muxx lives in the private `dotfiles` repo.
   GitLab push options such as `-o merge_request.create` work through it: GitHub
   accepts and ignores them.
 - `upstream` is `https://github.com/mjl-/mox.git`, fetch only (push URL
-  `DISABLED`).
+  `DISABLED`), kept to read mox's changes and copy a fix by hand (see
+  "Branches").
 - Repo-local settings that a fresh clone needs again (they are not in git):
   - `git config remote.origin.pruneTags false`: the global `fetch.pruneTags`
     would otherwise delete upstream's tags on every fetch from GitLab, and
     without `v0.0.17` a build's version stamp becomes `v0.0.0-…`.
   - `git config remote.upstream.pruneTags false`: likewise, every fetch from
     upstream would delete this copy's own tags, which upstream does not have.
-  - `git config push.followTags true`: a push takes along the annotated tags
-    that point at pushed commits, so a new upstream release tag travels with
-    the sync branch. A merge request cannot carry tags.
-  - `git config rerere.enabled true` and `git config rerere.autoUpdate true`:
-    git records how a conflict was resolved and applies it again when the same
-    conflict comes back, e.g. in the few lines muxx changes for its name.
   - `echo tmp/ >> .git/info/exclude`: the gates run tests with
-    `TMPDIR=$PWD/tmp`, and upstream's `.gitignore` does not cover it.
+    `TMPDIR=$PWD/tmp`, and the `.gitignore` from mox does not cover it.
 
 ## Branches
 
-- `main` is upstream plus the files only this copy has (`CLAUDE.md`,
-  `MUXX.md`, `.github/README.md`, `LICENSE.muxx`, `.gitlab-ci.yml`,
-  `Dockerfile.muxx` and its `.dockerignore`,
-  `.github/workflows/muxx-image.yml`). Changes reach it only
-  through a merge request on GitLab. GitHub shows `.github/README.md` on the
-  repository page instead of upstream's `README.md`, which stays as it is.
-  Its links are absolute: the container package page on GitHub renders it too,
-  and resolves relative links to `…/tree/…` URLs that do not exist.
-- Each feature branches from **upstream's** `main`, not from ours, so it can
-  become a pull request to mjl-/mox without carrying other features or the
-  muxx-only files.
-- Upstream updates:
-  ```sh
-  git fetch upstream --tags
-  git switch -c sync-upstream-YYYYMMDD upstream/main
-  git push -u origin sync-upstream-YYYYMMDD -o merge_request.create -o merge_request.target=main
-  ```
-  then merge the request on GitLab (a merge commit, no squash).
+- `main` is muxx. Changes reach it only through a merge request on GitLab.
+  GitHub shows `.github/README.md` on the repository page instead of
+  `README.md`, muxx's own README (rewritten from mox's at the fork). Its links
+  are absolute: the container package page on GitHub renders it too, and
+  resolves relative links to `…/tree/…` URLs that do not exist.
+- Each change branches from `main`.
+- A fix from mox is copied by hand, on a branch from `main`, with
+  `git cherry-pick -x <commit>` so the commit names its source. There is no
+  merge of `upstream/main`: the last one was `b32f0de`.
 
 ## Versions and name
 
@@ -106,17 +93,18 @@ description: the release note's first line (the build action takes one value
 per line), and a tag without a note is refused. Images up to
 `muxx-202611210226` have no metadata.
 
-A build of muxx from a commit without a release tag sets the variable to
-`muxx-dev`, so it reads `muxx dev (mox <version>)` and cannot be mistaken for
-a release; the command is in `MUXX.md`. Builds without the variable stay plain
-mox, which upstream's tests and the generated documentation rely on.
+Every build is muxx: `moxvar.Distribution` defaults to `muxx-dev`, so a build
+from a commit without a release tag reads `muxx dev (<version>)` and cannot be
+mistaken for a release; a release build sets it to its tag. `<version>` is
+the Go build's version stamp of the commit, which Go derives from the newest
+`v*` tag, mox's `v0.0.17`. An empty `Distribution` is plain mox, which only
+tests use.
 
-Everything muxx calls itself derives from one build variable,
-`moxvar.Distribution`, in `moxvar/distribution.go`: without it, a build is plain
-mox. `moxvar.Rename` renames text as written in the code, never text that
+Everything muxx calls itself derives from that one build variable, in
+`moxvar/distribution.go`. `moxvar.Rename` renames text as written in the code, never text that
 contains data (paths, hostnames, passwords with the word mox would change
 too). It is applied centrally to help texts, flag descriptions (not their
-default values) and log messages, so new texts from upstream there follow
+default values) and log messages, so new texts there follow
 automatically; to the comments of the configuration files quickstart writes;
 and to quickstart's and a few other printed texts individually, as format
 strings before formatting. Go's standard `log` output is not renamed: its
@@ -125,8 +113,9 @@ where they are served (`moxvar.RenameTitle`), their texts through the helpers
 in `lib.ts`, including `X-Mox-` header names in fixed examples
 (`productHeaders`). A new `X-Mox-` header or `"mox/"` User-Agent should use
 `moxvar.HeaderPrefix` and `moxvar.UserAgent`. Generated
-documentation (`doc.go`, `config/doc.go`) stays mox: CI regenerates it without
-the variable.
+documentation (`doc.go`, `config/doc.go`) is muxx: `make build` regenerates it
+with the default. Writing muxx's name into the texts directly, and removing
+this renaming, is planned after the auth work (see "Decisions").
 
 ## Settings outside git
 
@@ -136,15 +125,14 @@ the checklist when moving the project, e.g. to a self-hosted GitLab.
 - GitLab, protected branch `main`: merge by Maintainers, push by no one, no
   force push.
 - GitLab CI/CD configuration file `.gitlab-ci.yml@<group>/muxx:main`: every
-  branch runs `main`'s pipeline, so feature branches from upstream, which have
-  no CI file, get pipelines too.
+  branch runs `main`'s pipeline, which also covered branches from mox, which
+  have no CI file.
 - GitLab push mirror to GitHub: only protected branches, keep divergent refs.
   Authenticated with a GitHub fine-grained token `gitlab-muxx-push-mirror`
   (this repo only, Contents and Workflows read/write); the mirror stops when
   it expires. Tags are mirrored too, so a release tag pushed to GitLab can
   reach GitHub before the second push URL does. The mirror never deletes
-  branches on GitHub, and nothing there needs them once merged, not even a later
-  pull request to mjl-/mox. So the clean-up on "merged and
+  branches on GitHub, and nothing there needs them once merged. So the clean-up on "merged and
   green" also deletes the merged branch on GitHub, with
   `git push git@github.com:dwlfrth/muxx.git --delete <branch>`: only after the
   ancestry check passes, and only if GitHub's copy, read with `git ls-remote`,
@@ -153,6 +141,9 @@ the checklist when moving the project, e.g. to a self-hosted GitLab.
   that the clean-up deletes the local branch only.
 - GitHub: default branch `main`. Never merge on GitHub; its `main` comes only
   from the mirror.
+- GitHub: issues on (the webmail's bug report links lead there), and private
+  vulnerability reporting on: `README.md` sends security reports to
+  `…/security/advisories/new`.
 - GitHub package `ghcr.io/dwlfrth/muxx`: created by the first release, linked
   to the repository by the image's source label. Its visibility is separate
   from the repository's: the package started private and was made public by
@@ -166,7 +157,7 @@ the checklist when moving the project, e.g. to a self-hosted GitLab.
 
 ## Gates
 
-Build and tests are upstream's `.github/workflows/build-test.yml`, on Go
+Build and tests are `.github/workflows/build-test.yml`, from mox, on Go
 stable and oldstable with Node 24: `make build` (after `touch */*.ts`, so the
 frontend is rebuilt), `TMPDIR=$PWD/tmp make test`, `make fmt` and `git diff
 --exit-code`. GitHub Actions runs it, for free, on every push to GitHub,
@@ -181,13 +172,12 @@ merge. A
 problem only those find shows up after the merge, so it is fixed forward before
 any release. A release tag's pipeline runs only `release`, which creates its
 GitLab release: its commit was tested on `main`, and GitHub builds the image.
-Other tags, e.g. upstream's travelling with a sync branch, get no pipeline.
+Other tags, e.g. mox's, get no pipeline.
 
 GitLab's `checks` job adds, blocking, on Go 1.27: `go vet` (also for
-linux/386), `ineffassign` v0.1.0, `staticcheck` v0.8.2 without SA1019 (see "Do
-not fix"), `govulncheck` v1.10.0, and `actionlint` v1.7.12 with Debian's
-`shellcheck` on `.github/workflows/muxx-image.yml` (not on upstream's
-workflow). Those versions are pinned there and bumped by hand; run them
+linux/386), `ineffassign` v0.1.0, `staticcheck` v0.8.2 without SA1019 (see "Decisions"), `govulncheck` v1.10.0, and `actionlint` v1.7.12 with Debian's
+`shellcheck` on `.github/workflows/muxx-image.yml` (not on
+`build-test.yml`). Those versions are pinned there and bumped by hand; run them
 locally at the same versions with `go run ...@<pin>`.
 Pipelines take their definition from `main` (see "Settings outside git"). A
 branch that changes `.gitlab-ci.yml` is tested with its own version instead:
@@ -203,8 +193,21 @@ other gates while a test run with `TMPDIR=$PWD/tmp` is going: `./...` then
 includes its temporary package copies in `tmp/` and fails with errors that are
 not real.
 
-## Do not "fix"
+## Decisions
 
-- Findings in upstream's code, e.g. staticcheck's SA1019 deprecations in
-  `http/`: they are mjl's to change, and fixing them here makes every upstream
-  update conflict.
+- 2026-12-13: muxx is a fork. The last merge from mox was `b32f0de`
+  (2026-10-27). Findings in code that came from mox are muxx's to fix now;
+  until they are, staticcheck's SA1019 deprecations in `http/` stay excluded
+  in CI.
+- 2026-12-13: mox's update check is removed: it announced mox releases, which
+  do not apply to muxx. `CheckUpdates` stays in `muxx.conf` as an ignored
+  setting, so configuration files that set it still load.
+- 2026-12-13: what only served mox's own project is removed: its website
+  (`website/`), its API change lists between releases (`apidiff/`) and its
+  release image (`Dockerfile.release`, `docker-release.sh`). Kept, as muxx
+  uses them: `test-upgrade.sh` (data of every mox release still opens), the
+  integration-test Dockerfiles and `compatibility.txt`.
+- 2026-12-13: renaming the Go module (`github.com/mjl-/mox`) and writing
+  muxx's name into the texts directly, instead of `moxvar.Rename`, come after
+  the auth work is merged: the auth work is large and not committed yet, and
+  both changes touch hundreds of files.
