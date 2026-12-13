@@ -112,7 +112,7 @@ func TestCheck(t *testing.T) {
 	if gotPassword != "secret" {
 		t.Fatalf("password %q", gotPassword)
 	}
-	if exp := "mox/" + moxvar.Version + " (rspamd)"; gotUserAgent != exp {
+	if exp := moxvar.UserAgent() + " (rspamd)"; gotUserAgent != exp {
 		t.Fatalf("user-agent %q, expected %q", gotUserAgent, exp)
 	}
 	// A muxx build names muxx and its release, as mox's other HTTP clients do.

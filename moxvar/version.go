@@ -8,10 +8,10 @@ import (
 
 // Version is set at runtime based on the Go module used to build. For builds as a
 // distribution (see Distribution), it starts with the product name and release,
-// followed by the mox version, e.g. "muxx 202611191730 (mox v0.0.18-...)".
+// followed by the version from the Go build, e.g. "muxx 202611191730 (v0.0.18-...)".
 var Version string
 
-// baseVersion is the mox version, without distribution.
+// baseVersion is the version from the Go build, without distribution.
 var baseVersion string
 
 // VersionBare does not add a "+modifications", goversion or other suffix to the version.

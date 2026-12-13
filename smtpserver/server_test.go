@@ -2306,7 +2306,7 @@ QW4gYXR0YWNoZWQgdGV4dCBmaWxlLg==
 	test(`mjl@mox.example`, `remote@xn--vg8h.example.org`, "header-ascii", "ascii.txt", true, false, nil)
 }
 
-// TestExtra checks whether submission of messages with "X-Mox-Extra-<key>: value"
+// TestExtra checks whether submission of messages with "X-Muxx-Extra-<key>: value"
 // headers cause those those key/value pairs to be added to the Extra field in the
 // queue.
 func TestExtra(t *testing.T) {
@@ -2320,10 +2320,10 @@ func TestExtra(t *testing.T) {
 	extraMsg := strings.ReplaceAll(`From: <mjl@mox.example>
 To: <remote@example.org>
 Subject: test
-X-Mox-Extra-Test: testvalue
-X-Mox-Extra-a: 123
-X-Mox-Extra-☺: ☹
-X-Mox-Extra-x-cANONICAL-z: ok
+X-Muxx-Extra-Test: testvalue
+X-Muxx-Extra-a: 123
+X-Muxx-Extra-☺: ☹
+X-Muxx-Extra-x-cANONICAL-z: ok
 Message-Id: <test@mox.example>
 
 test email
@@ -2359,8 +2359,8 @@ func TestExtraDup(t *testing.T) {
 	extraMsg := strings.ReplaceAll(`From: <mjl@mox.example>
 To: <remote@example.org>
 Subject: test
-X-Mox-Extra-Test: testvalue
-X-Mox-Extra-Test: testvalue
+X-Muxx-Extra-Test: testvalue
+X-Muxx-Extra-Test: testvalue
 Message-Id: <test@mox.example>
 
 test email

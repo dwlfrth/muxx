@@ -336,11 +336,11 @@ func TestFromIDIncomingDelivery(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if r.Header.Get("X-Mox-Webhook-ID") == "" {
+		if r.Header.Get("X-Muxx-Webhook-ID") == "" {
 			http.Error(w, "missing header x-mox-webhook-id", http.StatusBadRequest)
 			return
 		}
-		if r.Header.Get("X-Mox-Webhook-Attempt") == "" {
+		if r.Header.Get("X-Muxx-Webhook-Attempt") == "" {
 			http.Error(w, "missing header x-mox-webhook-attempt", http.StatusBadRequest)
 			return
 		}

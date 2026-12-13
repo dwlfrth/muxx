@@ -41,10 +41,10 @@ func TestVersionAndUserAgent(t *testing.T) {
 	if got := withDistribution("", base); got != base {
 		t.Fatalf("without distribution: got %q, expected %q", got, base)
 	}
-	if got, exp := withDistribution("muxx-202611191730", base), "muxx 202611191730 (mox "+base+")"; got != exp {
+	if got, exp := withDistribution("muxx-202611191730", base), "muxx 202611191730 ("+base+")"; got != exp {
 		t.Fatalf("got %q, expected %q", got, exp)
 	}
-	if got, exp := withDistribution("muxx", base), "muxx (mox "+base+")"; got != exp {
+	if got, exp := withDistribution("muxx", base), "muxx ("+base+")"; got != exp {
 		t.Fatalf("got %q, expected %q", got, exp)
 	}
 	if got := withDistribution("-202611191730", base); got != base {
@@ -62,7 +62,7 @@ func TestVersionAndUserAgent(t *testing.T) {
 	}
 	Distribution = "muxx-202611191730"
 	Version = withDistribution(Distribution, base)
-	if got, exp := UserAgent(), "muxx/202611191730 (mox "+base+")"; got != exp {
+	if got, exp := UserAgent(), "muxx/202611191730 ("+base+")"; got != exp {
 		t.Fatalf("user agent with distribution: got %q, expected %q", got, exp)
 	}
 }

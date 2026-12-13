@@ -208,7 +208,7 @@
 		return { _styles: x };
 	}, "style");
 	var productName = /* @__PURE__ */ __name((version) => {
-		if (!version || version.indexOf(" (mox ") < 0) {
+		if (!version || version.indexOf(" (") < 0) {
 			return "mox";
 		}
 		return version.substring(0, version.indexOf(" "));

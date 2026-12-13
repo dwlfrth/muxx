@@ -38,7 +38,7 @@ func TestHookPostDistribution(t *testing.T) {
 	if header.Get("X-Muxx-Webhook-ID") != "123" || header.Get("X-Muxx-Webhook-Attempt") != "2" || header.Get("X-Mox-Webhook-ID") != "" {
 		t.Fatalf("with distribution, got headers %v", header)
 	}
-	if ua := header.Get("User-Agent"); !strings.HasPrefix(ua, "muxx/202611191730 (mox ") || !strings.HasSuffix(ua, ") (webhook)") {
+	if ua := header.Get("User-Agent"); !strings.HasPrefix(ua, "muxx/202611191730 (") || !strings.HasSuffix(ua, ") (webhook)") {
 		t.Fatalf("with distribution, got user agent %q", ua)
 	}
 }
