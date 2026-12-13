@@ -2310,11 +2310,6 @@ func (Admin) LogLevelRemove(ctx context.Context, pkg string) {
 	mox.Conf.LogLevelRemove(pkglog.WithContext(ctx), pkg)
 }
 
-// CheckUpdatesEnabled returns whether checking for updates is enabled.
-func (Admin) CheckUpdatesEnabled(ctx context.Context) bool {
-	return mox.Conf.Static.CheckUpdates
-}
-
 // RspamdStatus is the status of rspamd, for the admin index page.
 type RspamdStatus struct {
 	Configured bool   // Whether rspamd is configured in mox.conf. Other fields are only set if configured.

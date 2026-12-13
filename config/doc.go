@@ -69,10 +69,8 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# Full hostname of system, e.g. mail.<domain>
 	Hostname:
 
-	# If enabled, a single DNS TXT lookup of _updates.xmox.nl is done every 24h to
-	# check for a new release. Each time a new release is found, a changelog is
-	# fetched from https://updates.xmox.nl/changelog and delivered to the postmaster
-	# mailbox. (optional)
+	# Ignored: there is no update check. Kept so that configuration files that set it
+	# still load. (optional)
 	CheckUpdates: false
 
 	# In pedantic mode protocol violations (that happen in the wild) for SMTP/IMAP/etc

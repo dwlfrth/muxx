@@ -883,14 +883,6 @@
 			const params = [pkg];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
-		// CheckUpdatesEnabled returns whether checking for updates is enabled.
-		async CheckUpdatesEnabled() {
-			const fn = "CheckUpdatesEnabled";
-			const paramTypes = [];
-			const returnTypes = [["bool"]];
-			const params = [];
-			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
-		}
 		// RspamdStatus returns the status of rspamd.
 		async RspamdStatus() {
 			const fn = "RspamdStatus";
@@ -1815,11 +1807,10 @@
 		return n + " bytes";
 	}, "formatSize");
 	var index = /* @__PURE__ */ __name(async () => {
-		const [domains, queueSize, hooksQueueSize, checkUpdatesEnabled, [accounts2, accountsDisabled]] = await Promise.all([
+		const [domains, queueSize, hooksQueueSize, [accounts2, accountsDisabled]] = await Promise.all([
 			client.Domains(),
 			client.QueueSize(),
 			client.HookQueueSize(),
-			client.CheckUpdatesEnabled(),
 			client.Accounts()
 		]);
 		let fieldset;
@@ -1855,7 +1846,6 @@
 		})();
 		return dom.div(
 			crumbs("Mox Admin"),
-			checkUpdatesEnabled ? [] : dom.p(box(yellow, "Warning: Checking for updates has not been enabled in mox.conf (CheckUpdates: true).", dom.br(), "Make sure you stay up to date through another mechanism!", dom.br(), "You have a responsibility to keep the internet-connected software you run up to date and secure!", dom.br(), "See ", link("https://updates.xmox.nl/changelog"))),
 			dom.p(dom.a("Accounts", attr.href("#accounts")), dom.br(), dom.a("Queue", attr.href("#queue")), " (" + queueSize + ")", dom.br(), dom.a("Webhook queue", attr.href("#webhookqueue")), " (" + hooksQueueSize + ")", dom.br(), rspamdElem),
 			dom.h2("Domains"),
 			(domains || []).length === 0 ? box(red, "No domains") : dom.ul((domains || []).map((d) => dom.li(dom.a(attr.href("#domains/" + domainName(d.Domain)), domainString(d.Domain)), d.Disabled ? " (disabled)" : [], d.ExternalMX ? " (external MX)" : []))),

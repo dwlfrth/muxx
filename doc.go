@@ -93,7 +93,6 @@ any parameters. Followed by the help and usage information for each command.
 	muxx config ensureacmehostprivatekeys
 	muxx config example [$name]
 	muxx admin imapserve $preauthaddress
-	muxx checkupdate
 	muxx cid $cid
 	muxx clientconfig $domain
 	muxx dane dial $host:$port
@@ -1256,17 +1255,6 @@ TLS is not possible on the connection, and authentication does not require TLS.
 	usage: muxx admin imapserve $preauthaddress
 	  -fd0
 	    	write IMAP to file descriptor 0 (stdin) instead of stdout
-
-# muxx checkupdate
-
-Check if a newer version of muxx is available.
-
-A single DNS TXT lookup to _updates.xmox.nl tells if a new version is
-available. If so, a changelog is fetched from https://updates.xmox.nl, and the
-individual entries verified with a builtin public key. The changelog is
-printed.
-
-	usage: muxx checkupdate
 
 # muxx cid
 

@@ -71,24 +71,9 @@ import (
 	"github.com/mjl-/mox/store"
 	"github.com/mjl-/mox/tlsrpt"
 	"github.com/mjl-/mox/tlsrptdb"
-	"github.com/mjl-/mox/updates"
 	"github.com/mjl-/mox/webadmin"
 	"github.com/mjl-/mox/webapi"
 )
-
-var (
-	changelogDomain = "xmox.nl"
-	changelogURL    = "https://updates.xmox.nl/changelog"
-	changelogPubKey = base64Decode("sPNiTDQzvb4FrytNEiebJhgyQzn57RwEjNbGWMM/bDY=")
-)
-
-func base64Decode(s string) []byte {
-	buf, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
-		panic(err)
-	}
-	return buf
-}
 
 func envString(k, def string) string {
 	s := os.Getenv(k)
@@ -180,7 +165,6 @@ var commands = []struct {
 
 	{"admin imapserve", cmdIMAPServe},
 
-	{"checkupdate", cmdCheckupdate},
 	{"cid", cmdCid},
 	{"clientconfig", cmdClientConfig},
 	{"deliver", cmdDeliver},
@@ -234,11 +218,6 @@ var commands = []struct {
 	{"junk train", cmdJunkTrain},
 	{"dmarcdb addreport", cmdDMARCDBAddReport},
 	{"tlsrptdb addreport", cmdTLSRPTDBAddReport},
-	{"updates addsigned", cmdUpdatesAddSigned},
-	{"updates genkey", cmdUpdatesGenkey},
-	{"updates pubkey", cmdUpdatesPubkey},
-	{"updates serve", cmdUpdatesServe},
-	{"updates verify", cmdUpdatesVerify},
 	{"gentestdata", cmdGentestdata},
 	{"ximport maildir", cmdXImportMaildir},
 	{"ximport mbox", cmdXImportMbox},
@@ -3466,44 +3445,6 @@ The health of a DNS blocklist can be checked by querying for 127.0.0.1 and
 	err := dnsbl.CheckHealth(context.Background(), c.log.Logger, dns.StrictResolver{}, zone)
 	xcheckf(err, "unhealthy")
 	fmt.Println("healthy")
-}
-
-func cmdCheckupdate(c *cmd) {
-	c.help = `Check if a newer version of mox is available.
-
-A single DNS TXT lookup to _updates.xmox.nl tells if a new version is
-available. If so, a changelog is fetched from https://updates.xmox.nl, and the
-individual entries verified with a builtin public key. The changelog is
-printed.
-`
-	if len(c.Parse()) != 0 {
-		c.Usage()
-	}
-	mustLoadConfig()
-
-	current, lastknown, _, err := store.LastKnown()
-	if err != nil {
-		log.Printf("getting last known version: %s", err)
-	} else {
-		fmt.Printf("last known version: %s\n", lastknown)
-		fmt.Printf("current version: %s\n", current)
-	}
-	latest, _, err := updates.Lookup(context.Background(), c.log.Logger, dns.StrictResolver{}, dns.Domain{ASCII: changelogDomain})
-	xcheckf(err, "lookup of latest version")
-	fmt.Printf("latest version: %s\n", latest)
-
-	if latest.After(current) {
-		changelog, err := updates.FetchChangelog(context.Background(), c.log.Logger, changelogURL, current, changelogPubKey)
-		xcheckf(err, "fetching changelog")
-		if len(changelog.Changes) == 0 {
-			log.Printf("no changes in changelog")
-			return
-		}
-		fmt.Println("Changelog")
-		for _, c := range changelog.Changes {
-			fmt.Println("\n" + strings.TrimSpace(c.Text))
-		}
-	}
 }
 
 func cmdCid(c *cmd) {

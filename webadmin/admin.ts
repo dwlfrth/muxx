@@ -335,11 +335,10 @@ const formatSize = (n: number) => {
 }
 
 const index = async () => {
-	const [domains, queueSize, hooksQueueSize, checkUpdatesEnabled, [accounts, accountsDisabled]] = await Promise.all([
+	const [domains, queueSize, hooksQueueSize, [accounts, accountsDisabled]] = await Promise.all([
 		client.Domains(),
 		client.QueueSize(),
 		client.HookQueueSize(),
-		client.CheckUpdatesEnabled(),
 		client.Accounts(),
 	])
 
@@ -391,7 +390,6 @@ const index = async () => {
 
 	return dom.div(
 		crumbs('Mox Admin'),
-		checkUpdatesEnabled ? [] : dom.p(box(yellow, 'Warning: Checking for updates has not been enabled in mox.conf (CheckUpdates: true).', dom.br(), 'Make sure you stay up to date through another mechanism!', dom.br(), 'You have a responsibility to keep the internet-connected software you run up to date and secure!', dom.br(), 'See ', link('https://updates.xmox.nl/changelog'))),
 		dom.p(
 			dom.a('Accounts', attr.href('#accounts')), dom.br(),
 			dom.a('Queue', attr.href('#queue')), ' ('+queueSize+')', dom.br(),
