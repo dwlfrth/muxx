@@ -1,7 +1,6 @@
 This file lists RFC's that are relevant for email, along with implementation
 status. "make" fetches the RFC's and adds references back to the source code
-where they are referenced. The protocol support page on the website is
-generated from this information as well.
+where they are referenced.
 
 Each tab-separated row has:
 - RFC number
@@ -9,8 +8,8 @@ Each tab-separated row has:
 - RFC status (e.g. Obs for obsolete)
 - RFC title
 
-If the support status column value starts with a minus, it isn't included on
-the protocol page on the website. Valid words for implementation status:
+A support status that starts with a minus was left off the protocol page of
+mox's website, which muxx does not have. Valid words for implementation status:
 - Yes, support is deemed complete
 - Partial, support is partial, more work can be done
 - Roadmap, no support, but it is planned
