@@ -239,8 +239,8 @@ fieldset { border: 0; }
 	</body>
 </html>
 `))
-	webapiDocsURL := "https://pkg.go.dev/github.com/mjl-/mox@" + moxvar.VersionBare + "/webapi/"
-	webhookDocsURL := "https://pkg.go.dev/github.com/mjl-/mox@" + moxvar.VersionBare + "/webhook/"
+	webapiDocsURL := "https://github.com/dwlfrth/muxx/blob/" + moxvar.SourceRef() + "/webapi/doc.go"
+	webhookDocsURL := "https://github.com/dwlfrth/muxx/blob/" + moxvar.SourceRef() + "/webhook/webhook.go"
 	indexArgs := struct {
 		WebapiDocsURL  string
 		WebhookDocsURL string

@@ -139,3 +139,12 @@ func TestRenameTitle(t *testing.T) {
 		t.Fatalf("other title changed: %q", got)
 	}
 }
+
+func TestSourceRef(t *testing.T) {
+	for dist, exp := range map[string]string{"muxx-202611191730": "muxx-202611191730", "muxx-dev": "main", "muxx": "main", "": "main"} {
+		setDistribution(t, dist)
+		if got := SourceRef(); got != exp {
+			t.Errorf("SourceRef() with distribution %q: got %q, expected %q", dist, got, exp)
+		}
+	}
+}

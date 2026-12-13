@@ -14,9 +14,6 @@ var Version string
 // baseVersion is the version from the Go build, without distribution.
 var baseVersion string
 
-// VersionBare does not add a "+modifications", goversion or other suffix to the version.
-var VersionBare string
-
 func init() {
 	// A distribution with an invalid name would make invalid headers at runtime.
 	if err := checkDistribution(Distribution); err != nil {
@@ -29,7 +26,6 @@ func init() {
 
 func setBaseVersion() {
 	Version = "(devel)"
-	VersionBare = "(devel)"
 
 	defer func() {
 		Version += "-" + runtime.Version()
@@ -40,7 +36,6 @@ func setBaseVersion() {
 		return
 	}
 	Version = buildInfo.Main.Version
-	VersionBare = buildInfo.Main.Version
 	if Version == "(devel)" {
 		var vcsRev, vcsMod string
 		for _, setting := range buildInfo.Settings {
@@ -54,7 +49,6 @@ func setBaseVersion() {
 			return
 		}
 		Version = vcsRev
-		VersionBare = vcsRev
 		switch vcsMod {
 		case "false":
 		case "true":

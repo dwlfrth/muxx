@@ -90,6 +90,16 @@ func UserAgent() string {
 	return product + "/" + release + " (" + baseVersion + ")"
 }
 
+// SourceRef returns the git ref of muxx's source that this build was made from,
+// for links to it: the release tag for a release build, "main" otherwise.
+func SourceRef() string {
+	_, release := distributionParts()
+	if release == "" || release == "dev" {
+		return "main"
+	}
+	return Distribution
+}
+
 // withDistribution returns the version to show for a build with distribution
 // dist, based on the version base from the Go build. Without distribution, base
 // is returned. The web interfaces derive the product name from this format, by

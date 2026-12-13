@@ -1,18 +1,21 @@
-# Before launching mox, run the quickstart to create config files for running as
-# user the mox user (create it on the host system first, e.g. "useradd -d $PWD mox"):
+# Before launching muxx, run the quickstart to create config files for running as
+# the muxx user (create it on the host system first, e.g. "useradd -d $PWD muxx"):
 #
 #	mkdir config data web
-# 	docker-compose run mox mox quickstart you@yourdomain.example $(id -u mox)
+# 	MUXX_RELEASE=<release> docker compose run muxx muxx quickstart you@yourdomain.example $(id -u muxx)
+#
+# <release> is a muxx release without the "muxx-" prefix, see
+# https://github.com/dwlfrth/muxx/releases. There is no "latest" image.
 #
 # note: if you are running quickstart on a different machine than you will deploy
-# mox to, use the "quickstart -hostname ..." flag.
+# muxx to, use the "quickstart -hostname ..." flag.
 #
-# After following the quickstart instructions you can start mox:
+# After following the quickstart instructions you can start muxx:
 #
-# 	docker-compose up
+# 	MUXX_RELEASE=<release> docker compose up
 #
 #
-# If you want to run "mox localserve", you could start it like this:
+# If you want to run "muxx localserve", you could start it like this:
 #
 #	docker run \
 #		-p 127.0.0.1:25:1025 \
@@ -22,28 +25,27 @@
 #		-p 127.0.0.1:143:1143 \
 #		-p 127.0.0.1:443:1443 \
 #		-p 127.0.0.1:80:1080 \
-#		r.xmox.nl/mox:latest mox localserve -ip 0.0.0.0
+#		ghcr.io/dwlfrth/muxx:<release> muxx localserve -ip 0.0.0.0
 #
-# The -ip flag ensures connections to the published ports make it to mox, and it
+# The -ip flag ensures connections to the published ports make it to muxx, and it
 # prevents listening on ::1 (IPv6 is not enabled in docker by default).
 
 services:
-  mox:
-    # Replace "latest" with the version you want to run, see https://r.xmox.nl/r/mox/.
+  muxx:
     # Include the @sha256:... digest to ensure you get the listed image.
-    image: r.xmox.nl/mox:latest
+    image: ghcr.io/dwlfrth/muxx:${MUXX_RELEASE:?set MUXX_RELEASE to a muxx release, see https://github.com/dwlfrth/muxx/releases}
     environment:
-      - MOX_DOCKER=yes # Quickstart won't try to write systemd service file.
-    # Mox needs host networking because it needs access to the IPs of the
+      - MUXX_DOCKER=yes # Quickstart won't try to write systemd service file.
+    # muxx needs host networking because it needs access to the IPs of the
     # machine, and the IPs of incoming connections for spam filtering.
     network_mode: 'host'
     volumes:
-      - ./config:/mox/config:z
-      - ./data:/mox/data:z
+      - ./config:/muxx/config:z
+      - ./data:/muxx/data:z
       # web is optional but recommended to bind in, useful for serving static files with
       # the webserver.
-      - ./web:/mox/web:z
-    working_dir: /mox
+      - ./web:/muxx/web:z
+    working_dir: /muxx
     restart: on-failure
     healthcheck:
       test: wget -q -O- http://localhost:8010/health
