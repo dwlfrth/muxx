@@ -2353,6 +2353,7 @@ func (a *Account) MessageAdd(log mlog.Log, tx *bstore.Tx, mb *Mailbox, m *Messag
 		p, err := message.EnsurePart(log.Logger, false, mr, m.Size)
 		if err != nil {
 			log.Infox("parsing delivered message", err, slog.String("parse", ""), slog.Int64("message", m.ID))
+			recordParseLimit(err)
 			// We continue, p is still valid.
 		}
 		part = &p
