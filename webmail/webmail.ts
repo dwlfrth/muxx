@@ -82,7 +82,7 @@ Enable consistency checking in UI updates:
 - todo: mobile-friendly version. should perhaps be a completely different app, because it is so different.
 */
 
-import {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders} from '../lib'
+import {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders, oidcCSRFTokenTake, oidcCodeStep, oidcCodeStepEnd} from '../lib'
 import {css, ensureCSS, styles, styleClasses, equalAddress, formatAddress, formatAddressShort, formatEmail, loadMsgheaderView, isImage, renderText, formatDomain, join} from './lib'
 import * as api from './api'
 import * as icons from './icons'
@@ -277,6 +277,10 @@ const login = async (reason: string) => {
 		let autosize: HTMLElement
 		let username: HTMLInputElement
 		let password: HTMLInputElement
+		let code: HTMLInputElement
+		let codeLabel: HTMLElement
+		let codeStep = false // Completing a login through single sign-on with the code.
+		let sso: HTMLElement
 		const root = dom.div(
 			css('loginOverlay', {position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayOpaqueBackgroundColor, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: zindexes.login, animation: 'fadein .15s ease-in'}),
 			dom.div(
@@ -306,11 +310,17 @@ const login = async (reason: string) => {
 							try {
 								fieldset.disabled = true
 								const loginToken = await client.LoginPrep()
-								const token = await client.Login(loginToken, username.value, password.value)
+								const token = await client.Login(loginToken, codeStep ? '' : username.value, codeStep ? '' : password.value, code.value)
 								try {
 									window.localStorage.setItem('webmailcsrftoken', token)
+									if (codeStep) {
+										oidcCSRFTokenTake('webmail') // Removes the cookie with the same token.
+									}
 								} catch (err) {
 									console.log('saving csrf token in localStorage', err)
+								}
+								if (codeStep) {
+									oidcCodeStepEnd()
 								}
 								root.remove()
 								if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
@@ -319,6 +329,18 @@ const login = async (reason: string) => {
 								popupOpen = false
 								resolve(token)
 							} catch (err) {
+								if (codeStep && (err as {code?: string}).code === 'user:oidcExpired') {
+									window.alert('Error: ' + errmsg(err))
+									oidcCodeStepEnd()
+									window.location.reload()
+									return
+								}
+								if ((err as {code?: string}).code === 'user:totpRequired') {
+									codeLabel.style.display = 'block'
+									code.required = true
+									code.focus()
+									return
+								}
 								console.log('login error', err)
 								window.alert('Error: ' + errmsg(err))
 							} finally {
@@ -345,9 +367,18 @@ const login = async (reason: string) => {
 								dom.div('Password', style({marginBottom: '.5ex'})),
 								password=dom.input(attr.type('password'), attr.autocomplete('current-password'), attr.required('')),
 							),
+							codeLabel=dom.label(
+								style({display: 'none', marginBottom: '2ex'}),
+								dom.div('Two-factor authentication code, or a recovery code', style({marginBottom: '.5ex'})),
+								code=dom.input(attr.autocomplete('one-time-code')),
+							),
 							dom.div(
 								style({textAlign: 'center'}),
 								dom.submitbutton('Login'),
+							),
+							sso=dom.div(
+								style({textAlign: 'center', marginTop: '1ex', display: 'none'}),
+								dom.a(attr.href('oidc/login'), 'Log in with single sign-on'),
 							),
 						),
 					)
@@ -355,7 +386,13 @@ const login = async (reason: string) => {
 			)
 		)
 		document.body.appendChild(root)
-		username.focus()
+		client.LoginOIDCEnabled().then(ok => { if (ok) { sso.style.display = '' } }, err => console.log('checking single sign-on', err))
+		codeStep = oidcCodeStep(username, password, code)
+		if (codeStep) {
+			code.focus()
+		} else {
+			username.focus()
+		}
 	})
 }
 
@@ -374,6 +411,7 @@ const localStorageRemove = (k: string) => {
 	}
 }
 
+oidcCSRFTokenTake('webmail')
 const client = new api.Client().withOptions({csrfHeader: 'x-mox-csrf', login: login}).withAuthToken(localStorageGet('webmailcsrftoken') || '')
 
 // Link returns a clickable link with rel="noopener noreferrer".

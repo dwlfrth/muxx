@@ -746,6 +746,16 @@ export class Client {
 		return c
 	}
 
+	// LoginOIDCEnabled returns whether login through single sign-on is available,
+	// at oidc/login.
+	async LoginOIDCEnabled(): Promise<boolean> {
+		const fn: string = "LoginOIDCEnabled"
+		const paramTypes: string[][] = []
+		const returnTypes: string[][] = [["bool"]]
+		const params: any[] = []
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as boolean
+	}
+
 	// LoginPrep returns a login token, and also sets it as cookie. Both must be
 	// present in the call to Login.
 	async LoginPrep(): Promise<string> {
@@ -757,12 +767,14 @@ export class Client {
 	}
 
 	// Login returns a session token for the credentials, or fails with error code
-	// "user:badLogin". Call LoginPrep to get a loginToken.
-	async Login(loginToken: string, username: string, password: string): Promise<CSRFToken> {
+	// "user:badLogin". Call LoginPrep to get a loginToken. Code is the two-factor
+	// authentication code or a recovery code, if enabled for the account: without
+	// it, Login fails with error code "user:totpRequired".
+	async Login(loginToken: string, username: string, password: string, code: string): Promise<CSRFToken> {
 		const fn: string = "Login"
-		const paramTypes: string[][] = [["string"],["string"],["string"]]
+		const paramTypes: string[][] = [["string"],["string"],["string"],["string"]]
 		const returnTypes: string[][] = [["CSRFToken"]]
-		const params: any[] = [loginToken, username, password]
+		const params: any[] = [loginToken, username, password, code]
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as CSRFToken
 	}
 

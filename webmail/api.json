@@ -3,6 +3,19 @@
 	"Docs": "",
 	"Functions": [
 		{
+			"Name": "LoginOIDCEnabled",
+			"Docs": "LoginOIDCEnabled returns whether login through single sign-on is available,\nat oidc/login.",
+			"Params": [],
+			"Returns": [
+				{
+					"Name": "r0",
+					"Typewords": [
+						"bool"
+					]
+				}
+			]
+		},
+		{
 			"Name": "LoginPrep",
 			"Docs": "LoginPrep returns a login token, and also sets it as cookie. Both must be\npresent in the call to Login.",
 			"Params": [],
@@ -17,7 +30,7 @@
 		},
 		{
 			"Name": "Login",
-			"Docs": "Login returns a session token for the credentials, or fails with error code\n\"user:badLogin\". Call LoginPrep to get a loginToken.",
+			"Docs": "Login returns a session token for the credentials, or fails with error code\n\"user:badLogin\". Call LoginPrep to get a loginToken. Code is the two-factor\nauthentication code or a recovery code, if enabled for the account: without\nit, Login fails with error code \"user:totpRequired\".",
 			"Params": [
 				{
 					"Name": "loginToken",
@@ -33,6 +46,12 @@
 				},
 				{
 					"Name": "password",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "code",
 					"Typewords": [
 						"string"
 					]

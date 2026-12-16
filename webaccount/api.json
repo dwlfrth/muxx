@@ -3,6 +3,19 @@
 	"Docs": "Account exports web API functions for the account web interface. All its\nmethods are exported under api/. Function calls require valid HTTP\nAuthentication credentials of a user.",
 	"Functions": [
 		{
+			"Name": "LoginOIDCEnabled",
+			"Docs": "LoginOIDCEnabled returns whether login through single sign-on is available,\nat oidc/login.",
+			"Params": [],
+			"Returns": [
+				{
+					"Name": "r0",
+					"Typewords": [
+						"bool"
+					]
+				}
+			]
+		},
+		{
 			"Name": "LoginPrep",
 			"Docs": "LoginPrep returns a login token, and also sets it as cookie. Both must be\npresent in the call to Login.",
 			"Params": [],
@@ -17,7 +30,7 @@
 		},
 		{
 			"Name": "Login",
-			"Docs": "Login returns a session token for the credentials, or fails with error code\n\"user:badLogin\". Call LoginPrep to get a loginToken.",
+			"Docs": "Login returns a session token for the credentials, or fails with error code\n\"user:badLogin\". Call LoginPrep to get a loginToken. Code is the two-factor\nauthentication code or a recovery code, if enabled for the account: without\nit, Login fails with error code \"user:totpRequired\".",
 			"Params": [
 				{
 					"Name": "loginToken",
@@ -33,6 +46,12 @@
 				},
 				{
 					"Name": "password",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "code",
 					"Typewords": [
 						"string"
 					]
@@ -80,10 +99,16 @@
 		},
 		{
 			"Name": "SetPassword",
-			"Docs": "SetPassword saves a new password for the account, invalidating the previous\npassword.\n\nSessions are not interrupted, and will keep working. New login attempts must use\nthe new password.\n\nPassword must be at least 8 characters.\n\nSetting a user-supplied password is not allowed if NoCustomPassword is set\nfor the account.",
+			"Docs": "SetPassword saves a new password for the account, invalidating the previous\npassword.\n\nSessions are not interrupted, and will keep working. New login attempts must use\nthe new password.\n\nPassword must be at least 8 characters.\n\nSetting a user-supplied password is not allowed if NoCustomPassword is set\nfor the account.\n\nIf two-factor authentication is enabled, code must be a current code or a\nrecovery code. All app passwords are removed.",
 			"Params": [
 				{
 					"Name": "password",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "code",
 					"Typewords": [
 						"string"
 					]
@@ -609,6 +634,155 @@
 					"Name": "capabilitiesDisabled",
 					"Typewords": [
 						"[]",
+						"string"
+					]
+				}
+			],
+			"Returns": []
+		},
+		{
+			"Name": "AppPasswords",
+			"Docs": "AppPasswords returns the app passwords of the account, without their secrets,\nwith their number of open connections.",
+			"Params": [],
+			"Returns": [
+				{
+					"Name": "r0",
+					"Typewords": [
+						"[]",
+						"AppPassword"
+					]
+				}
+			]
+		},
+		{
+			"Name": "AppPasswordAdd",
+			"Docs": "AppPasswordAdd generates a new app password for one device or application,\nallowed for the given protocols. The returned password, formatted as\nxxxx-xxxx-xxxx-xxxx, is shown only this once.",
+			"Params": [
+				{
+					"Name": "name",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "imap",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "smtp",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "webapi",
+					"Typewords": [
+						"bool"
+					]
+				}
+			],
+			"Returns": [
+				{
+					"Name": "password",
+					"Typewords": [
+						"string"
+					]
+				}
+			]
+		},
+		{
+			"Name": "AppPasswordRemove",
+			"Docs": "AppPasswordRemove removes an app password, and closes the connections logged\nin with it.",
+			"Params": [
+				{
+					"Name": "id",
+					"Typewords": [
+						"int64"
+					]
+				}
+			],
+			"Returns": []
+		},
+		{
+			"Name": "TOTPStatus",
+			"Docs": "TOTPStatus returns whether two-factor authentication is enabled, the number\nof unused recovery codes, and whether the account logs in through single\nsign-on instead, which is its second factor.",
+			"Params": [],
+			"Returns": [
+				{
+					"Name": "enabled",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "recoveryCodes",
+					"Typewords": [
+						"int32"
+					]
+				},
+				{
+					"Name": "singleSignOn",
+					"Typewords": [
+						"bool"
+					]
+				}
+			]
+		},
+		{
+			"Name": "TOTPSetupStart",
+			"Docs": "TOTPSetupStart starts enabling two-factor authentication with a new secret,\nreturned as base32 key for typing, as otpauth:// URI and as QR code PNG data\nURL for authenticator apps. It takes effect with TOTPSetupConfirm.",
+			"Params": [],
+			"Returns": [
+				{
+					"Name": "key",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "uri",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "qrCodeDataURL",
+					"Typewords": [
+						"string"
+					]
+				}
+			]
+		},
+		{
+			"Name": "TOTPSetupConfirm",
+			"Docs": "TOTPSetupConfirm enables two-factor authentication if code from the\nauthenticator app is valid, and returns recovery codes, shown only now.\n\nOther sessions and connections of the account end: they logged in without a\ncode. The current session is kept.",
+			"Params": [
+				{
+					"Name": "code",
+					"Typewords": [
+						"string"
+					]
+				}
+			],
+			"Returns": [
+				{
+					"Name": "recoveryCodes",
+					"Typewords": [
+						"[]",
+						"string"
+					]
+				}
+			]
+		},
+		{
+			"Name": "TOTPDisable",
+			"Docs": "TOTPDisable turns two-factor authentication off, given a current code or a\nrecovery code.",
+			"Params": [
+				{
+					"Name": "code",
+					"Typewords": [
 						"string"
 					]
 				}
@@ -1903,6 +2077,68 @@
 					"Docs": "",
 					"Typewords": [
 						"AuthResult"
+					]
+				}
+			]
+		},
+		{
+			"Name": "AppPassword",
+			"Docs": "AppPassword is a server-generated password for one device or application,\nlimited to some protocols, removable on its own. Like Google's and Apple's,\nit is 16 lowercase letters, shown as xxxx-xxxx-xxxx-xxxx.",
+			"Fields": [
+				{
+					"Name": "ID",
+					"Docs": "",
+					"Typewords": [
+						"int64"
+					]
+				},
+				{
+					"Name": "Name",
+					"Docs": "E.g. the device it is used on.",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "Created",
+					"Docs": "",
+					"Typewords": [
+						"timestamp"
+					]
+				},
+				{
+					"Name": "LastUsed",
+					"Docs": "Updated at most once per appPasswordUsedInterval.",
+					"Typewords": [
+						"timestamp"
+					]
+				},
+				{
+					"Name": "IMAP",
+					"Docs": "",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "SMTP",
+					"Docs": "",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "WebAPI",
+					"Docs": "",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "Connections",
+					"Docs": "Open IMAP and SMTP connections logged in with it, set by AppPasswordList.",
+					"Typewords": [
+						"int32"
 					]
 				}
 			]

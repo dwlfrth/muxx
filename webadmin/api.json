@@ -3,6 +3,19 @@
 	"Docs": "Admin exports web API functions for the admin web interface. All its methods are\nexported under api/. Function calls require valid HTTP Authentication\ncredentials of a user.",
 	"Functions": [
 		{
+			"Name": "LoginOIDCEnabled",
+			"Docs": "LoginOIDCEnabled returns whether login through single sign-on is available,\nat oidc/login.",
+			"Params": [],
+			"Returns": [
+				{
+					"Name": "r0",
+					"Typewords": [
+						"bool"
+					]
+				}
+			]
+		},
+		{
 			"Name": "LoginPrep",
 			"Docs": "LoginPrep returns a login token, and also sets it as cookie. Both must be\npresent in the call to Login.",
 			"Params": [],
@@ -17,7 +30,7 @@
 		},
 		{
 			"Name": "Login",
-			"Docs": "Login returns a session token for the credentials, or fails with error code\n\"user:badLogin\". Call LoginPrep to get a loginToken.",
+			"Docs": "Login returns a session token for the credentials, or fails with error code\n\"user:badLogin\". Call LoginPrep to get a loginToken. With an empty username,\npassword is the admin password, unless NoAdminPassword is set. Otherwise\nusername is the email address of an account with admin rights, and code its\ntwo-factor authentication code if enabled: without it, Login fails with error\ncode \"user:totpRequired\".",
 			"Params": [
 				{
 					"Name": "loginToken",
@@ -26,7 +39,19 @@
 					]
 				},
 				{
+					"Name": "username",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
 					"Name": "password",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "code",
 					"Typewords": [
 						"string"
 					]
@@ -737,6 +762,78 @@
 					"Name": "loginDisabled",
 					"Typewords": [
 						"string"
+					]
+				}
+			],
+			"Returns": []
+		},
+		{
+			"Name": "AccountTOTPDisable",
+			"Docs": "AccountTOTPDisable turns two-factor authentication off for an account, e.g.\nafter the user lost both the authenticator and the recovery codes.",
+			"Params": [
+				{
+					"Name": "accountName",
+					"Typewords": [
+						"string"
+					]
+				}
+			],
+			"Returns": []
+		},
+		{
+			"Name": "AccountSessionsEnd",
+			"Docs": "AccountSessionsEnd ends all web sessions of an account (webmail, account and\nadmin pages) and its live logins (IMAP and SMTP connections, webmail event\nstreams). Clients with valid credentials log in again. With\nremoveAppPasswords, the account's app passwords are removed first, so devices\nusing them cannot.",
+			"Params": [
+				{
+					"Name": "accountName",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "removeAppPasswords",
+					"Typewords": [
+						"bool"
+					]
+				}
+			],
+			"Returns": []
+		},
+		{
+			"Name": "AccountAppPasswords",
+			"Docs": "AccountAppPasswords returns the app passwords of an account, without their\nsecrets, with their number of open connections.",
+			"Params": [
+				{
+					"Name": "accountName",
+					"Typewords": [
+						"string"
+					]
+				}
+			],
+			"Returns": [
+				{
+					"Name": "r0",
+					"Typewords": [
+						"[]",
+						"AppPassword"
+					]
+				}
+			]
+		},
+		{
+			"Name": "AccountAppPasswordRemove",
+			"Docs": "AccountAppPasswordRemove removes an app password of an account, and closes the\nconnections logged in with it.",
+			"Params": [
+				{
+					"Name": "accountName",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "id",
+					"Typewords": [
+						"int64"
 					]
 				}
 			],
@@ -5348,6 +5445,68 @@
 					"Typewords": [
 						"[]",
 						"string"
+					]
+				}
+			]
+		},
+		{
+			"Name": "AppPassword",
+			"Docs": "AppPassword is a server-generated password for one device or application,\nlimited to some protocols, removable on its own. Like Google's and Apple's,\nit is 16 lowercase letters, shown as xxxx-xxxx-xxxx-xxxx.",
+			"Fields": [
+				{
+					"Name": "ID",
+					"Docs": "",
+					"Typewords": [
+						"int64"
+					]
+				},
+				{
+					"Name": "Name",
+					"Docs": "E.g. the device it is used on.",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "Created",
+					"Docs": "",
+					"Typewords": [
+						"timestamp"
+					]
+				},
+				{
+					"Name": "LastUsed",
+					"Docs": "Updated at most once per appPasswordUsedInterval.",
+					"Typewords": [
+						"timestamp"
+					]
+				},
+				{
+					"Name": "IMAP",
+					"Docs": "",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "SMTP",
+					"Docs": "",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "WebAPI",
+					"Docs": "",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "Connections",
+					"Docs": "Open IMAP and SMTP connections logged in with it, set by AppPasswordList.",
+					"Typewords": [
+						"int32"
 					]
 				}
 			]

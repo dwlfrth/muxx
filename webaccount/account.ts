@@ -1,5 +1,5 @@
 /* Javascript is generated from typescript, do not modify generated javascript because changes will be overwritten. */
-import { dom, style, attr, ElemArg, productName, productTitled, productHeaders } from "../lib"
+import { dom, style, attr, ElemArg, productName, productTitled, productHeaders, oidcCSRFTokenTake, oidcCodeStep, oidcCodeStepEnd } from "../lib"
 import * as api from './api'
 
 // From HTML.
@@ -19,7 +19,11 @@ const login = async (reason: string) => {
 		let autosize: HTMLElement
 		let username: HTMLInputElement
 		let password: HTMLInputElement
+		let code: HTMLInputElement
+		let codeLabel: HTMLElement
+		let codeStep = false // Completing a login through single sign-on with the code.
 
+		let sso: HTMLElement
 		const root = dom.div(
 			style({position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: '#eee', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: '1', animation: 'fadein .15s ease-in'}),
 			dom.div(
@@ -37,12 +41,15 @@ const login = async (reason: string) => {
 							try {
 								fieldset.disabled = true
 								const loginToken = await client.LoginPrep()
-								const token = await client.Login(loginToken, username.value, password.value)
+								const token = await client.Login(loginToken, codeStep ? '' : username.value, codeStep ? '' : password.value, code.value)
 								try {
-									window.localStorage.setItem('webaccountaddress', username.value)
+									window.localStorage.setItem('webaccountaddress', codeStep ? (oidcCSRFTokenTake('webaccount') || '') : username.value)
 									window.localStorage.setItem('webaccountcsrftoken', token)
 								} catch (err) {
 									console.log('saving csrf token in localStorage', err)
+								}
+								if (codeStep) {
+									oidcCodeStepEnd()
 								}
 								root.remove()
 								if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
@@ -50,6 +57,18 @@ const login = async (reason: string) => {
 								}
 								resolve(token)
 							} catch (err) {
+								if (codeStep && (err as {code?: string}).code === 'user:oidcExpired') {
+									window.alert('Error: ' + errmsg(err))
+									oidcCodeStepEnd()
+									window.location.reload()
+									return
+								}
+								if ((err as {code?: string}).code === 'user:totpRequired') {
+									codeLabel.style.display = 'block'
+									code.required = true
+									code.focus()
+									return
+								}
 								console.log('login error', err)
 								window.alert('Error: ' + errmsg(err))
 							} finally {
@@ -76,9 +95,18 @@ const login = async (reason: string) => {
 								dom.div('Password', style({marginBottom: '.5ex'})),
 								password=dom.input(attr.type('password'), attr.autocomplete('current-password'), attr.required('')),
 							),
+							codeLabel=dom.label(
+								style({display: 'none', marginBottom: '2ex'}),
+								dom.div('Two-factor authentication code, or a recovery code', style({marginBottom: '.5ex'})),
+								code=dom.input(attr.autocomplete('one-time-code')),
+							),
 							dom.div(
 								style({textAlign: 'center'}),
 								dom.submitbutton('Login'),
+							),
+							sso=dom.div(
+								style({textAlign: 'center', marginTop: '1ex', display: 'none'}),
+								dom.a(attr.href('oidc/login'), 'Log in with single sign-on'),
 							),
 						),
 					)
@@ -86,7 +114,13 @@ const login = async (reason: string) => {
 			)
 		)
 		document.body.appendChild(root)
-		username.focus()
+		client.LoginOIDCEnabled().then(ok => { if (ok) { sso.style.display = '' } }, err => console.log('checking single sign-on', err))
+		codeStep = oidcCodeStep(username, password, code)
+		if (codeStep) {
+			code.focus()
+		} else {
+			username.focus()
+		}
 	})
 }
 
@@ -163,6 +197,13 @@ const check = async <T>(elem: {disabled: boolean}, p: Promise<T>): Promise<T> =>
 // When white-space is relevant, e.g. for email addresses (e.g. "  "@example.org).
 const prewrap = (...l: string[]) => dom.span(style({whiteSpace: 'pre-wrap'}), l)
 
+const oidcAddress = oidcCSRFTokenTake('webaccount')
+if (oidcAddress) {
+	try {
+		window.localStorage.setItem('webaccountaddress', oidcAddress)
+	} catch (err) {
+	}
+}
 const client = new api.Client().withOptions({csrfHeader: 'x-mox-csrf', login: login}).withAuthToken(localStorageGet('webaccountcsrftoken') || '')
 
 const link = (href: string, anchorOpt: string) => dom.a(attr.href(href), attr.rel('noopener noreferrer'), anchorOpt || href)
@@ -303,12 +344,162 @@ const formatQuotaSize = (v: number) => {
 }
 
 const index = async () => {
-	const [[acc, storageUsed, storageLimit, suppressions], tlspubkeys0, recentLoginAttempts] = await Promise.all([
+	const [[acc, storageUsed, storageLimit, suppressions], tlspubkeys0, recentLoginAttempts, appPasswords0, [totpEnabled0, totpRecoveryCodes0, singleSignOn]] = await Promise.all([
 		client.Account(),
 		client.TLSPublicKeys(),
 		client.LoginAttempts(10),
+		client.AppPasswords(),
+		client.TOTPStatus(),
 	])
+	let totpEnabled = totpEnabled0
+	let totpRecoveryCodes = totpRecoveryCodes0
+	let totpElem = dom.div()
+	let passwordCode: HTMLInputElement
+	let passwordCodeLabel: HTMLElement | undefined
+	const rule = 'With two-factor authentication enabled, your account password no longer works for IMAP, submission (SMTP) and the web API: they cannot ask for a code, so they need app passwords.'
 	const tlspubkeys = tlspubkeys0 || []
+	const appPasswords = appPasswords0 || []
+	let appPasswordsElem = dom.div()
+
+	const renderAppPasswords = () => {
+		const protocols = (ap: api.AppPassword) => [ap.IMAP ? 'IMAP' : '', ap.SMTP ? 'SMTP' : '', ap.WebAPI ? 'Web API' : ''].filter(s => s).join(', ')
+		dom._kids(appPasswordsElem,
+			dom.table(
+				dom.thead(dom.tr(dom.th('Name'), dom.th('Allowed for'), dom.th('Created'), dom.th('Last used', attr.title('Updated at most once an hour.')), dom.th('Connected', attr.title('Mail clients (IMAP, SMTP) connected with this app password now.')), dom.th('Remove'))),
+				dom.tbody(
+					appPasswords.length === 0 ? dom.tr(dom.td(attr.colspan('6'), 'None')) : [],
+					appPasswords.map(ap => dom.tr(
+						dom.td(ap.Name),
+						dom.td(protocols(ap)),
+						dom.td(age(ap.Created)),
+						dom.td(ap.LastUsed.getTime() > 0 ? age(ap.LastUsed) : 'Never'),
+						dom.td(''+ap.Connections),
+						dom.td(
+							dom.clickbutton('Remove', async function click(e: MouseEvent) {
+								if (!window.confirm('Remove app password "'+ap.Name+'"? Devices using it are disconnected and can no longer log in.')) {
+									return
+								}
+								await check(e.target! as HTMLButtonElement, client.AppPasswordRemove(ap.ID))
+								appPasswords.splice(appPasswords.indexOf(ap), 1)
+								renderAppPasswords()
+							}),
+						),
+					)),
+				),
+			),
+			dom.clickbutton('Add', style({marginTop: '1ex'}), function click() {
+				let name: HTMLInputElement
+				let imap: HTMLInputElement
+				let smtp: HTMLInputElement
+				let webapi: HTMLInputElement
+				let fieldset: HTMLFieldSetElement
+				const content = dom.div(style({maxWidth: '45em'}))
+				popup(content)
+				dom._kids(content,
+					dom.h1('Add app password'),
+					dom.form(
+						async function submit(e: SubmitEvent) {
+							e.preventDefault()
+							e.stopPropagation()
+							const password = await check(fieldset, client.AppPasswordAdd(name.value, imap.checked, smtp.checked, webapi.checked))
+							appPasswords.splice(0, appPasswords.length, ...((await client.AppPasswords()) || []))
+							renderAppPasswords()
+							dom._kids(content,
+								dom.h1('App password for "'+name.value+'"'),
+								dom.p('Enter this password in the device or application. It is shown only now. You can type it with or without the hyphens. In the client, choose the normal password method, not "encrypted password" or CRAM-MD5: the server does not offer those.'),
+								dom.div(style({fontFamily: 'monospace', fontSize: '1.5em', margin: '1ex 0'}), password),
+							)
+						},
+						fieldset=dom.fieldset(
+							dom.label(
+								style({display: 'block', marginBottom: '1ex'}),
+								dom.div(dom.b('Name')),
+								name=dom.input(attr.required(''), attr.placeholder('e.g. Phone')),
+							),
+							dom.div(
+								style({marginBottom: '1ex'}),
+								dom.div(dom.b('Allowed for')),
+								dom.label(imap=dom.input(attr.type('checkbox'), attr.checked('')), ' IMAP '),
+								dom.label(smtp=dom.input(attr.type('checkbox'), attr.checked('')), ' Submission (SMTP) '),
+								dom.label(webapi=dom.input(attr.type('checkbox')), ' Web API'),
+							),
+							dom.submitbutton('Add'),
+						),
+					),
+				)
+			}),
+		)
+	}
+	renderAppPasswords()
+
+	const renderTOTP = () => {
+		if (passwordCodeLabel) { // Not yet built on the first render.
+			passwordCodeLabel.style.display = totpEnabled ? 'inline-block' : 'none'
+		}
+		if (singleSignOn) {
+			dom._kids(totpElem, dom.p('Your account logs in through single sign-on, which is your second factor. Your account password does not work for logging in: use app passwords for IMAP, submission (SMTP) and the web API.'))
+			return
+		}
+		if (totpEnabled) {
+			dom._kids(totpElem,
+				dom.p('Enabled. Unused recovery codes: ' + totpRecoveryCodes + '.'),
+				dom.clickbutton('Disable', async function click(e: MouseEvent) {
+					const code = window.prompt('Code from your authenticator app, or a recovery code, to disable two-factor authentication:')
+					if (!code) {
+						return
+					}
+					await check(e.target! as HTMLButtonElement, client.TOTPDisable(code))
+					totpEnabled = false
+					renderTOTP()
+				}),
+			)
+			return
+		}
+		dom._kids(totpElem,
+			dom.p('Not enabled.'),
+			dom.clickbutton('Enable', async function click(e: MouseEvent) {
+				if (!window.confirm(rule + ' Mail clients and scripts that use your account password stop working right away: add app passwords for them below first. Continue?')) {
+					return
+				}
+				const [key, uri, qrDataURL] = await check(e.target! as HTMLButtonElement, client.TOTPSetupStart())
+				let code: HTMLInputElement
+				let fieldset: HTMLFieldSetElement
+				const content = dom.div(style({maxWidth: '45em'}))
+				popup(content)
+				dom._kids(content,
+					dom.h1('Enable two-factor authentication'),
+					dom.p('Scan the QR code with your authenticator app, or enter the key by hand.'),
+					dom.img(attr.src(qrDataURL), attr.title('QR code'), style({imageRendering: 'pixelated', width: '15em'})),
+					dom.p('Key: ', dom.span(style({fontFamily: 'monospace', fontSize: '1.2em'}), (key.match(/.{1,4}/g) || []).join(' '))),
+					dom.p(dom.a(attr.href(uri), 'Open in authenticator app'), ' (otpauth link)'),
+					dom.form(
+						async function submit(ev: SubmitEvent) {
+							ev.preventDefault()
+							ev.stopPropagation()
+							const recoveryCodes = await check(fieldset, client.TOTPSetupConfirm(code.value)) || []
+							totpEnabled = true
+							totpRecoveryCodes = recoveryCodes.length
+							renderTOTP()
+							dom._kids(content,
+								dom.h1('Two-factor authentication enabled'),
+								dom.p('Save these recovery codes somewhere safe. Each works once instead of a code, e.g. when you lose your phone. They are shown only now.'),
+								dom.pre(style({fontSize: '1.2em'}), recoveryCodes.join('\n')),
+							)
+						},
+						fieldset=dom.fieldset(
+							dom.label(
+								dom.div(dom.b('Code from the app, to confirm')),
+								code=dom.input(attr.required(''), attr.autocomplete('one-time-code'), attr.size('10')),
+							),
+							' ',
+							dom.submitbutton('Enable'),
+						),
+					),
+				)
+			}),
+		)
+	}
+	renderTOTP()
 
 	let fullNameForm: HTMLFormElement
 	let fullNameFieldset: HTMLFieldSetElement
@@ -864,6 +1055,13 @@ const index = async () => {
 						password2=dom.input(attr.type('password'), attr.autocomplete('new-password'), attr.required('')),
 					),
 					' ',
+					passwordCodeLabel=dom.label(
+						style({display: totpEnabled ? 'inline-block' : 'none'}),
+						'Two-factor code',
+						dom.br(),
+						passwordCode=dom.input(attr.autocomplete('one-time-code'), attr.size('10')),
+					),
+					' ',
 					dom.submitbutton('Change password'),
 				),
 				passwordHint=dom.div(
@@ -896,14 +1094,29 @@ const index = async () => {
 						window.alert('Passwords do not match.')
 						return
 					}
-					await check(passwordFieldset, client.SetPassword(password1.value))
+					if (appPasswords.length > 0 && !window.confirm('Changing your password removes all app passwords. Continue?')) {
+						return
+					}
+					await check(passwordFieldset, client.SetPassword(password1.value, passwordCode.value))
 					passwordForm.reset()
+					appPasswords.splice(0)
+					renderAppPasswords()
 				},
 			),
 		dom.br(),
 
+		dom.h2('Two-factor authentication'),
+		singleSignOn ? [] : dom.p('Asks for a code from an authenticator app when logging in to webmail and this account page. ' + rule),
+		totpElem,
+		dom.br(),
+
+		dom.h2('App passwords'),
+		dom.p('A separate password for each device or application, for IMAP, submission (SMTP) and/or the web API. Remove one to lock out that device only. App passwords cannot be used to log in to the web interface. Changing your account password removes all app passwords.'),
+		appPasswordsElem,
+		dom.br(),
+
 		dom.h2('TLS public keys'),
-		dom.p('For TLS client authentication with certificates, for IMAP and/or submission (SMTP). Only the public key of the certificate is used during TLS authentication, to identify this account. Names, expiration or constraints are not verified.'),
+		dom.p('For TLS client authentication with certificates, for IMAP and/or submission (SMTP). Only the public key of the certificate is used during TLS authentication, to identify this account. Names, expiration or constraints are not verified. Removing a key disconnects the mail clients logged in with it.'),
 		(() => {
 			let elem = dom.div()
 

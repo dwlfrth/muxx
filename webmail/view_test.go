@@ -59,7 +59,7 @@ func TestView(t *testing.T) {
 	loginCookie.Value = api.LoginPrep(ctx)
 	reqInfo.Request.Header = http.Header{"Cookie": []string{loginCookie.String()}}
 
-	api.Login(ctx, loginCookie.Value, "mjl@mox.example", "test1234")
+	api.Login(ctx, loginCookie.Value, "mjl@mox.example", "test1234", "")
 	var sessionCookie *http.Cookie
 	for _, c := range respRec.Result().Cookies() {
 		if c.Name == "webmailsession" {
@@ -493,6 +493,21 @@ func TestView(t *testing.T) {
 	tcompare(t, chmsgthread2.ChangeThread, store.ChangeThread{MessageIDs: []int64{inboxAltReply.ID}, Muted: false, Collapsed: true})
 
 	// todo: check move operations and their changes, e.g. MailboxDelete, MailboxEmpty, MessageRemove.
+
+	// Ending the stream's session, e.g. by logout or a password change, ends the stream.
+	err = store.SessionRemove(ctxbg, log, "mjl", sessionToken)
+	tcheck(t, err, "remove session")
+	// It ends like at shutdown, without a final chunk, so an unexpected EOF is fine.
+	ended := make(chan struct{})
+	go func() {
+		io.Copy(io.Discard, evr.br)
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("event stream still open after its session was removed")
+	}
 }
 
 type eventReader struct {

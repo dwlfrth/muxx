@@ -246,6 +246,20 @@ export interface LoginAttempt {
 	Result: AuthResult
 }
 
+// AppPassword is a server-generated password for one device or application,
+// limited to some protocols, removable on its own. Like Google's and Apple's,
+// it is 16 lowercase letters, shown as xxxx-xxxx-xxxx-xxxx.
+export interface AppPassword {
+	ID: number
+	Name: string  // E.g. the device it is used on.
+	Created: Date
+	LastUsed: Date  // Updated at most once per appPasswordUsedInterval.
+	IMAP: boolean
+	SMTP: boolean
+	WebAPI: boolean
+	Connections: number  // Open IMAP and SMTP connections logged in with it, set by AppPasswordList.
+}
+
 export type CSRFToken = string
 
 // Localpart is a decoded local part of an email address, before the "@".
@@ -293,7 +307,7 @@ export enum AuthResult {
 	AuthAborted = "aborted",
 }
 
-export const structTypes: {[typename: string]: boolean} = {"Account":true,"Address":true,"AddressAlias":true,"Alias":true,"AliasAddress":true,"AutomaticJunkFlags":true,"Destination":true,"Domain":true,"ImportProgress":true,"Incoming":true,"IncomingMeta":true,"IncomingWebhook":true,"JunkFilter":true,"LoginAttempt":true,"NameAddress":true,"Outgoing":true,"OutgoingWebhook":true,"Route":true,"Ruleset":true,"Structure":true,"SubjectPass":true,"Suppression":true,"TLSPublicKey":true}
+export const structTypes: {[typename: string]: boolean} = {"Account":true,"Address":true,"AddressAlias":true,"Alias":true,"AliasAddress":true,"AppPassword":true,"AutomaticJunkFlags":true,"Destination":true,"Domain":true,"ImportProgress":true,"Incoming":true,"IncomingMeta":true,"IncomingWebhook":true,"JunkFilter":true,"LoginAttempt":true,"NameAddress":true,"Outgoing":true,"OutgoingWebhook":true,"Route":true,"Ruleset":true,"Structure":true,"SubjectPass":true,"Suppression":true,"TLSPublicKey":true}
 export const stringsTypes: {[typename: string]: boolean} = {"AuthResult":true,"CSRFToken":true,"Localpart":true,"OutgoingEvent":true}
 export const intsTypes: {[typename: string]: boolean} = {}
 export const types: TypenameMap = {
@@ -320,6 +334,7 @@ export const types: TypenameMap = {
 	"IncomingMeta": {"Name":"IncomingMeta","Docs":"","Fields":[{"Name":"MsgID","Docs":"","Typewords":["int64"]},{"Name":"MailFrom","Docs":"","Typewords":["string"]},{"Name":"MailFromValidated","Docs":"","Typewords":["bool"]},{"Name":"MsgFromValidated","Docs":"","Typewords":["bool"]},{"Name":"RcptTo","Docs":"","Typewords":["string"]},{"Name":"DKIMVerifiedDomains","Docs":"","Typewords":["[]","string"]},{"Name":"RemoteIP","Docs":"","Typewords":["string"]},{"Name":"Received","Docs":"","Typewords":["timestamp"]},{"Name":"MailboxName","Docs":"","Typewords":["string"]},{"Name":"Automated","Docs":"","Typewords":["bool"]}]},
 	"TLSPublicKey": {"Name":"TLSPublicKey","Docs":"","Fields":[{"Name":"Fingerprint","Docs":"","Typewords":["string"]},{"Name":"Created","Docs":"","Typewords":["timestamp"]},{"Name":"Type","Docs":"","Typewords":["string"]},{"Name":"Name","Docs":"","Typewords":["string"]},{"Name":"NoIMAPPreauth","Docs":"","Typewords":["bool"]},{"Name":"CertDER","Docs":"","Typewords":["nullable","string"]},{"Name":"Account","Docs":"","Typewords":["string"]},{"Name":"LoginAddress","Docs":"","Typewords":["string"]}]},
 	"LoginAttempt": {"Name":"LoginAttempt","Docs":"","Fields":[{"Name":"Key","Docs":"","Typewords":["nullable","string"]},{"Name":"Last","Docs":"","Typewords":["timestamp"]},{"Name":"First","Docs":"","Typewords":["timestamp"]},{"Name":"Count","Docs":"","Typewords":["int64"]},{"Name":"AccountName","Docs":"","Typewords":["string"]},{"Name":"LoginAddress","Docs":"","Typewords":["string"]},{"Name":"RemoteIP","Docs":"","Typewords":["string"]},{"Name":"LocalIP","Docs":"","Typewords":["string"]},{"Name":"TLS","Docs":"","Typewords":["string"]},{"Name":"TLSPubKeyFingerprint","Docs":"","Typewords":["string"]},{"Name":"Protocol","Docs":"","Typewords":["string"]},{"Name":"UserAgent","Docs":"","Typewords":["string"]},{"Name":"AuthMech","Docs":"","Typewords":["string"]},{"Name":"Result","Docs":"","Typewords":["AuthResult"]}]},
+	"AppPassword": {"Name":"AppPassword","Docs":"","Fields":[{"Name":"ID","Docs":"","Typewords":["int64"]},{"Name":"Name","Docs":"","Typewords":["string"]},{"Name":"Created","Docs":"","Typewords":["timestamp"]},{"Name":"LastUsed","Docs":"","Typewords":["timestamp"]},{"Name":"IMAP","Docs":"","Typewords":["bool"]},{"Name":"SMTP","Docs":"","Typewords":["bool"]},{"Name":"WebAPI","Docs":"","Typewords":["bool"]},{"Name":"Connections","Docs":"","Typewords":["int32"]}]},
 	"CSRFToken": {"Name":"CSRFToken","Docs":"","Values":null},
 	"Localpart": {"Name":"Localpart","Docs":"","Values":null},
 	"OutgoingEvent": {"Name":"OutgoingEvent","Docs":"","Values":[{"Name":"EventDelivered","Value":"delivered","Docs":""},{"Name":"EventSuppressed","Value":"suppressed","Docs":""},{"Name":"EventDelayed","Value":"delayed","Docs":""},{"Name":"EventFailed","Value":"failed","Docs":""},{"Name":"EventRelayed","Value":"relayed","Docs":""},{"Name":"EventExpanded","Value":"expanded","Docs":""},{"Name":"EventCanceled","Value":"canceled","Docs":""},{"Name":"EventUnrecognized","Value":"unrecognized","Docs":""}]},
@@ -350,6 +365,7 @@ export const parser = {
 	IncomingMeta: (v: any) => parse("IncomingMeta", v) as IncomingMeta,
 	TLSPublicKey: (v: any) => parse("TLSPublicKey", v) as TLSPublicKey,
 	LoginAttempt: (v: any) => parse("LoginAttempt", v) as LoginAttempt,
+	AppPassword: (v: any) => parse("AppPassword", v) as AppPassword,
 	CSRFToken: (v: any) => parse("CSRFToken", v) as CSRFToken,
 	Localpart: (v: any) => parse("Localpart", v) as Localpart,
 	OutgoingEvent: (v: any) => parse("OutgoingEvent", v) as OutgoingEvent,
@@ -386,6 +402,16 @@ export class Client {
 		return c
 	}
 
+	// LoginOIDCEnabled returns whether login through single sign-on is available,
+	// at oidc/login.
+	async LoginOIDCEnabled(): Promise<boolean> {
+		const fn: string = "LoginOIDCEnabled"
+		const paramTypes: string[][] = []
+		const returnTypes: string[][] = [["bool"]]
+		const params: any[] = []
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as boolean
+	}
+
 	// LoginPrep returns a login token, and also sets it as cookie. Both must be
 	// present in the call to Login.
 	async LoginPrep(): Promise<string> {
@@ -397,12 +423,14 @@ export class Client {
 	}
 
 	// Login returns a session token for the credentials, or fails with error code
-	// "user:badLogin". Call LoginPrep to get a loginToken.
-	async Login(loginToken: string, username: string, password: string): Promise<CSRFToken> {
+	// "user:badLogin". Call LoginPrep to get a loginToken. Code is the two-factor
+	// authentication code or a recovery code, if enabled for the account: without
+	// it, Login fails with error code "user:totpRequired".
+	async Login(loginToken: string, username: string, password: string, code: string): Promise<CSRFToken> {
 		const fn: string = "Login"
-		const paramTypes: string[][] = [["string"],["string"],["string"]]
+		const paramTypes: string[][] = [["string"],["string"],["string"],["string"]]
 		const returnTypes: string[][] = [["CSRFToken"]]
-		const params: any[] = [loginToken, username, password]
+		const params: any[] = [loginToken, username, password, code]
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as CSRFToken
 	}
 
@@ -434,11 +462,14 @@ export class Client {
 	// 
 	// Setting a user-supplied password is not allowed if NoCustomPassword is set
 	// for the account.
-	async SetPassword(password: string): Promise<void> {
+	// 
+	// If two-factor authentication is enabled, code must be a current code or a
+	// recovery code. All app passwords are removed.
+	async SetPassword(password: string, code: string): Promise<void> {
 		const fn: string = "SetPassword"
-		const paramTypes: string[][] = [["string"]]
+		const paramTypes: string[][] = [["string"],["string"]]
 		const returnTypes: string[][] = []
-		const params: any[] = [password]
+		const params: any[] = [password, code]
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
 	}
 
@@ -679,6 +710,82 @@ export class Client {
 		const paramTypes: string[][] = [["[]","string"]]
 		const returnTypes: string[][] = []
 		const params: any[] = [capabilitiesDisabled]
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
+	}
+
+	// AppPasswords returns the app passwords of the account, without their secrets,
+	// with their number of open connections.
+	async AppPasswords(): Promise<AppPassword[] | null> {
+		const fn: string = "AppPasswords"
+		const paramTypes: string[][] = []
+		const returnTypes: string[][] = [["[]","AppPassword"]]
+		const params: any[] = []
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as AppPassword[] | null
+	}
+
+	// AppPasswordAdd generates a new app password for one device or application,
+	// allowed for the given protocols. The returned password, formatted as
+	// xxxx-xxxx-xxxx-xxxx, is shown only this once.
+	async AppPasswordAdd(name: string, imap: boolean, smtp: boolean, webapi: boolean): Promise<string> {
+		const fn: string = "AppPasswordAdd"
+		const paramTypes: string[][] = [["string"],["bool"],["bool"],["bool"]]
+		const returnTypes: string[][] = [["string"]]
+		const params: any[] = [name, imap, smtp, webapi]
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as string
+	}
+
+	// AppPasswordRemove removes an app password, and closes the connections logged
+	// in with it.
+	async AppPasswordRemove(id: number): Promise<void> {
+		const fn: string = "AppPasswordRemove"
+		const paramTypes: string[][] = [["int64"]]
+		const returnTypes: string[][] = []
+		const params: any[] = [id]
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
+	}
+
+	// TOTPStatus returns whether two-factor authentication is enabled, the number
+	// of unused recovery codes, and whether the account logs in through single
+	// sign-on instead, which is its second factor.
+	async TOTPStatus(): Promise<[boolean, number, boolean]> {
+		const fn: string = "TOTPStatus"
+		const paramTypes: string[][] = []
+		const returnTypes: string[][] = [["bool"],["int32"],["bool"]]
+		const params: any[] = []
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as [boolean, number, boolean]
+	}
+
+	// TOTPSetupStart starts enabling two-factor authentication with a new secret,
+	// returned as base32 key for typing, as otpauth:// URI and as QR code PNG data
+	// URL for authenticator apps. It takes effect with TOTPSetupConfirm.
+	async TOTPSetupStart(): Promise<[string, string, string]> {
+		const fn: string = "TOTPSetupStart"
+		const paramTypes: string[][] = []
+		const returnTypes: string[][] = [["string"],["string"],["string"]]
+		const params: any[] = []
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as [string, string, string]
+	}
+
+	// TOTPSetupConfirm enables two-factor authentication if code from the
+	// authenticator app is valid, and returns recovery codes, shown only now.
+	// 
+	// Other sessions and connections of the account end: they logged in without a
+	// code. The current session is kept.
+	async TOTPSetupConfirm(code: string): Promise<string[] | null> {
+		const fn: string = "TOTPSetupConfirm"
+		const paramTypes: string[][] = [["string"]]
+		const returnTypes: string[][] = [["[]","string"]]
+		const params: any[] = [code]
+		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as string[] | null
+	}
+
+	// TOTPDisable turns two-factor authentication off, given a current code or a
+	// recovery code.
+	async TOTPDisable(code: string): Promise<void> {
+		const fn: string = "TOTPDisable"
+		const paramTypes: string[][] = [["string"]]
+		const returnTypes: string[][] = []
+		const params: any[] = [code]
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
 	}
 }

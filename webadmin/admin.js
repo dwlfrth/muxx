@@ -221,6 +221,43 @@
 		return name.charAt(0).toUpperCase() + name.substring(1);
 	}, "productTitle");
 	var productTitled = /* @__PURE__ */ __name((title, version) => title.startsWith("Mox ") ? productTitle(version) + title.substring(3) : title, "productTitled");
+	var oidcCodeStep = /* @__PURE__ */ __name((username, password, code) => {
+		if (window.location.hash !== "#oidc2fa") {
+			return false;
+		}
+		for (const e of [username, password]) {
+			e.required = false;
+			const label2 = e.closest("label");
+			if (label2) {
+				label2.style.display = "none";
+			}
+		}
+		const label = code.closest("label");
+		if (label) {
+			label.style.display = "block";
+		}
+		code.required = true;
+		return true;
+	}, "oidcCodeStep");
+	var oidcCodeStepEnd = /* @__PURE__ */ __name(() => {
+		window.history.replaceState(null, "", window.location.pathname + window.location.search);
+	}, "oidcCodeStepEnd");
+	var oidcCSRFTokenTake = /* @__PURE__ */ __name((kind) => {
+		const prefix = kind + "oidccsrf=";
+		const c = document.cookie.split("; ").find((s) => s.startsWith(prefix));
+		if (!c) {
+			return;
+		}
+		document.cookie = prefix + "; Max-Age=0; Path=" + window.location.pathname.replace(/[^/]*$/, "");
+		const v = decodeURIComponent(c.substring(prefix.length));
+		const i = v.indexOf(" ");
+		try {
+			window.localStorage.setItem(kind + "csrftoken", i < 0 ? v : v.substring(0, i));
+		} catch (err) {
+			console.log("saving csrf token in localStorage", err);
+		}
+		return i < 0 ? void 0 : v.substring(i + 1);
+	}, "oidcCSRFTokenTake");
 
 	// .js/webadmin/api.js
 	var DMARCPolicy;
@@ -253,7 +290,7 @@
 		AuthResult2["AuthError"] = "error";
 		AuthResult2["AuthAborted"] = "aborted";
 	})(AuthResult || (AuthResult = {}));
-	var structTypes = { "Account": true, "Address": true, "AddressAlias": true, "Alias": true, "AliasAddress": true, "AuthResults": true, "AutoconfCheckResult": true, "AutodiscoverCheckResult": true, "AutodiscoverSRV": true, "AutomaticJunkFlags": true, "Canonicalization": true, "CheckResult": true, "ClientConfigs": true, "ClientConfigsEntry": true, "ConfigDomain": true, "DANECheckResult": true, "DKIM": true, "DKIMAuthResult": true, "DKIMCheckResult": true, "DKIMRecord": true, "DMARC": true, "DMARCCheckResult": true, "DMARCRecord": true, "DMARCSummary": true, "DNSSECResult": true, "DateRange": true, "Destination": true, "Directive": true, "Domain": true, "DomainFeedback": true, "Dynamic": true, "Evaluation": true, "EvaluationStat": true, "Extension": true, "FailureDetails": true, "Filter": true, "HoldRule": true, "Hook": true, "HookFilter": true, "HookResult": true, "HookRetired": true, "HookRetiredFilter": true, "HookRetiredSort": true, "HookSort": true, "IPDomain": true, "IPRevCheckResult": true, "Identifiers": true, "IncomingWebhook": true, "JunkFilter": true, "LoginAttempt": true, "MTASTS": true, "MTASTSCheckResult": true, "MTASTSRecord": true, "MX": true, "MXCheckResult": true, "Modifier": true, "Msg": true, "MsgResult": true, "MsgRetired": true, "OutgoingWebhook": true, "Pair": true, "Policy": true, "PolicyEvaluated": true, "PolicyOverrideReason": true, "PolicyPublished": true, "PolicyRecord": true, "Record": true, "Report": true, "ReportMetadata": true, "ReportRecord": true, "Result": true, "ResultPolicy": true, "RetiredFilter": true, "RetiredSort": true, "Reverse": true, "Route": true, "Row": true, "RspamdBayes": true, "RspamdStatus": true, "Ruleset": true, "SMTPAuth": true, "SPFAuthResult": true, "SPFCheckResult": true, "SPFRecord": true, "SRV": true, "SRVConfCheckResult": true, "STSMX": true, "Selector": true, "Sort": true, "SubjectPass": true, "Summary": true, "SuppressAddress": true, "TLSCheckResult": true, "TLSPublicKey": true, "TLSRPT": true, "TLSRPTCheckResult": true, "TLSRPTDateRange": true, "TLSRPTRecord": true, "TLSRPTSummary": true, "TLSRPTSuppressAddress": true, "TLSReportRecord": true, "TLSResult": true, "Transport": true, "TransportDirect": true, "TransportFail": true, "TransportSMTP": true, "TransportSocks": true, "URI": true, "WebForward": true, "WebHandler": true, "WebInternal": true, "WebRedirect": true, "WebStatic": true, "WebserverConfig": true };
+	var structTypes = { "Account": true, "Address": true, "AddressAlias": true, "Alias": true, "AliasAddress": true, "AppPassword": true, "AuthResults": true, "AutoconfCheckResult": true, "AutodiscoverCheckResult": true, "AutodiscoverSRV": true, "AutomaticJunkFlags": true, "Canonicalization": true, "CheckResult": true, "ClientConfigs": true, "ClientConfigsEntry": true, "ConfigDomain": true, "DANECheckResult": true, "DKIM": true, "DKIMAuthResult": true, "DKIMCheckResult": true, "DKIMRecord": true, "DMARC": true, "DMARCCheckResult": true, "DMARCRecord": true, "DMARCSummary": true, "DNSSECResult": true, "DateRange": true, "Destination": true, "Directive": true, "Domain": true, "DomainFeedback": true, "Dynamic": true, "Evaluation": true, "EvaluationStat": true, "Extension": true, "FailureDetails": true, "Filter": true, "HoldRule": true, "Hook": true, "HookFilter": true, "HookResult": true, "HookRetired": true, "HookRetiredFilter": true, "HookRetiredSort": true, "HookSort": true, "IPDomain": true, "IPRevCheckResult": true, "Identifiers": true, "IncomingWebhook": true, "JunkFilter": true, "LoginAttempt": true, "MTASTS": true, "MTASTSCheckResult": true, "MTASTSRecord": true, "MX": true, "MXCheckResult": true, "Modifier": true, "Msg": true, "MsgResult": true, "MsgRetired": true, "OutgoingWebhook": true, "Pair": true, "Policy": true, "PolicyEvaluated": true, "PolicyOverrideReason": true, "PolicyPublished": true, "PolicyRecord": true, "Record": true, "Report": true, "ReportMetadata": true, "ReportRecord": true, "Result": true, "ResultPolicy": true, "RetiredFilter": true, "RetiredSort": true, "Reverse": true, "Route": true, "Row": true, "RspamdBayes": true, "RspamdStatus": true, "Ruleset": true, "SMTPAuth": true, "SPFAuthResult": true, "SPFCheckResult": true, "SPFRecord": true, "SRV": true, "SRVConfCheckResult": true, "STSMX": true, "Selector": true, "Sort": true, "SubjectPass": true, "Summary": true, "SuppressAddress": true, "TLSCheckResult": true, "TLSPublicKey": true, "TLSRPT": true, "TLSRPTCheckResult": true, "TLSRPTDateRange": true, "TLSRPTRecord": true, "TLSRPTSummary": true, "TLSRPTSuppressAddress": true, "TLSReportRecord": true, "TLSResult": true, "Transport": true, "TransportDirect": true, "TransportFail": true, "TransportSMTP": true, "TransportSocks": true, "URI": true, "WebForward": true, "WebHandler": true, "WebInternal": true, "WebRedirect": true, "WebStatic": true, "WebserverConfig": true };
 	var stringsTypes = { "Align": true, "AuthResult": true, "CSRFToken": true, "DMARCPolicy": true, "IP": true, "Localpart": true, "Mode": true, "RUA": true };
 	var intsTypes = {};
 	var types = {
@@ -331,6 +368,7 @@
 		"SPFAuthResult": { "Name": "SPFAuthResult", "Docs": "", "Fields": [{ "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "Scope", "Docs": "", "Typewords": ["string"] }, { "Name": "Result", "Docs": "", "Typewords": ["string"] }] },
 		"DMARCSummary": { "Name": "DMARCSummary", "Docs": "", "Fields": [{ "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "Total", "Docs": "", "Typewords": ["int32"] }, { "Name": "DispositionNone", "Docs": "", "Typewords": ["int32"] }, { "Name": "DispositionQuarantine", "Docs": "", "Typewords": ["int32"] }, { "Name": "DispositionReject", "Docs": "", "Typewords": ["int32"] }, { "Name": "DKIMFail", "Docs": "", "Typewords": ["int32"] }, { "Name": "SPFFail", "Docs": "", "Typewords": ["int32"] }, { "Name": "PolicyOverrides", "Docs": "", "Typewords": ["{}", "int32"] }] },
 		"Reverse": { "Name": "Reverse", "Docs": "", "Fields": [{ "Name": "Hostnames", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"AppPassword": { "Name": "AppPassword", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "Name", "Docs": "", "Typewords": ["string"] }, { "Name": "Created", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "LastUsed", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "IMAP", "Docs": "", "Typewords": ["bool"] }, { "Name": "SMTP", "Docs": "", "Typewords": ["bool"] }, { "Name": "WebAPI", "Docs": "", "Typewords": ["bool"] }, { "Name": "Connections", "Docs": "", "Typewords": ["int32"] }] },
 		"ClientConfigs": { "Name": "ClientConfigs", "Docs": "", "Fields": [{ "Name": "Entries", "Docs": "", "Typewords": ["[]", "ClientConfigsEntry"] }] },
 		"ClientConfigsEntry": { "Name": "ClientConfigsEntry", "Docs": "", "Fields": [{ "Name": "Protocol", "Docs": "", "Typewords": ["string"] }, { "Name": "Host", "Docs": "", "Typewords": ["Domain"] }, { "Name": "Port", "Docs": "", "Typewords": ["int32"] }, { "Name": "Listener", "Docs": "", "Typewords": ["string"] }, { "Name": "Note", "Docs": "", "Typewords": ["string"] }] },
 		"HoldRule": { "Name": "HoldRule", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "Account", "Docs": "", "Typewords": ["string"] }, { "Name": "SenderDomain", "Docs": "", "Typewords": ["Domain"] }, { "Name": "RecipientDomain", "Docs": "", "Typewords": ["Domain"] }, { "Name": "SenderDomainStr", "Docs": "", "Typewords": ["string"] }, { "Name": "RecipientDomainStr", "Docs": "", "Typewords": ["string"] }] },
@@ -405,6 +443,15 @@
 			c.options = { ...this.options, ...options };
 			return c;
 		}
+		// LoginOIDCEnabled returns whether login through single sign-on is available,
+		// at oidc/login.
+		async LoginOIDCEnabled() {
+			const fn = "LoginOIDCEnabled";
+			const paramTypes = [];
+			const returnTypes = [["bool"]];
+			const params = [];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
 		// LoginPrep returns a login token, and also sets it as cookie. Both must be
 		// present in the call to Login.
 		async LoginPrep() {
@@ -415,12 +462,16 @@
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// Login returns a session token for the credentials, or fails with error code
-		// "user:badLogin". Call LoginPrep to get a loginToken.
-		async Login(loginToken, password) {
+		// "user:badLogin". Call LoginPrep to get a loginToken. With an empty username,
+		// password is the admin password, unless NoAdminPassword is set. Otherwise
+		// username is the email address of an account with admin rights, and code its
+		// two-factor authentication code if enabled: without it, Login fails with error
+		// code "user:totpRequired".
+		async Login(loginToken, username, password, code) {
 			const fn = "Login";
-			const paramTypes = [["string"], ["string"]];
+			const paramTypes = [["string"], ["string"], ["string"], ["string"]];
 			const returnTypes = [["CSRFToken"]];
-			const params = [loginToken, password];
+			const params = [loginToken, username, password, code];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// Logout invalidates the session token.
@@ -687,6 +738,45 @@
 			const paramTypes = [["string"], ["string"]];
 			const returnTypes = [];
 			const params = [accountName, loginDisabled];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// AccountTOTPDisable turns two-factor authentication off for an account, e.g.
+		// after the user lost both the authenticator and the recovery codes.
+		async AccountTOTPDisable(accountName) {
+			const fn = "AccountTOTPDisable";
+			const paramTypes = [["string"]];
+			const returnTypes = [];
+			const params = [accountName];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// AccountSessionsEnd ends all web sessions of an account (webmail, account and
+		// admin pages) and its live logins (IMAP and SMTP connections, webmail event
+		// streams). Clients with valid credentials log in again. With
+		// removeAppPasswords, the account's app passwords are removed first, so devices
+		// using them cannot.
+		async AccountSessionsEnd(accountName, removeAppPasswords) {
+			const fn = "AccountSessionsEnd";
+			const paramTypes = [["string"], ["bool"]];
+			const returnTypes = [];
+			const params = [accountName, removeAppPasswords];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// AccountAppPasswords returns the app passwords of an account, without their
+		// secrets, with their number of open connections.
+		async AccountAppPasswords(accountName) {
+			const fn = "AccountAppPasswords";
+			const paramTypes = [["string"]];
+			const returnTypes = [["[]", "AppPassword"]];
+			const params = [accountName];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// AccountAppPasswordRemove removes an app password of an account, and closes the
+		// connections logged in with it.
+		async AccountAppPasswordRemove(accountName, id) {
+			const fn = "AccountAppPasswordRemove";
+			const paramTypes = [["string"], ["int64"]];
+			const returnTypes = [];
+			const params = [accountName, id];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// ClientConfigsDomain returns configurations for email clients, IMAP and
@@ -1573,7 +1663,12 @@
 			const origFocus = document.activeElement;
 			let reasonElem;
 			let fieldset;
+			let username;
 			let password;
+			let code;
+			let codeLabel;
+			let codeStep = false;
+			let sso;
 			const root = dom.div(style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }), dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(style({ marginBottom: "2ex", textAlign: "center" }), reason) : dom.div(), dom.div(style({ backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto", marginBottom: "20vh" }), dom.form(/* @__PURE__ */ __name(async function submit(e) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -1581,11 +1676,17 @@
 				try {
 					fieldset.disabled = true;
 					const loginToken = await client.LoginPrep();
-					const token = await client.Login(loginToken, password.value);
+					const token = await client.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
 					try {
 						window.localStorage.setItem("webadmincsrftoken", token);
+						if (codeStep) {
+							oidcCSRFTokenTake("webadmin");
+						}
 					} catch (err) {
 						console.log("saving csrf token in localStorage", err);
+					}
+					if (codeStep) {
+						oidcCodeStepEnd();
 					}
 					root.remove();
 					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
@@ -1593,14 +1694,36 @@
 					}
 					resolve(token);
 				} catch (err) {
+					if (codeStep && err.code === "user:oidcExpired") {
+						window.alert("Error: " + errmsg(err));
+						oidcCodeStepEnd();
+						window.location.reload();
+						return;
+					}
+					if (err.code === "user:totpRequired") {
+						codeLabel.style.display = "block";
+						code.required = true;
+						code.focus();
+						return;
+					}
 					console.log("login error", err);
 					window.alert("Error: " + errmsg(err));
 				} finally {
 					fieldset.disabled = false;
 				}
-			}, "submit"), fieldset = dom.fieldset(dom.h1("Admin"), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")))))));
+			}, "submit"), fieldset = dom.fieldset(dom.h1("Admin"), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Email address of an account with admin rights", style({ marginBottom: ".5ex" })), username = dom.input(attr.autocomplete("email"), attr.placeholder("empty for the admin password"))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
 			document.body.appendChild(root);
-			password.focus();
+			client.LoginOIDCEnabled().then((ok) => {
+				if (ok) {
+					sso.style.display = "";
+				}
+			}, (err) => console.log("checking single sign-on", err));
+			codeStep = oidcCodeStep(username, password, code);
+			if (codeStep) {
+				code.focus();
+			} else {
+				username.focus();
+			}
 		});
 	}, "login");
 	var popup = /* @__PURE__ */ __name((...kids) => {
@@ -1643,6 +1766,7 @@
 		} catch (err) {
 		}
 	}, "localStorageRemove");
+	oidcCSRFTokenTake("webadmin");
 	var client = new Client().withOptions({ csrfHeader: "x-mox-csrf", login }).withAuthToken(localStorageGet("webadmincsrftoken") || "");
 	var check = /* @__PURE__ */ __name(async (elem, p) => {
 		try {
@@ -2047,13 +2171,30 @@
 		return render();
 	}, "RoutesEditor");
 	var account = /* @__PURE__ */ __name(async (name) => {
-		const [[config2, diskUsage], domains, transports, tlspubkeys, loginAttempts] = await Promise.all([
+		const [[config2, diskUsage], domains, transports, tlspubkeys, loginAttempts, appPasswords0] = await Promise.all([
 			client.Account(name),
 			client.Domains(),
 			client.Transports(),
 			client.TLSPublicKeys(name),
-			client.LoginAttempts(name, 10)
+			client.LoginAttempts(name, 10),
+			client.AccountAppPasswords(name)
 		]);
+		const appPasswords = appPasswords0 || [];
+		const appPasswordsElem = dom.div();
+		const renderAppPasswords = /* @__PURE__ */ __name(() => {
+			const nowSecs = (/* @__PURE__ */ new Date()).getTime() / 1e3;
+			const protocols = /* @__PURE__ */ __name((ap) => [ap.IMAP ? "IMAP" : "", ap.SMTP ? "SMTP" : "", ap.WebAPI ? "Web API" : ""].filter((s) => s).join(", "), "protocols");
+			dom._kids(appPasswordsElem, dom.table(dom.thead(dom.tr(dom.th("Name"), dom.th("Allowed for"), dom.th("Created"), dom.th("Last used", attr.title("Updated at most once an hour.")), dom.th("Connected", attr.title("Mail clients (IMAP, SMTP) connected with this app password now.")), dom.th("Remove"))), dom.tbody(appPasswords.length === 0 ? dom.tr(dom.td(attr.colspan("6"), "None")) : [], appPasswords.map((ap) => dom.tr(dom.td(ap.Name), dom.td(protocols(ap)), dom.td(age(ap.Created, false, nowSecs)), dom.td(ap.LastUsed.getTime() > 0 ? age(ap.LastUsed, false, nowSecs) : "Never"), dom.td("" + ap.Connections), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
+				if (!window.confirm('Remove app password "' + ap.Name + '" of account "' + name + '"? Devices using it are disconnected and can no longer log in.')) {
+					return;
+				}
+				await check(e.target, client.AccountAppPasswordRemove(name, ap.ID));
+				appPasswords.splice(appPasswords.indexOf(ap), 1);
+				renderAppPasswords();
+			}, "click"))))))));
+		}, "renderAppPasswords");
+		renderAppPasswords();
+		let removeAppPasswords;
 		let form;
 		let fieldset;
 		let localpart;
@@ -2150,7 +2291,23 @@
 			await check(fieldsetPassword, client.SetPassword(name, password.value));
 			window.alert("Password has been changed.");
 			formPassword.reset();
-		}, "submit")), dom.br(), dom.h2("TLS public keys", attr.title("For TLS client authentication with certificates, for IMAP and/or submission (SMTP). Only the public key of the certificate is used during TLS authentication, to identify this account. Names, expiration or constraints are not verified.")), dom.table(dom.thead(dom.tr(dom.th("Login address"), dom.th("Name"), dom.th("Type"), dom.th('No IMAP "preauth"', attr.title('New IMAP immediate TLS connections authenticated with a client certificate are automatically switched to "authenticated" state with an untagged IMAP "preauth" message by default. IMAP connections have a state machine specifying when commands are allowed. Authenticating is not allowed while in the "authenticated" state. Enable this option to work around clients that would try to authenticated anyway.')), dom.th("Fingerprint"))), dom.tbody(tlspubkeys?.length ? [] : dom.tr(dom.td(attr.colspan("5"), "None")), (tlspubkeys || []).map((tpk) => {
+		}, "submit")), dom.br(), dom.h2("Two-factor authentication"), dom.p("If the user lost both the authenticator app and the recovery codes, turn two-factor authentication off so they can log in with the account password and set it up again. Setting a new password also removes all app passwords."), dom.clickbutton("Disable two-factor authentication", /* @__PURE__ */ __name(async function click(e) {
+			if (!window.confirm('Disable two-factor authentication for account "' + name + '"?')) {
+				return;
+			}
+			await check(e.target, client.AccountTOTPDisable(name));
+			window.alert("Two-factor authentication has been disabled.");
+		}, "click")), dom.br(), dom.h2("App passwords"), dom.p("Passwords the user created for mail clients, one per device or application. Only the user can add them, on the account page. Removing one disconnects the devices using it."), appPasswordsElem, dom.br(), dom.h2("Sessions"), dom.p("End all logins of this account: webmail, account and admin pages, and connected mail clients (IMAP, SMTP). Clients with valid credentials log in again; a browser has to log in again. To keep devices out, also remove the app passwords: the user then has to create new ones."), dom.label(removeAppPasswords = dom.input(attr.type("checkbox")), " Also remove all app passwords"), " ", dom.clickbutton("End sessions", /* @__PURE__ */ __name(async function click(e) {
+			const remove = removeAppPasswords.checked;
+			if (!window.confirm('End all sessions of account "' + name + '"?' + (remove ? " All its app passwords are removed too: every mail client needs a new one." : ""))) {
+				return;
+			}
+			await check(e.target, client.AccountSessionsEnd(name, remove));
+			removeAppPasswords.checked = false;
+			window.alert(remove ? "Sessions have been ended and app passwords removed." : "Sessions have been ended.");
+			appPasswords.splice(0, appPasswords.length, ...await client.AccountAppPasswords(name) || []);
+			renderAppPasswords();
+		}, "click")), dom.br(), dom.h2("TLS public keys", attr.title("For TLS client authentication with certificates, for IMAP and/or submission (SMTP). Only the public key of the certificate is used during TLS authentication, to identify this account. Names, expiration or constraints are not verified.")), dom.table(dom.thead(dom.tr(dom.th("Login address"), dom.th("Name"), dom.th("Type"), dom.th('No IMAP "preauth"', attr.title('New IMAP immediate TLS connections authenticated with a client certificate are automatically switched to "authenticated" state with an untagged IMAP "preauth" message by default. IMAP connections have a state machine specifying when commands are allowed. Authenticating is not allowed while in the "authenticated" state. Enable this option to work around clients that would try to authenticated anyway.')), dom.th("Fingerprint"))), dom.tbody(tlspubkeys?.length ? [] : dom.tr(dom.td(attr.colspan("5"), "None")), (tlspubkeys || []).map((tpk) => {
 			const row = dom.tr(dom.td(tpk.LoginAddress), dom.td(tpk.Name), dom.td(tpk.Type), dom.td(tpk.NoIMAPPreauth ? "Enabled" : ""), dom.td(tpk.Fingerprint));
 			return row;
 		}))), dom.br(), RoutesEditor("account-specific", transports, config2.Routes || [], async (routes) => await client.AccountRoutesSave(name, routes)), dom.br(), dom.h2("Danger"), dom.div(config2.LoginDisabled ? [
@@ -2315,7 +2472,7 @@
 				window.location.reload();
 			}, "submit"), fieldset = dom.fieldset(dom.div(style({ display: "flex", gap: "1em" }), dom.div(dom.label(style({ display: "block", marginBottom: "1ex" }), "Selector", attr.title("Used in the DKIM-Signature header, and used to form a DNS record under ._domainkey.<domain>."), dom.div(selector = dom.input(attr.required(""), attr.value(defaultSelector())))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Algorithm", attr.title("For signing messages. RSA is common at the time of writing, not all mail servers recognize ed25519 signature."), dom.div(algorithm = dom.select(dom.option("rsa"), dom.option("ed25519")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Hash", attr.title("Used in signing messages. Don't use sha1 unless you understand the consequences."), dom.div(hash = dom.select(dom.option("sha256")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Canonicalization - header", attr.title("Canonicalization processes the message headers before signing. Relaxed allows more whitespace changes, making it more likely for DKIM signatures to validate after transit through servers that make whitespace modifications. Simple is more strict."), dom.div(canonHeader = dom.select(dom.option("relaxed"), dom.option("simple")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Canonicalization - body", attr.title("Like canonicalization for headers, but for the bodies."), dom.div(canonBody = dom.select(dom.option("relaxed"), dom.option("simple")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Signature lifetime", attr.title("How long a signature remains valid. Should be as long as a message may take to be delivered. The signature must be valid at the time a message is being delivered to the final destination."), dom.div(lifetime = dom.input(attr.value("3d"), attr.required("")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Seal headers", attr.title("DKIM-signatures cover headers. If headers are not sealed, additional message headers can be added with the same key without invalidating the signature. This may confuse software about which headers are trustworthy. Sealing is the safer option."), dom.div(seal = dom.input(attr.type("checkbox"), attr.checked(""))))), dom.div(dom.label(style({ display: "block", marginBottom: "1ex" }), "Headers (optional)", attr.title("Headers to sign. If left empty, a set of standard headers are signed. The (standard set of) headers are most easily edited after creating the selector/key."), dom.div(headers = dom.textarea(attr.rows("15")))))), dom.div(dom.submitbutton("Add")))));
 		}, "popupDKIMAdd");
-		return dom.div(crumbs(crumblink("Mox Admin", "#"), "Domain " + domainString(dnsdomain)), domainConfig.Disabled ? dom.p(box(yellow, "Warning: Domain is disabled. Incoming/outgoing messages involving this domain are rejected and ACME for new TLS certificates is disabled.")) : [], domainConfig.ExternalMX ? dom.p(box(yellow, "Domain has an external MX. This host does not receive email for the domain: messages to its addresses are delivered to its MX hosts, incoming deliveries are rejected.")) : [], dom.ul(dom.li(dom.a("Required DNS records", attr.href("#domains/" + d + "/dnsrecords"))), dom.li(dom.a("Check current actual DNS records and domain configuration", attr.href("#domains/" + d + "/dnscheck")))), dom.br(), dom.h2("Client configuration"), dom.p("If autoconfig/autodiscover does not work with an email client, use the settings below for this domain. Authenticate with email address and password. ", dom.span("Explicitly configure", attr.title("To prevent authentication mechanism downgrade attempts that may result in clients sending plain text passwords to a MitM.")), " the first supported authentication mechanism: SCRAM-SHA-256-PLUS, SCRAM-SHA-1-PLUS, SCRAM-SHA-256, SCRAM-SHA-1, CRAM-MD5."), dom.table(dom.thead(dom.tr(dom.th("Protocol"), dom.th("Host"), dom.th("Port"), dom.th("Listener"), dom.th("Note"))), dom.tbody((clientConfigs.Entries || []).map((e) => dom.tr(dom.td(e.Protocol), dom.td(domainString(e.Host)), dom.td("" + e.Port), dom.td("" + e.Listener), dom.td("" + e.Note))))), dom.br(), dom.h2("DMARC aggregate reports summary"), renderDMARCSummaries(dmarcSummaries || []), dom.br(), dom.h2("TLS reports summary"), renderTLSRPTSummaries(tlsrptSummaries || []), dom.br(), dom.h2("Addresses"), dom.table(dom.thead(dom.tr(dom.th("Address"), dom.th("Account"), dom.th("Action"))), dom.tbody(Object.entries(localpartAccounts).map((t) => dom.tr(dom.td(prewrap(t[0]) || "(catchall)"), dom.td(dom.a(t[1], attr.href("#accounts/l/" + t[1]))), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
+		return dom.div(crumbs(crumblink("Mox Admin", "#"), "Domain " + domainString(dnsdomain)), domainConfig.Disabled ? dom.p(box(yellow, "Warning: Domain is disabled. Incoming/outgoing messages involving this domain are rejected and ACME for new TLS certificates is disabled.")) : [], domainConfig.ExternalMX ? dom.p(box(yellow, "Domain has an external MX. This host does not receive email for the domain: messages to its addresses are delivered to its MX hosts, incoming deliveries are rejected.")) : [], dom.ul(dom.li(dom.a("Required DNS records", attr.href("#domains/" + d + "/dnsrecords"))), dom.li(dom.a("Check current actual DNS records and domain configuration", attr.href("#domains/" + d + "/dnscheck")))), dom.br(), dom.h2("Client configuration"), dom.p("If autoconfig/autodiscover does not work with an email client, use the settings below for this domain. Authenticate with email address and password, or an app password, using the normal password method (PLAIN or LOGIN) over TLS. CRAM-MD5 and SCRAM are not offered."), dom.table(dom.thead(dom.tr(dom.th("Protocol"), dom.th("Host"), dom.th("Port"), dom.th("Listener"), dom.th("Note"))), dom.tbody((clientConfigs.Entries || []).map((e) => dom.tr(dom.td(e.Protocol), dom.td(domainString(e.Host)), dom.td("" + e.Port), dom.td("" + e.Listener), dom.td("" + e.Note))))), dom.br(), dom.h2("DMARC aggregate reports summary"), renderDMARCSummaries(dmarcSummaries || []), dom.br(), dom.h2("TLS reports summary"), renderTLSRPTSummaries(tlsrptSummaries || []), dom.br(), dom.h2("Addresses"), dom.table(dom.thead(dom.tr(dom.th("Address"), dom.th("Account"), dom.th("Action"))), dom.tbody(Object.entries(localpartAccounts).map((t) => dom.tr(dom.td(prewrap(t[0]) || "(catchall)"), dom.td(dom.a(t[1], attr.href("#accounts/l/" + t[1]))), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
 			e.preventDefault();
 			if (!window.confirm("Are you sure you want to remove this address? If it is a member of an alias, it will be removed from the alias.")) {
 				return;
