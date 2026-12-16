@@ -2,27 +2,19 @@ package imapserver
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/md5"
-	"crypto/sha1"
-	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
-	"fmt"
-	"hash"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"golang.org/x/text/secure/precis"
-
 	"github.com/mjl-/mox/imapclient"
 	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/scram"
 	"github.com/mjl-/mox/store"
 )
 
@@ -104,134 +96,23 @@ func TestLoginDisabled(t *testing.T) {
 	tc.xcodeWord("AUTHENTICATIONFAILED")
 }
 
-func TestAuthenticateSCRAMSHA1(t *testing.T) {
-	testAuthenticateSCRAM(t, false, "SCRAM-SHA-1", sha1.New)
-}
-
-func TestAuthenticateSCRAMSHA256(t *testing.T) {
-	testAuthenticateSCRAM(t, false, "SCRAM-SHA-256", sha256.New)
-}
-
-func TestAuthenticateSCRAMSHA1PLUS(t *testing.T) {
-	testAuthenticateSCRAM(t, true, "SCRAM-SHA-1-PLUS", sha1.New)
-}
-
-func TestAuthenticateSCRAMSHA256PLUS(t *testing.T) {
-	testAuthenticateSCRAM(t, true, "SCRAM-SHA-256-PLUS", sha256.New)
-}
-
-func testAuthenticateSCRAM(t *testing.T, tls bool, method string, h func() hash.Hash) {
-	tc := startArgs(t, false, true, tls, true, true, "mjl")
-	tc.client.AuthenticateSCRAM(method, h, "mjl@mox.example", password0)
-	tc.close()
-
-	auth := func(status string, serverFinalError error, username, password string) {
-		t.Helper()
-
-		noServerPlus := false
-		sc := scram.NewClient(h, username, "", noServerPlus, tc.client.TLSConnectionState())
-		clientFirst, err := sc.ClientFirst()
-		tc.check(err, "scram clientFirst")
-		tc.client.WriteCommandf("", "authenticate %s %s", method, base64.StdEncoding.EncodeToString([]byte(clientFirst)))
-
-		xreadContinuation := func() []byte {
-			line, err := tc.client.ReadContinuation()
-			tcheck(t, err, "read continuation")
-			buf, err := base64.StdEncoding.DecodeString(line)
-			tc.check(err, "parsing base64 from remote")
-			return buf
-		}
-
-		serverFirst := xreadContinuation()
-		clientFinal, err := sc.ServerFirst(serverFirst, password)
-		tc.check(err, "scram clientFinal")
-		tc.writelinef("%s", base64.StdEncoding.EncodeToString([]byte(clientFinal)))
-
-		serverFinal := xreadContinuation()
-		err = sc.ServerFinal(serverFinal)
-		if serverFinalError == nil {
-			tc.check(err, "scram serverFinal")
-		} else if err == nil || !errors.Is(err, serverFinalError) {
-			t.Fatalf("server final, got err %#v, expected %#v", err, serverFinalError)
-		}
-		if serverFinalError != nil {
-			tc.writelinef("*")
-		} else {
-			tc.writelinef("")
-		}
-		resp, err := tc.client.ReadResponse()
-		tc.check(err, "read response")
-		if string(resp.Status) != strings.ToUpper(status) {
-			tc.t.Fatalf("got status %q, expected %q", resp.Status, strings.ToUpper(status))
-		}
-	}
-
-	tc = startArgs(t, false, true, tls, true, true, "mjl")
-	auth("no", scram.ErrInvalidProof, "mjl@mox.example", "badpass")
-	auth("no", scram.ErrInvalidProof, "mjl@mox.example", "")
-	// todo: server aborts due to invalid username. we should probably make client continue with fake determinisitically generated salt and result in error in the end.
-	// auth("no", nil, "other@mox.example", password0)
-
-	tc.transactf("no", "authenticate bogus ")
-	tc.transactf("bad", "authenticate %s not base64...", method)
-	tc.transactf("no", "authenticate %s %s", method, base64.StdEncoding.EncodeToString([]byte("bad data")))
-
-	// NFD username, with PRECIS-cleaned password.
-	auth("ok", nil, "mo\u0301x@mox.example", password1)
-
-	tc.close()
-}
-
-func TestAuthenticateCRAMMD5(t *testing.T) {
+// muxx offers no CRAM-MD5 or SCRAM: not in the capabilities, and refused even
+// with the right password.
+func TestAuthenticateRemovedMechanisms(t *testing.T) {
 	tc := start(t, false)
-
-	tc.transactf("no", "authenticate bogus ")
-	tc.transactf("bad", "authenticate CRAM-MD5 not base64...")
-	tc.transactf("bad", "authenticate CRAM-MD5 %s", base64.StdEncoding.EncodeToString([]byte("baddata")))
-	tc.transactf("bad", "authenticate CRAM-MD5 %s", base64.StdEncoding.EncodeToString([]byte("bad data")))
-
-	auth := func(status string, username, password string) {
-		t.Helper()
-
-		tc.client.WriteCommandf("", "authenticate CRAM-MD5")
-
-		xreadContinuation := func() []byte {
-			line, err := tc.client.ReadContinuation()
-			tcheck(t, err, "read continuation")
-			buf, err := base64.StdEncoding.DecodeString(line)
-			tc.check(err, "parsing base64 from remote")
-			return buf
-		}
-
-		chal := xreadContinuation()
-		pw, err := precis.OpaqueString.String(password)
-		if err == nil {
-			password = pw
-		}
-		h := hmac.New(md5.New, []byte(password))
-		h.Write([]byte(chal))
-		data := fmt.Sprintf("%s %x", username, h.Sum(nil))
-		tc.writelinef("%s", base64.StdEncoding.EncodeToString([]byte(data)))
-
-		resp, err := tc.client.ReadResponse()
-		tc.check(err, "read response")
-		if string(resp.Status) != strings.ToUpper(status) {
-			tc.t.Fatalf("got status %q, expected %q", resp.Status, strings.ToUpper(status))
+	defer tc.close()
+	tc.transactf("ok", "capability")
+	for _, mech := range []string{"CRAM-MD5", "SCRAM-SHA-1", "SCRAM-SHA-256", "SCRAM-SHA-1-PLUS", "SCRAM-SHA-256-PLUS"} {
+		if slices.Contains(tc.client.CapAvailable, imapclient.Capability("AUTH="+mech)) {
+			t.Fatalf("capability AUTH=%s offered", mech)
 		}
 	}
-
-	auth("no", "mjl@mox.example", "badpass")
-	auth("no", "mjl@mox.example", "")
-	auth("no", "other@mox.example", password0)
-
-	auth("ok", "mjl@mox.example", password0)
-
-	tc.close()
-
-	// NFD username, with PRECIS-cleaned password.
-	tc = start(t, false)
-	auth("ok", "mo\u0301x@mox.example", password1)
-	tc.close()
+	initial := base64.StdEncoding.EncodeToString([]byte("n,,n=mjl@mox.example,r=abcdefgh"))
+	tc.transactf("no", "authenticate CRAM-MD5")
+	for _, mech := range []string{"SCRAM-SHA-1", "SCRAM-SHA-256", "SCRAM-SHA-1-PLUS", "SCRAM-SHA-256-PLUS"} {
+		tc.transactf("no", "authenticate %s %s", mech, initial)
+	}
+	tc.transactf("ok", `login mjl@mox.example "%s"`, password0)
 }
 
 func TestAuthenticateTLSClientCert(t *testing.T) {
@@ -379,4 +260,179 @@ func TestAuthenticateTLSClientCert(t *testing.T) {
 	if alert, ok := mox.AsTLSAlert(err); !ok || alert != 42 {
 		t.Fatalf("got err %#v, expected tls 'bad certificate' alert", err)
 	}
+}
+
+func TestAuthenticateAppPassword(t *testing.T) {
+	// Cleanups, not defer: they run last-registered first, so connections still open
+	// after a failed check close before tc waits for the account to close.
+	tc := start(t, false)
+	t.Cleanup(tc.close)
+	imapPassword, err := tc.account.AppPasswordAdd(ctxbg, pkglog, &store.AppPassword{Name: "phone", IMAP: true})
+	tcheck(t, err, "add app password")
+	smtpPassword, err := tc.account.AppPasswordAdd(ctxbg, pkglog, &store.AppPassword{Name: "laptop", SMTP: true})
+	tcheck(t, err, "add app password")
+
+	// More connections while tc keeps the switchboard running. Without setting the
+	// password again: that removes app passwords.
+	conn := func() *testconn {
+		c := startArgs(t, false, false, false, true, false, "mjl")
+		t.Cleanup(c.closeNoWait)
+		return c
+	}
+	for _, pw := range []string{imapPassword, strings.ReplaceAll(imapPassword, "-", "")} {
+		tc2 := conn()
+		tc2.transactf("ok", "authenticate plain %s", base64.StdEncoding.EncodeToString([]byte("\u0000mjl@mox.example\u0000"+pw)))
+		tc2.closeNoWait()
+
+		tc2 = conn()
+		tc2.transactf("ok", "login mjl@mox.example %s", pw)
+		tc2.closeNoWait()
+
+	}
+
+	// An app password for SMTP only is refused for IMAP.
+	tc2 := conn()
+	tc2.transactf("no", "authenticate plain %s", base64.StdEncoding.EncodeToString([]byte("\u0000mjl@mox.example\u0000"+smtpPassword)))
+	tc2.xcodeWord("AUTHENTICATIONFAILED")
+	tc2.closeNoWait()
+}
+
+// With two-factor authentication enabled, the account password is refused over
+// IMAP right away, also before any app password exists: the password alone would
+// otherwise bypass the second factor.
+func TestAuthenticateTOTPNoAppPassword(t *testing.T) {
+	// Cleanups, not defer: they run last-registered first, so connections still open
+	// after a failed check close before tc waits for the account to close.
+	tc := start(t, false)
+	t.Cleanup(tc.close)
+	conn := func() *testconn {
+		c := startArgs(t, false, false, false, true, false, "mjl")
+		t.Cleanup(c.closeNoWait)
+		return c
+	}
+	plain := base64.StdEncoding.EncodeToString([]byte("\u0000mjl@mox.example\u0000" + password0))
+
+	tc2 := conn()
+	tc2.transactf("ok", "authenticate plain %s", plain)
+	tc2.closeNoWait()
+
+	err := tc.account.DB.Insert(ctxbg, &store.TOTP{ID: 1, Secret: []byte("x"), Enabled: true})
+	tcheck(t, err, "enable totp")
+
+	tc2 = conn()
+	tc2.transactf("no", "authenticate plain %s", plain)
+	tc2.xcodeWord("AUTHENTICATIONFAILED")
+	tc2.closeNoWait()
+
+	tc2 = conn()
+	tc2.transactf("no", `login mjl@mox.example "%s"`, password0)
+	tc2.xcodeWord("AUTHENTICATIONFAILED")
+	tc2.closeNoWait()
+
+}
+
+// A logged-in connection is closed when its credentials change: here when the
+// account's sessions are cleared, as on a password change, and when the app
+// password it used is removed.
+func TestAuthenticateLiveLoginEnded(t *testing.T) {
+	tc := start(t, false)
+	t.Cleanup(tc.close)
+	conn := func() *testconn {
+		c := startArgs(t, false, false, false, true, false, "mjl")
+		t.Cleanup(c.closeNoWait)
+		return c
+	}
+	xclosed := func(c *testconn, what string) {
+		t.Helper()
+		c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, err := c.conn.Read(make([]byte, 1))
+		if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("%s: connection not closed by server: %v", what, err)
+		}
+	}
+
+	tc2 := conn()
+	tc2.transactf("ok", `login mjl@mox.example "%s"`, password0)
+	err := tc.account.SessionsClear(ctxbg, pkglog)
+	tcheck(t, err, "sessions clear")
+	xclosed(tc2, "sessions cleared")
+
+	// Removing an app password closes only the connections logged in with it, by
+	// any login command; the list counts them.
+	phone, err := tc.account.AppPasswordAdd(ctxbg, pkglog, &store.AppPassword{Name: "phone", IMAP: true})
+	tcheck(t, err, "add app password")
+	laptop, err := tc.account.AppPasswordAdd(ctxbg, pkglog, &store.AppPassword{Name: "laptop", IMAP: true})
+	tcheck(t, err, "add app password")
+	// All connections first: starting one resets the global login rate limiter,
+	// which a server may still update after sending its OK to a login.
+	phoneLogin, phonePlain, phoneLogin2, laptopConn, passwordConn := conn(), conn(), conn(), conn(), conn()
+	phoneLogin.transactf("ok", "login mjl@mox.example %s", phone)
+	_, err = phonePlain.client.AuthenticatePlain("mjl@mox.example", phone)
+	tcheck(t, err, "authenticate plain with app password")
+	phoneLogin2.transactf("ok", "login mjl@mox.example %s", strings.ReplaceAll(phone, "-", ""))
+	_, err = laptopConn.client.AuthenticatePlain("mjl@mox.example", laptop)
+	tcheck(t, err, "authenticate plain with other app password")
+	passwordConn.transactf("ok", `login mjl@mox.example "%s"`, password0)
+	l, err := tc.account.AppPasswordList(ctxbg)
+	tcheck(t, err, "list app passwords")
+	if len(l) != 2 || l[0].Connections != 3 || l[1].Connections != 1 {
+		t.Fatalf("app passwords %+v, expected phone with 3 connections and laptop with 1", l)
+	}
+	err = tc.account.AppPasswordRemove(ctxbg, pkglog, l[0].ID)
+	tcheck(t, err, "remove app password")
+	xclosed(phoneLogin, "app password removed, login")
+	xclosed(phonePlain, "app password removed, authenticate plain")
+	xclosed(phoneLogin2, "app password removed, second login")
+	laptopConn.transactf("ok", "noop")   // Another app password's connection stays.
+	passwordConn.transactf("ok", "noop") // The account password connection stays.
+}
+
+// Removing a TLS public key closes the connections logged in with it, with or
+// without preauth, and not those of another key or a password login.
+func TestAuthenticateTLSKeyRemoved(t *testing.T) {
+	tc := start(t, false)
+	t.Cleanup(tc.close)
+	key := func(preauth bool) (*tls.Config, string) {
+		cert := fakeCert(t, true)
+		pk, err := store.ParseTLSPublicKeyCert(cert.Certificate[0])
+		tcheck(t, err, "parse certificate")
+		pk.Account, pk.LoginAddress, pk.NoIMAPPreauth = "mjl", "mjl@mox.example", !preauth
+		err = store.TLSPublicKeyAdd(ctxbg, &pk)
+		tcheck(t, err, "add tls public key")
+		return &tls.Config{InsecureSkipVerify: true, Certificates: []tls.Certificate{cert}}, pk.Fingerprint
+	}
+	preauthConfig, preauthFP := key(true)
+	externalConfig, externalFP := key(false)
+	conn := func(clientConfig *tls.Config) *testconn {
+		c := startArgsMore(t, false, false, true, nil, clientConfig, false, false, "mjl", nil)
+		t.Cleanup(c.closeNoWait)
+		return c
+	}
+	xclosed := func(c *testconn, what string) {
+		t.Helper()
+		c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		_, err := c.conn.Read(make([]byte, 1))
+		if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("%s: connection not closed by server: %v", what, err)
+		}
+	}
+
+	preauth := conn(preauthConfig)
+	if !preauth.client.Preauth {
+		t.Fatalf("no preauth with tls public key")
+	}
+	external := conn(externalConfig)
+	external.transactf("ok", "authenticate external ")
+	password := conn(externalConfig) // Same key, but logged in with the password.
+	password.transactf("ok", "authenticate plain %s", base64.StdEncoding.EncodeToString([]byte("\u0000mjl@mox.example\u0000"+password0)))
+
+	err := store.TLSPublicKeyRemove(ctxbg, externalFP)
+	tcheck(t, err, "remove tls public key")
+	xclosed(external, "key removed, external")
+	preauth.transactf("ok", "noop")  // Another key's connection stays.
+	password.transactf("ok", "noop") // A password login stays.
+
+	err = store.TLSPublicKeyRemove(ctxbg, preauthFP)
+	tcheck(t, err, "remove tls public key")
+	xclosed(preauth, "key removed, preauth")
 }

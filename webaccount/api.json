@@ -661,6 +661,13 @@
 					]
 				},
 				{
+					"Name": "Admin",
+					"Docs": "",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
 					"Name": "LoginDisabled",
 					"Docs": "",
 					"Typewords": [

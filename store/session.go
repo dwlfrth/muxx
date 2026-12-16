@@ -86,6 +86,8 @@ func ensureAccountSessions(ctx context.Context, log mlog.Log, accountName string
 // CSRF check is done. Otherwise it must be the csrf token associated with the
 // session token.
 func SessionUse(ctx context.Context, log mlog.Log, accountName string, sessionToken SessionToken, csrfToken CSRFToken) (LoginSession, error) {
+	oidcOnly := LoginOIDC(accountName) // Before the sessions lock: it takes the config lock.
+
 	sessions.Lock()
 	defer sessions.Unlock()
 
@@ -93,7 +95,12 @@ func SessionUse(ctx context.Context, log mlog.Log, accountName string, sessionTo
 		return LoginSession{}, err
 	}
 
-	return sessionUse(ctx, log, accountName, sessionToken, csrfToken)
+	ls, err := sessionUse(ctx, log, accountName, sessionToken, csrfToken)
+	if err == nil && oidcOnly && !ls.ViaOIDC {
+		// Logged in with the password before the account switched to single sign-on.
+		return LoginSession{}, fmt.Errorf("session ended: account logs in through single sign-on")
+	}
+	return ls, err
 }
 
 // must be called with sessions lock held.
@@ -242,9 +249,9 @@ func sessionAddToken(ctx context.Context, log mlog.Log, acc *Account, ls *LoginS
 // SessionAdd creates a new session token, with csrf token, and adds it to the
 // database and in-memory session cache. If there are too many sessions, the oldest
 // is removed.
-func SessionAdd(ctx context.Context, log mlog.Log, accountName, loginAddress string) (session SessionToken, csrf CSRFToken, rerr error) {
+func SessionAdd(ctx context.Context, log mlog.Log, accountName, loginAddress string, viaOIDC bool) (session SessionToken, csrf CSRFToken, rerr error) {
 	// Prepare new LoginSession.
-	ls := LoginSession{0, time.Time{}, time.Now().Add(sessionLifetime), [16]byte{}, [16]byte{}, accountName, loginAddress, "", ""}
+	ls := LoginSession{0, time.Time{}, time.Now().Add(sessionLifetime), [16]byte{}, [16]byte{}, accountName, loginAddress, viaOIDC, "", ""}
 	cryptorand.Read(ls.SessionTokenBinary[:])
 	cryptorand.Read(ls.CSRFTokenBinary[:])
 	ls.sessionToken = SessionToken(base64.RawURLEncoding.EncodeToString(ls.SessionTokenBinary[:]))
@@ -299,6 +306,7 @@ func SessionRemove(ctx context.Context, log mlog.Log, accountName string, sessio
 		delete(pf, sessionToken)
 	}
 
+	liveLoginsEnd(accountName, func(l *liveLogin) bool { return l.session == sessionToken })
 	return nil
 }
 

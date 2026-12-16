@@ -3480,6 +3480,13 @@
 					]
 				},
 				{
+					"Name": "LoginOIDC",
+					"Docs": "",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
 					"Name": "ClientSettingsDomain",
 					"Docs": "",
 					"Typewords": [
@@ -4138,6 +4145,13 @@
 					"Docs": "",
 					"Typewords": [
 						"int64"
+					]
+				},
+				{
+					"Name": "Admin",
+					"Docs": "",
+					"Typewords": [
+						"bool"
 					]
 				},
 				{

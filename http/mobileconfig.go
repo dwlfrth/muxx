@@ -168,12 +168,12 @@ func MobileConfig(addresses []string, fullName string) ([]byte, error) {
 					// Comma-separated multiple addresses are not documented at Apple, but seem to
 					// work.
 					"EmailAddress":                           strings.Join(addresses, ","),
-					"IncomingMailServerAuthentication":       "EmailAuthCRAMMD5", // SCRAM not an option at time of writing..
+					"IncomingMailServerAuthentication":       "EmailAuthPassword", // muxx offers no CRAM-MD5 or SCRAM; TLS protects the password.
 					"IncomingMailServerUsername":             addresses[0],
 					"IncomingMailServerHostName":             config.IMAP.Host.ASCII,
 					"IncomingMailServerPortNumber":           config.IMAP.Port,
 					"IncomingMailServerUseSSL":               config.IMAP.TLSMode == admin.TLSModeImmediate,
-					"OutgoingMailServerAuthentication":       "EmailAuthCRAMMD5", // SCRAM not an option at time of writing...
+					"OutgoingMailServerAuthentication":       "EmailAuthPassword", // muxx offers no CRAM-MD5 or SCRAM; TLS protects the password.
 					"OutgoingMailServerHostName":             config.Submission.Host.ASCII,
 					"OutgoingMailServerPortNumber":           config.Submission.Port,
 					"OutgoingMailServerUsername":             addresses[0],

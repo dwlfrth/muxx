@@ -37,6 +37,7 @@ package webauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -61,12 +62,15 @@ var BadAuthDelay = time.Second
 // SessionAuth handles login and session storage, used for both account and
 // admin authentication.
 type SessionAuth interface {
-	// Login verifies the password. Valid indicates the attempt was successful. If
-	// disabled is true, the error must be non-nil and contain details.
-	login(ctx context.Context, log mlog.Log, username, password string) (valid bool, disabled bool, accountName string, rerr error)
+	// Login verifies the password, and the second factor code if the account has
+	// one. Valid indicates the attempt was successful. If disabled is true, the error
+	// must be non-nil and contain details. A missing code is error
+	// store.ErrTOTPRequired.
+	login(ctx context.Context, log mlog.Log, username, password, code string) (valid bool, disabled bool, accountName string, rerr error)
 
-	// Add a new session for account and login address.
-	add(ctx context.Context, log mlog.Log, accountName string, loginAddress string) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error)
+	// Add a new session for account and login address. Groups are those from the
+	// identity provider for single sign-on, for permission checks.
+	add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error)
 
 	// Use an existing session. If csrfToken is empty, no CSRF check must be done.
 	// Otherwise the CSRF token must be associated with the session token, as returned
@@ -244,7 +248,7 @@ func LoginPrep(ctx context.Context, log mlog.Log, kind, cookiePath string, isFor
 //
 // In case of a user error, a *sherpa.Error is returned that sherpa handlers can
 // pass to panic. For bad credentials, the error code is "user:loginFailed".
-func Login(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind, cookiePath string, isForwarded bool, w http.ResponseWriter, r *http.Request, loginToken, username, password string) (store.CSRFToken, error) {
+func Login(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind, cookiePath string, isForwarded bool, w http.ResponseWriter, r *http.Request, loginToken, username, password, code string) (store.CSRFToken, error) {
 	loginCookie, _ := r.Cookie(kind + "login")
 	if loginCookie == nil || loginCookie.Value != loginToken {
 		msg := "missing login token cookie"
@@ -265,8 +269,31 @@ func Login(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind, coo
 	}
 
 	username = norm.NFC.String(username)
-	valid, disabled, accountName, err := sessionAuth.login(ctx, log, username, password)
-	la := loginAttempt(ip.String(), r, kind, "weblogin")
+	// Without username and password, which no password login has, the code completes
+	// a login through single sign-on that needs the account's own second factor.
+	var pending *oidcPending
+	if username == "" && password == "" {
+		c, _ := r.Cookie(kind + "oidc2fa")
+		if c == nil {
+			return "", &sherpa.Error{Code: "user:oidcExpired", Message: "single sign-on login expired, log in again"}
+		}
+		p, ok := oidcPendingParse(kind, c.Value, start)
+		if !ok {
+			return "", &sherpa.Error{Code: "user:oidcExpired", Message: "single sign-on login expired, log in again"}
+		}
+		pending = &p
+	}
+	var valid, disabled bool
+	var accountName string
+	var err error
+	method := "weblogin"
+	if pending != nil {
+		valid, disabled, accountName, err = oidcSecondFactor(ctx, log, sessionAuth, *pending, code)
+		username, method = pending.Email, "oidc"
+	} else {
+		valid, disabled, accountName, err = sessionAuth.login(ctx, log, username, password, code)
+	}
+	la := loginAttempt(ip.String(), r, kind, method)
 	la.LoginAddress = username
 	la.AccountName = accountName
 	defer func() {
@@ -275,6 +302,10 @@ func Login(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind, coo
 	if disabled {
 		la.Result = store.AuthLoginDisabled
 		return "", &sherpa.Error{Code: "user:loginFailed", Message: err.Error()}
+	} else if errors.Is(err, store.ErrTOTPRequired) {
+		// Counts as a failed attempt for the rate limiter until the code is given.
+		la.Result = store.AuthBadCredentials
+		return "", &sherpa.Error{Code: "user:totpRequired", Message: err.Error()}
 	} else if err != nil {
 		la.Result = store.AuthError
 		return "", fmt.Errorf("evaluating login attempt: %v", err)
@@ -286,13 +317,27 @@ func Login(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind, coo
 	la.Result = store.AuthSuccess
 	mox.LimiterFailedAuth.Reset(ip, start)
 
-	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accountName, username)
+	var groups []string
+	if pending != nil {
+		groups = pending.Groups
+	}
+	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accountName, username, groups, pending != nil)
 	if err != nil {
 		la.Result = store.AuthError
 		log.Errorx("adding session after login", err)
 		return "", fmt.Errorf("adding session: %v", err)
 	}
+	setSessionCookie(w, r, kind, cookiePath, isForwarded, sessionToken, accountName)
+	if pending != nil {
+		http.SetCookie(w, &http.Cookie{Name: kind + "oidc2fa", Path: cookiePath, Secure: isHTTPS(isForwarded, r), HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+		// For the login address, which the page does not know.
+		oidcCSRFCookie(w, r, kind, cookiePath, isForwarded, csrfToken, username)
+	}
+	return csrfToken, nil
+}
 
+// setSessionCookie sets the session cookie and removes the login cookie.
+func setSessionCookie(w http.ResponseWriter, r *http.Request, kind, cookiePath string, isForwarded bool, sessionToken store.SessionToken, accountName string) {
 	// Add session cookie.
 	http.SetCookie(w, &http.Cookie{
 		Name: kind + "session",
@@ -316,7 +361,6 @@ func Login(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind, coo
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   -1, // Delete cookie
 	})
-	return csrfToken, nil
 }
 
 // Logout removes the session token through sessionAuth, and clears the session
