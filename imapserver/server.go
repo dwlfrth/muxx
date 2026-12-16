@@ -33,15 +33,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/md5"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"log/slog"
 	"maps"
@@ -76,7 +73,6 @@ import (
 	"github.com/mjl-/mox/moxio"
 	"github.com/mjl-/mox/moxvar"
 	"github.com/mjl-/mox/ratelimit"
-	"github.com/mjl-/mox/scram"
 	"github.com/mjl-/mox/store"
 )
 
@@ -162,11 +158,6 @@ var serverCapabilitiesList = []string{
 	"SPECIAL-USE",                     // ../rfc/6154
 	"CREATE-SPECIAL-USE",              //
 	"LIST-STATUS",                     // ../rfc/5819
-	"AUTH=SCRAM-SHA-256-PLUS",         // ../rfc/7677 ../rfc/5802
-	"AUTH=SCRAM-SHA-256",              //
-	"AUTH=SCRAM-SHA-1-PLUS",           // ../rfc/5802
-	"AUTH=SCRAM-SHA-1",                //
-	"AUTH=CRAM-MD5",                   // ../rfc/2195
 	"ID",                              // ../rfc/2971
 	"APPENDLIMIT=9223372036854775807", // ../rfc/7889:129, we support the max possible size, 1<<63 - 1
 	"CONDSTORE",                       // ../rfc/7162:411
@@ -245,6 +236,8 @@ type conn struct {
 	username   string // Full username as used during login.
 	account    *store.Account
 	comm       *store.Comm // For sending/receiving changes on mailboxes in account, e.g. from messages incoming on smtp, or another imap client.
+	liveRemove func()      // Unregisters the live login, see liveLoginSet.
+	tlsKey     string      // Fingerprint of the TLS client public key authenticated with, if any.
 
 	mailboxID int64       // Only for StateSelected.
 	readonly  bool        // If opened mailbox is readonly.
@@ -848,6 +841,9 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 		// their message removals so the files can be erased.
 		c.flushNotifyDelayed()
 
+		if c.liveRemove != nil {
+			c.liveRemove()
+		}
 		if c.account != nil {
 			c.comm.Unregister()
 			err := c.account.Close()
@@ -918,6 +914,7 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 		c.username = preauthAddress
 		c.account = acc
 		c.comm = store.RegisterComm(c.account)
+		c.liveLoginSet(false, 0, "")
 	}
 
 	if c.account != nil && !c.noPreauth {
@@ -1136,6 +1133,8 @@ func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
 	acc = nil // Prevent cleanup by defer.
 	c.username = pubKey.LoginAddress
 	c.comm = store.RegisterComm(c.account)
+	c.tlsKey = fp
+	c.liveLoginSet(false, 0, fp)
 	c.log.Debug("tls client authenticated with client certificate",
 		slog.String("fingerprint", fp),
 		slog.String("username", c.username),
@@ -2586,6 +2585,21 @@ func (c *conn) cmdStarttls(tag, cmd string, p *parser) {
 	// ../rfc/9051:1382
 }
 
+// liveLoginSet registers the logged-in connection, so it is closed when its
+// credentials are no longer valid, e.g. after a password change. Password is
+// whether the account password was used, appPasswordID the app password used, if
+// not 0.
+func (c *conn) liveLoginSet(password bool, appPasswordID int64, tlsKey string) {
+	if c.liveRemove != nil {
+		c.liveRemove()
+	}
+	conn, log := c.conn, c.log // Not c.conn and c.log in the func: it runs in another goroutine.
+	c.liveRemove = store.LiveLoginAdd(c.account.Name, password, appPasswordID, tlsKey, "", func() {
+		log.Info("ending connection, credentials changed")
+		conn.Close()
+	})
+}
+
 // Authenticate using SASL. Supports multiple back and forths between client and
 // server to finish authentication, unlike LOGIN which is just a single
 // username/password.
@@ -2602,16 +2616,15 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 		mox.Sleep(mox.Context, time.Duration(c.authFailed-3)*authFailDelay)
 	}
 
-	// If authentication fails due to missing derived secrets, we don't hold it against
-	// the connection. There is no way to indicate server support for an authentication
-	// mechanism, but that a mechanism won't work for an account.
-	var missingDerivedSecrets bool
+	// Whether the account password was used, not an app password or client
+	// certificate, and the app password used, for ending the connection when it is
+	// no longer allowed.
+	mainPassword := true
+	var appPasswordID int64
+	var tlsKey string
 
 	c.authFailed++ // Compensated on success.
 	defer func() {
-		if missingDerivedSecrets {
-			c.authFailed--
-		}
 		// On the 3rd failed authentication, start responding slowly. Successful auth will
 		// cause fast responses again.
 		if c.authFailed >= 3 {
@@ -2623,7 +2636,7 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 	defer func() {
 		if c.loginAttempt.Result == store.AuthSuccess {
 			mox.LimiterFailedAuth.Reset(c.remoteIP, time.Now())
-		} else if !missingDerivedSecrets {
+		} else {
 			mox.LimiterFailedAuth.Add(c.remoteIP, time.Now(), 1)
 		}
 	}()
@@ -2647,19 +2660,6 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 			}
 		}
 		// ../rfc/9051:1442 ../rfc/3501:1553
-		if line == "*" {
-			c.loginAttempt.Result = store.AuthAborted
-			xsyntaxErrorf("authenticate aborted by client")
-		}
-		buf, err := base64.StdEncoding.DecodeString(line)
-		if err != nil {
-			xsyntaxErrorf("parsing base64: %v", err)
-		}
-		return buf
-	}
-
-	xreadContinuation := func() []byte {
-		line := c.xreadline(false)
 		if line == "*" {
 			c.loginAttempt.Result = store.AuthAborted
 			xsyntaxErrorf("authenticate aborted by client")
@@ -2710,7 +2710,8 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 		}
 
 		var err error
-		account, c.loginAttempt.AccountName, err = store.OpenEmailAuth(c.log, username, password, false)
+		account, c.loginAttempt.AccountName, appPasswordID, err = store.OpenEmailAuth(c.log, username, password, false, store.ProtocolIMAP)
+		mainPassword = appPasswordID == 0
 		if err != nil {
 			if errors.Is(err, store.ErrUnknownCredentials) {
 				c.loginAttempt.Result = store.AuthBadCredentials
@@ -2719,170 +2720,6 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 			}
 			xusercodeErrorf("", "error")
 		}
-
-	case "CRAM-MD5":
-		c.loginAttempt.AuthMech = strings.ToLower(authType)
-
-		// ../rfc/9051:1462
-		p.xempty()
-
-		// ../rfc/2195:82
-		chal := fmt.Sprintf("<%d.%d@%s>", uint64(mox.CryptoRandInt()), time.Now().UnixNano(), mox.Conf.Static.HostnameDomain.ASCII)
-		c.xwritelinef("+ %s", base64.StdEncoding.EncodeToString([]byte(chal)))
-
-		resp := xreadContinuation()
-		t := strings.Split(string(resp), " ")
-		if len(t) != 2 || len(t[1]) != 2*md5.Size {
-			xsyntaxErrorf("malformed cram-md5 response")
-		}
-		username = norm.NFC.String(t[0])
-		c.loginAttempt.LoginAddress = username
-		c.log.Debug("cram-md5 auth", slog.String("address", username))
-		var err error
-		account, c.loginAttempt.AccountName, _, err = store.OpenEmail(c.log, username, false)
-		if err != nil {
-			if errors.Is(err, store.ErrUnknownCredentials) {
-				c.loginAttempt.Result = store.AuthBadCredentials
-				c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-				xusercodeErrorf("AUTHENTICATIONFAILED", "bad credentials")
-			}
-			xserverErrorf("looking up address: %v", err)
-		}
-		var ipadhash, opadhash hash.Hash
-		account.WithRLock(func() {
-			err := account.DB.Read(context.TODO(), func(tx *bstore.Tx) error {
-				password, err := bstore.QueryTx[store.Password](tx).Get()
-				if err == bstore.ErrAbsent {
-					c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-					xusercodeErrorf("AUTHENTICATIONFAILED", "bad credentials")
-				}
-				if err != nil {
-					return err
-				}
-
-				ipadhash = password.CRAMMD5.Ipad
-				opadhash = password.CRAMMD5.Opad
-				return nil
-			})
-			xcheckf(err, "tx read")
-		})
-		if ipadhash == nil || opadhash == nil {
-			c.log.Info("cram-md5 auth attempt without derived secrets set, save password again to store secrets", slog.String("username", username))
-			c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-			missingDerivedSecrets = true
-			xusercodeErrorf("AUTHENTICATIONFAILED", "bad credentials")
-		}
-
-		// ../rfc/2195:138 ../rfc/2104:142
-		ipadhash.Write([]byte(chal))
-		opadhash.Write(ipadhash.Sum(nil))
-		digest := fmt.Sprintf("%x", opadhash.Sum(nil))
-		if digest != t[1] {
-			c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-			xusercodeErrorf("AUTHENTICATIONFAILED", "bad credentials")
-		}
-
-	case "SCRAM-SHA-256-PLUS", "SCRAM-SHA-256", "SCRAM-SHA-1-PLUS", "SCRAM-SHA-1":
-		// todo: improve handling of errors during scram. e.g. invalid parameters. should we abort the imap command, or continue until the end and respond with a scram-level error?
-		// todo: use single implementation between ../imapserver/server.go and ../smtpserver/server.go
-
-		// No plaintext credentials, we can log these normally.
-
-		c.loginAttempt.AuthMech = strings.ToLower(authType)
-		var h func() hash.Hash
-		switch c.loginAttempt.AuthMech {
-		case "scram-sha-1", "scram-sha-1-plus":
-			h = sha1.New
-		case "scram-sha-256", "scram-sha-256-plus":
-			h = sha256.New
-		default:
-			xserverErrorf("missing case for scram variant")
-		}
-
-		var cs *tls.ConnectionState
-		requireChannelBinding := strings.HasSuffix(c.loginAttempt.AuthMech, "-plus")
-		if requireChannelBinding && !c.tls {
-			xuserErrorf("cannot use plus variant with tls channel binding without tls")
-		}
-		if c.tls {
-			xcs := c.conn.(*tls.Conn).ConnectionState()
-			cs = &xcs
-		}
-		c0 := xreadInitial()
-		ss, err := scram.NewServer(h, c0, cs, requireChannelBinding)
-		if err != nil {
-			c.log.Infox("scram protocol error", err, slog.Any("remote", c.remoteIP))
-			xuserErrorf("scram protocol error: %s", err)
-		}
-		username = ss.Authentication
-		c.loginAttempt.LoginAddress = username
-		c.log.Debug("scram auth", slog.String("authentication", username))
-		// We check for login being disabled when finishing.
-		account, c.loginAttempt.AccountName, _, err = store.OpenEmail(c.log, username, false)
-		if err != nil {
-			// todo: we could continue scram with a generated salt, deterministically generated
-			// from the username. that way we don't have to store anything but attackers cannot
-			// learn if an account exists. same for absent scram saltedpassword below.
-			xuserErrorf("scram not possible")
-		}
-		if ss.Authorization != "" && ss.Authorization != username {
-			xuserErrorf("authentication with authorization for different user not supported")
-		}
-		var xscram store.SCRAM
-		account.WithRLock(func() {
-			err := account.DB.Read(context.TODO(), func(tx *bstore.Tx) error {
-				password, err := bstore.QueryTx[store.Password](tx).Get()
-				if err == bstore.ErrAbsent {
-					c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-					xusercodeErrorf("AUTHENTICATIONFAILED", "bad credentials")
-				}
-				xcheckf(err, "fetching credentials")
-				switch c.loginAttempt.AuthMech {
-				case "scram-sha-1", "scram-sha-1-plus":
-					xscram = password.SCRAMSHA1
-				case "scram-sha-256", "scram-sha-256-plus":
-					xscram = password.SCRAMSHA256
-				default:
-					xserverErrorf("missing case for scram credentials")
-				}
-				if len(xscram.Salt) == 0 || xscram.Iterations == 0 || len(xscram.SaltedPassword) == 0 {
-					missingDerivedSecrets = true
-					c.log.Info("scram auth attempt without derived secrets set, save password again to store secrets", slog.String("username", username))
-					xuserErrorf("scram not possible")
-				}
-				return nil
-			})
-			xcheckf(err, "read tx")
-		})
-		s1, err := ss.ServerFirst(xscram.Iterations, xscram.Salt)
-		xcheckf(err, "scram first server step")
-		c.xwritelinef("+ %s", base64.StdEncoding.EncodeToString([]byte(s1)))
-		c2 := xreadContinuation()
-		s3, err := ss.Finish(c2, xscram.SaltedPassword)
-		if len(s3) > 0 {
-			c.xwritelinef("+ %s", base64.StdEncoding.EncodeToString([]byte(s3)))
-		}
-		if err != nil {
-			c.xreadline(false) // Should be "*" for cancellation.
-			if errors.Is(err, scram.ErrInvalidProof) {
-				c.loginAttempt.Result = store.AuthBadCredentials
-				c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-				xusercodeErrorf("AUTHENTICATIONFAILED", "bad credentials")
-			} else if errors.Is(err, scram.ErrChannelBindingsDontMatch) {
-				c.loginAttempt.Result = store.AuthBadChannelBinding
-				c.log.Warn("bad channel binding during authentication, potential mitm", slog.String("username", username), slog.Any("remote", c.remoteIP))
-				xusercodeErrorf("AUTHENTICATIONFAILED", "channel bindings do not match, potential mitm")
-			} else if errors.Is(err, scram.ErrInvalidEncoding) {
-				c.loginAttempt.Result = store.AuthBadProtocol
-				c.log.Infox("bad scram protocol message", err, slog.String("username", username), slog.Any("remote", c.remoteIP))
-				xuserErrorf("bad scram protocol message: %s", err)
-			}
-			xuserErrorf("server final: %w", err)
-		}
-
-		// Client must still respond, but there is nothing to say. See ../rfc/9051:6221
-		// The message should be empty. todo: should we require it is empty?
-		xreadContinuation()
 
 	case "EXTERNAL":
 		c.loginAttempt.AuthMech = "external"
@@ -2905,6 +2742,7 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 		}
 		var err error
 		account, c.loginAttempt.AccountName, _, err = store.OpenEmail(c.log, username, false)
+		mainPassword, tlsKey = false, c.tlsKey
 		xcheckf(err, "looking up username from tls client authentication")
 
 	default:
@@ -2951,6 +2789,7 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 	if c.comm == nil {
 		c.comm = store.RegisterComm(c.account)
 	}
+	c.liveLoginSet(mainPassword, appPasswordID, tlsKey)
 
 	c.setSlow(false)
 	c.loginAttempt.AccountName = c.account.Name
@@ -3004,7 +2843,7 @@ func (c *conn) cmdLogin(tag, cmd string, p *parser) {
 		}
 	}()
 
-	account, accName, err := store.OpenEmailAuth(c.log, username, password, true)
+	account, accName, appPasswordID, err := store.OpenEmailAuth(c.log, username, password, true, store.ProtocolIMAP)
 	c.loginAttempt.AccountName = accName
 	if err != nil {
 		var code string
@@ -3060,6 +2899,7 @@ func (c *conn) cmdLogin(tag, cmd string, p *parser) {
 	if c.comm == nil {
 		c.comm = store.RegisterComm(c.account)
 	}
+	c.liveLoginSet(appPasswordID == 0, appPasswordID, "")
 	c.loginAttempt.LoginAddress = c.username
 	c.loginAttempt.AccountName = c.account.Name
 	c.loginAttempt.Result = store.AuthSuccess

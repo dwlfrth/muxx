@@ -121,10 +121,20 @@ func checkTLSPublicKeyAddress(addr string) error {
 	return nil
 }
 
-// TLSPublicKeyRemove removes a tls public key.
+// TLSPublicKeyRemove removes a tls public key, and closes the connections logged
+// in with it.
 func TLSPublicKeyRemove(ctx context.Context, fingerprint string) error {
 	k := TLSPublicKey{Fingerprint: fingerprint}
-	return AuthDB.Delete(ctx, &k)
+	err := AuthDB.Write(ctx, func(tx *bstore.Tx) error {
+		if err := tx.Get(&k); err != nil {
+			return err
+		}
+		return tx.Delete(&k)
+	})
+	if err == nil {
+		liveLoginsEnd(k.Account, func(l *liveLogin) bool { return l.tlsKey == fingerprint })
+	}
+	return err
 }
 
 // tlsPublicKeyRemoveForAccount removes all tls public keys for an account.

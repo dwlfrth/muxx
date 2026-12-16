@@ -226,6 +226,9 @@ func Handler(maxMessageSize int64, cookiePath string, isForwarded bool, accountP
 			http.Error(w, "500 - internal server error - cannot handle requests", http.StatusInternalServerError)
 			return
 		}
+		if webauth.OIDCHandle(webauth.Accounts, "webmail", cookiePath, isForwarded, w, r) {
+			return
+		}
 		handle(sh, isForwarded, accountPath, w, r)
 	}
 }
@@ -316,7 +319,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 	var loginAddress, accName string
 	var sessionToken store.SessionToken
 	// All other URLs, except the login endpoint require some authentication.
-	if r.URL.Path != "/api/LoginPrep" && r.URL.Path != "/api/Login" {
+	if r.URL.Path != "/api/LoginPrep" && r.URL.Path != "/api/Login" && r.URL.Path != "/api/LoginOIDCEnabled" {
 		var ok bool
 		isExport := r.URL.Path == "/export"
 		requireCSRF := isAPI || isExport

@@ -399,6 +399,9 @@ func TestSubmission(t *testing.T) {
 	authfns := []func(user, pass string, cs *tls.ConnectionState) sasl.Client{
 		func(user, pass string, cs *tls.ConnectionState) sasl.Client { return sasl.NewClientPlain(user, pass) },
 		func(user, pass string, cs *tls.ConnectionState) sasl.Client { return sasl.NewClientLogin(user, pass) },
+	}
+	// muxx offers no CRAM-MD5 or SCRAM: refused even with the right password.
+	for _, fn := range []func(user, pass string, cs *tls.ConnectionState) sasl.Client{
 		func(user, pass string, cs *tls.ConnectionState) sasl.Client { return sasl.NewClientCRAMMD5(user, pass) },
 		func(user, pass string, cs *tls.ConnectionState) sasl.Client {
 			return sasl.NewClientSCRAMSHA1(user, pass, false)
@@ -412,6 +415,8 @@ func TestSubmission(t *testing.T) {
 		func(user, pass string, cs *tls.ConnectionState) sasl.Client {
 			return sasl.NewClientSCRAMSHA256PLUS(user, pass, *cs)
 		},
+	} {
+		testAuth(fn, "mjl@mox.example", password0, &smtpclient.Error{Code: smtp.C504ParamNotImpl}) // Secode is not parsed during auth.
 	}
 	for _, fn := range authfns {
 		testAuth(fn, "mjl@mox.example", "test", &smtpclient.Error{Code: smtp.C535AuthBadCreds, Secode: smtp.SePol7AuthBadCreds8})           // Bad (short) password.
@@ -460,7 +465,7 @@ func TestSubmission(t *testing.T) {
 
 	// Different username as configured for key, but same account, but not EXTERNAL auth.
 	testAuth(func(user, pass string, cs *tls.ConnectionState) sasl.Client {
-		return sasl.NewClientSCRAMSHA256PLUS(user, pass, *cs)
+		return sasl.NewClientPlain(user, pass)
 	}, "móx@mox.example", password0, nil)
 
 	// Different account results in error.
@@ -492,6 +497,22 @@ func TestSubmission(t *testing.T) {
 		}
 		return sasl.NewClientExternal(user)
 	}, "", "", nil)
+
+	// Removing the key closes a connection logged in with it.
+	ts.auth = func(mechanisms []string, cs *tls.ConnectionState) (sasl.Client, error) {
+		return sasl.NewClientExternal(""), nil
+	}
+	ts.runx(func(err error, client *smtpclient.Client) {
+		tcheck(t, err, "login with tls client certificate")
+		err = store.TLSPublicKeyRemove(ctxbg, tlspubkey.Fingerprint)
+		tcheck(t, err, "remove tls public key")
+		// Reset, not a delivery: smtpclient's pipelined delivery races on its logger
+		// when the connection breaks, in code from mox.
+		if err := client.Reset(); err == nil {
+			t.Fatalf("command on connection of removed tls public key succeeded")
+		}
+	})
+	ts.auth = nil
 
 	// Unknown client certificate should fail the connection.
 	serverConn, clientConn := net.Pipe()

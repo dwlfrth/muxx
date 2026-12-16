@@ -126,14 +126,14 @@ func TestAccount(t *testing.T) {
 	ctx := context.WithValue(ctxbg, requestInfoCtxKey, reqInfo)
 
 	// Missing login token.
-	tneedErrorCode(t, "user:error", func() { api.Login(ctx, "", "mjl☺@mox.example", "test1234") })
+	tneedErrorCode(t, "user:error", func() { api.Login(ctx, "", "mjl☺@mox.example", "test1234", "") })
 
 	// Login with loginToken.
 	loginCookie := &http.Cookie{Name: "webaccountlogin"}
 	loginCookie.Value = api.LoginPrep(ctx)
 	reqInfo.Request.Header = http.Header{"Cookie": []string{loginCookie.String()}}
 
-	csrfToken := api.Login(ctx, loginCookie.Value, "mjl☺@mox.example", "test1234")
+	csrfToken := api.Login(ctx, loginCookie.Value, "mjl☺@mox.example", "test1234", "")
 	var sessionCookie *http.Cookie
 	for _, c := range respRec.Result().Cookies() {
 		if c.Name == "webaccountsession" {
@@ -148,9 +148,47 @@ func TestAccount(t *testing.T) {
 	// Valid loginToken, but bad credentials.
 	loginCookie.Value = api.LoginPrep(ctx)
 	reqInfo.Request.Header = http.Header{"Cookie": []string{loginCookie.String()}}
-	tneedErrorCode(t, "user:loginFailed", func() { api.Login(ctx, loginCookie.Value, "mjl☺@mox.example", "badauth") })
-	tneedErrorCode(t, "user:loginFailed", func() { api.Login(ctx, loginCookie.Value, "baduser@mox.example", "badauth") })
-	tneedErrorCode(t, "user:loginFailed", func() { api.Login(ctx, loginCookie.Value, "baduser@baddomain.example", "badauth") })
+	tneedErrorCode(t, "user:loginFailed", func() { api.Login(ctx, loginCookie.Value, "mjl☺@mox.example", "badauth", "") })
+	tneedErrorCode(t, "user:loginFailed", func() { api.Login(ctx, loginCookie.Value, "baduser@mox.example", "badauth", "") })
+	tneedErrorCode(t, "user:loginFailed", func() { api.Login(ctx, loginCookie.Value, "baduser@baddomain.example", "badauth", "") })
+
+	// Two-factor authentication: the code is asked after the password.
+	_, _, err = acc.TOTPSetupStart(ctxbg, "mail.mox.example", "mjl@mox.example")
+	tcheck(t, err, "totp setup start")
+	totp := store.TOTP{ID: 1}
+	err = acc.DB.Get(ctxbg, &totp)
+	tcheck(t, err, "get totp")
+	step := time.Now().Unix() / 30
+	recoveryCodes, err := acc.TOTPSetupConfirm(ctxbg, log, testTOTPCode(totp.Secret, step))
+	tcheck(t, err, "totp setup confirm")
+	tneedErrorCode(t, "user:loginFailed", func() { api.Login(ctx, loginCookie.Value, "mjl☺@mox.example", "badauth", "") })
+	tneedErrorCode(t, "user:totpRequired", func() { api.Login(ctx, loginCookie.Value, "mjl☺@mox.example", "test1234", "") })
+	tneedErrorCode(t, "user:loginFailed", func() { api.Login(ctx, loginCookie.Value, "mjl☺@mox.example", "test1234", "xxxxxx") })
+	api.Login(ctx, loginCookie.Value, "mjl☺@mox.example", "test1234", testTOTPCode(totp.Secret, step+1))
+	// Disabling, like changing the password, needs a code, here a recovery code.
+	// From the test's session: turning two-factor authentication off ends the others.
+	accSession := store.SessionToken(strings.SplitN(sessionCookie.Value, " ", 2)[0])
+	accCtx := context.WithValue(ctxbg, requestInfoCtxKey, requestInfo{"mjl☺@mox.example", "mjl☺", accSession, respRec, reqInfo.Request})
+	tneedErrorCode(t, "user:error", func() { api.TOTPDisable(accCtx, "") })
+	tneedErrorCode(t, "user:error", func() { api.TOTPDisable(accCtx, "abcde-fghij") })
+	// Wrong codes count for the rate limiter: after 10 in a minute, even a valid
+	// code is refused from that IP.
+	guessCtx := context.WithValue(ctxbg, requestInfoCtxKey, requestInfo{"mjl☺@mox.example", "mjl☺", "", respRec, &http.Request{RemoteAddr: "10.9.9.9:1234"}})
+	// The limiter counts per calendar minute: guesses split over two would not reach 10.
+	if sec := time.Now().Second(); sec >= 50 {
+		time.Sleep(time.Duration(61-sec) * time.Second)
+	}
+	for range 10 {
+		tneedErrorCode(t, "user:error", func() { api.TOTPDisable(guessCtx, "000000") })
+	}
+	tneedErrorCode(t, "user:error", func() { api.TOTPDisable(guessCtx, recoveryCodes[0]) })
+	if enabled, _, _ := api.TOTPStatus(accCtx); !enabled {
+		t.Fatalf("totp disabled after rate limit was reached")
+	}
+	api.TOTPDisable(accCtx, recoveryCodes[0])
+	if enabled, _, _ := api.TOTPStatus(accCtx); enabled {
+		t.Fatalf("totp still enabled after disable")
+	}
 
 	acc2, err := store.OpenAccount(log, "disabled", false)
 	tcheck(t, err, "open account")
@@ -164,8 +202,8 @@ func TestAccount(t *testing.T) {
 	loginCookie2 := &http.Cookie{Name: "webaccountlogin"}
 	loginCookie2.Value = api.LoginPrep(loginctx2)
 	loginReqInfo2.Request.Header = http.Header{"Cookie": []string{loginCookie2.String()}}
-	tneedErrorCode(t, "user:loginFailed", func() { api.Login(loginctx2, loginCookie2.Value, "disabled@mox.example", "test1234") })
-	tneedErrorCode(t, "user:loginFailed", func() { api.Login(loginctx2, loginCookie2.Value, "disabled@mox.example", "bogus") })
+	tneedErrorCode(t, "user:loginFailed", func() { api.Login(loginctx2, loginCookie2.Value, "disabled@mox.example", "test1234", "") })
+	tneedErrorCode(t, "user:loginFailed", func() { api.Login(loginctx2, loginCookie2.Value, "disabled@mox.example", "bogus", "") })
 
 	type httpHeaders [][2]string
 	ctJSON := [2]string{"Content-Type", "application/json; charset=utf-8"}
@@ -253,7 +291,7 @@ func TestAccount(t *testing.T) {
 	reqInfo = requestInfo{"mjl☺@mox.example", "mjl☺", sessionToken, respRec, &http.Request{RemoteAddr: "127.0.0.1:1234"}}
 	ctx = context.WithValue(ctxbg, requestInfoCtxKey, reqInfo)
 
-	api.SetPassword(ctx, "test1234")
+	api.SetPassword(ctx, "test1234", "")
 
 	err = queue.Init() // For DB.
 	tcheck(t, err, "queue init")

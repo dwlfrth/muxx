@@ -92,6 +92,12 @@ func init() {
 	}
 }
 
+// LoginOIDCEnabled returns whether login through single sign-on is available,
+// at oidc/login.
+func (Webmail) LoginOIDCEnabled(ctx context.Context) bool {
+	return webauth.OIDCEnabled()
+}
+
 // LoginPrep returns a login token, and also sets it as cookie. Both must be
 // present in the call to Login.
 func (w Webmail) LoginPrep(ctx context.Context) string {
@@ -108,12 +114,14 @@ func (w Webmail) LoginPrep(ctx context.Context) string {
 }
 
 // Login returns a session token for the credentials, or fails with error code
-// "user:badLogin". Call LoginPrep to get a loginToken.
-func (w Webmail) Login(ctx context.Context, loginToken, username, password string) store.CSRFToken {
+// "user:badLogin". Call LoginPrep to get a loginToken. Code is the two-factor
+// authentication code or a recovery code, if enabled for the account: without
+// it, Login fails with error code "user:totpRequired".
+func (w Webmail) Login(ctx context.Context, loginToken, username, password, code string) store.CSRFToken {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	log := reqInfo.Log
 
-	csrfToken, err := webauth.Login(ctx, log, webauth.Accounts, "webmail", w.cookiePath, w.isForwarded, reqInfo.Response, reqInfo.Request, loginToken, username, password)
+	csrfToken, err := webauth.Login(ctx, log, webauth.Accounts, "webmail", w.cookiePath, w.isForwarded, reqInfo.Response, reqInfo.Request, loginToken, username, password, code)
 	if _, ok := err.(*sherpa.Error); ok {
 		panic(err)
 	}

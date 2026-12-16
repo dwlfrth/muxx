@@ -226,6 +226,43 @@
 		const name = productName(version);
 		return name === "mox" ? version : version.substring(name.length + 1);
 	}, "productVersion");
+	var oidcCodeStep = /* @__PURE__ */ __name((username, password, code) => {
+		if (window.location.hash !== "#oidc2fa") {
+			return false;
+		}
+		for (const e of [username, password]) {
+			e.required = false;
+			const label2 = e.closest("label");
+			if (label2) {
+				label2.style.display = "none";
+			}
+		}
+		const label = code.closest("label");
+		if (label) {
+			label.style.display = "block";
+		}
+		code.required = true;
+		return true;
+	}, "oidcCodeStep");
+	var oidcCodeStepEnd = /* @__PURE__ */ __name(() => {
+		window.history.replaceState(null, "", window.location.pathname + window.location.search);
+	}, "oidcCodeStepEnd");
+	var oidcCSRFTokenTake = /* @__PURE__ */ __name((kind) => {
+		const prefix = kind + "oidccsrf=";
+		const c = document.cookie.split("; ").find((s) => s.startsWith(prefix));
+		if (!c) {
+			return;
+		}
+		document.cookie = prefix + "; Max-Age=0; Path=" + window.location.pathname.replace(/[^/]*$/, "");
+		const v = decodeURIComponent(c.substring(prefix.length));
+		const i = v.indexOf(" ");
+		try {
+			window.localStorage.setItem(kind + "csrftoken", i < 0 ? v : v.substring(0, i));
+		} catch (err) {
+			console.log("saving csrf token in localStorage", err);
+		}
+		return i < 0 ? void 0 : v.substring(i + 1);
+	}, "oidcCSRFTokenTake");
 
 	// .js/webmail/api.js
 	var Validation;
@@ -415,6 +452,15 @@
 			c.options = { ...this.options, ...options };
 			return c;
 		}
+		// LoginOIDCEnabled returns whether login through single sign-on is available,
+		// at oidc/login.
+		async LoginOIDCEnabled() {
+			const fn = "LoginOIDCEnabled";
+			const paramTypes = [];
+			const returnTypes = [["bool"]];
+			const params = [];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
 		// LoginPrep returns a login token, and also sets it as cookie. Both must be
 		// present in the call to Login.
 		async LoginPrep() {
@@ -425,12 +471,14 @@
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// Login returns a session token for the credentials, or fails with error code
-		// "user:badLogin". Call LoginPrep to get a loginToken.
-		async Login(loginToken, username, password) {
+		// "user:badLogin". Call LoginPrep to get a loginToken. Code is the two-factor
+		// authentication code or a recovery code, if enabled for the account: without
+		// it, Login fails with error code "user:totpRequired".
+		async Login(loginToken, username, password, code) {
 			const fn = "Login";
-			const paramTypes = [["string"], ["string"], ["string"]];
+			const paramTypes = [["string"], ["string"], ["string"], ["string"]];
 			const returnTypes = [["CSRFToken"]];
-			const params = [loginToken, username, password];
+			const params = [loginToken, username, password, code];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// Logout invalidates the session token.
@@ -1595,6 +1643,10 @@
 			let autosize;
 			let username;
 			let password;
+			let code;
+			let codeLabel;
+			let codeStep = false;
+			let sso;
 			const root = dom.div(css("loginOverlay", { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayOpaqueBackgroundColor, display: "flex", alignItems: "center", justifyContent: "center", zIndex: zindexes.login, animation: "fadein .15s ease-in" }), dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(css("sessionError", { marginBottom: "2ex", textAlign: "center" }), reason) : dom.div(), dom.div(css("loginPopup", {
 				backgroundColor: styles.popupBackgroundColor,
 				boxShadow: styles.boxShadow,
@@ -1614,11 +1666,17 @@
 				try {
 					fieldset.disabled = true;
 					const loginToken = await client.LoginPrep();
-					const token = await client.Login(loginToken, username.value, password.value);
+					const token = await client.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
 					try {
 						window.localStorage.setItem("webmailcsrftoken", token);
+						if (codeStep) {
+							oidcCSRFTokenTake("webmail");
+						}
 					} catch (err) {
 						console.log("saving csrf token in localStorage", err);
+					}
+					if (codeStep) {
+						oidcCodeStepEnd();
 					}
 					root.remove();
 					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
@@ -1627,6 +1685,18 @@
 					popupOpen = false;
 					resolve(token);
 				} catch (err) {
+					if (codeStep && err.code === "user:oidcExpired") {
+						window.alert("Error: " + errmsg(err));
+						oidcCodeStepEnd();
+						window.location.reload();
+						return;
+					}
+					if (err.code === "user:totpRequired") {
+						codeLabel.style.display = "block";
+						code.required = true;
+						code.focus();
+						return;
+					}
 					console.log("login error", err);
 					window.alert("Error: " + errmsg(err));
 				} finally {
@@ -1636,9 +1706,19 @@
 				autosize.dataset.value = username.value;
 			}, "change"), /* @__PURE__ */ __name(function input() {
 				autosize.dataset.value = username.value;
-			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")))))));
+			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
 			document.body.appendChild(root);
-			username.focus();
+			client.LoginOIDCEnabled().then((ok) => {
+				if (ok) {
+					sso.style.display = "";
+				}
+			}, (err) => console.log("checking single sign-on", err));
+			codeStep = oidcCodeStep(username, password, code);
+			if (codeStep) {
+				code.focus();
+			} else {
+				username.focus();
+			}
 		});
 	}, "login");
 	var localStorageGet = /* @__PURE__ */ __name((k) => {
@@ -1654,6 +1734,7 @@
 		} catch (err) {
 		}
 	}, "localStorageRemove");
+	oidcCSRFTokenTake("webmail");
 	var client = new Client().withOptions({ csrfHeader: "x-mox-csrf", login }).withAuthToken(localStorageGet("webmailcsrftoken") || "");
 	var link = /* @__PURE__ */ __name((href, anchorOpt) => dom.a(attr.href(href), attr.rel("noopener noreferrer"), attr.target("_blank"), anchorOpt || href), "link");
 	var envelopeIdentity = /* @__PURE__ */ __name((l) => {

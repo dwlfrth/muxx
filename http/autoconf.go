@@ -121,7 +121,6 @@ func autoconfHandle(w http.ResponseWriter, r *http.Request) {
 	resp.EmailProvider.DisplayName = email
 	resp.EmailProvider.DisplayShortName = domain.ASCII
 
-	// todo: specify SCRAM-SHA-256 once thunderbird and autoconfig supports it. or perhaps that will fall under "password-encrypted" by then.
 	// todo: let user configure they prefer or require tls client auth and specify "TLS-client-cert"
 
 	incoming := incomingServer{
@@ -130,7 +129,7 @@ func autoconfHandle(w http.ResponseWriter, r *http.Request) {
 		config.IMAP.Port,
 		imapTLS,
 		email,
-		"password-encrypted",
+		"password-cleartext", // muxx offers no CRAM-MD5 or SCRAM; TLS protects the password.
 	}
 	resp.EmailProvider.IncomingServers = append(resp.EmailProvider.IncomingServers, incoming)
 	if config.IMAP.EnabledOnHTTPS {
@@ -141,7 +140,7 @@ func autoconfHandle(w http.ResponseWriter, r *http.Request) {
 			443,
 			tlsMode,
 			email,
-			"password-encrypted",
+			"password-cleartext", // muxx offers no CRAM-MD5 or SCRAM; TLS protects the password.
 		}
 		resp.EmailProvider.IncomingServers = append(resp.EmailProvider.IncomingServers, incomingALPN)
 	}
@@ -152,7 +151,7 @@ func autoconfHandle(w http.ResponseWriter, r *http.Request) {
 		config.Submission.Port,
 		submissionTLS,
 		email,
-		"password-encrypted",
+		"password-cleartext", // muxx offers no CRAM-MD5 or SCRAM; TLS protects the password.
 	}
 	resp.EmailProvider.OutgoingServers = append(resp.EmailProvider.OutgoingServers, outgoing)
 	if config.Submission.EnabledOnHTTPS {
@@ -163,7 +162,7 @@ func autoconfHandle(w http.ResponseWriter, r *http.Request) {
 			443,
 			tlsMode,
 			email,
-			"password-encrypted",
+			"password-cleartext", // muxx offers no CRAM-MD5 or SCRAM; TLS protects the password.
 		}
 		resp.EmailProvider.OutgoingServers = append(resp.EmailProvider.OutgoingServers, outgoingALPN)
 	}

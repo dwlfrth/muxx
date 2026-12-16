@@ -219,6 +219,43 @@
 	}, "productTitle");
 	var productTitled = /* @__PURE__ */ __name((title, version) => title.startsWith("Mox ") ? productTitle(version) + title.substring(3) : title, "productTitled");
 	var productHeaders = /* @__PURE__ */ __name((text, version) => text.split("X-Mox-").join("X-" + productTitle(version) + "-"), "productHeaders");
+	var oidcCodeStep = /* @__PURE__ */ __name((username, password, code) => {
+		if (window.location.hash !== "#oidc2fa") {
+			return false;
+		}
+		for (const e of [username, password]) {
+			e.required = false;
+			const label2 = e.closest("label");
+			if (label2) {
+				label2.style.display = "none";
+			}
+		}
+		const label = code.closest("label");
+		if (label) {
+			label.style.display = "block";
+		}
+		code.required = true;
+		return true;
+	}, "oidcCodeStep");
+	var oidcCodeStepEnd = /* @__PURE__ */ __name(() => {
+		window.history.replaceState(null, "", window.location.pathname + window.location.search);
+	}, "oidcCodeStepEnd");
+	var oidcCSRFTokenTake = /* @__PURE__ */ __name((kind) => {
+		const prefix = kind + "oidccsrf=";
+		const c = document.cookie.split("; ").find((s) => s.startsWith(prefix));
+		if (!c) {
+			return;
+		}
+		document.cookie = prefix + "; Max-Age=0; Path=" + window.location.pathname.replace(/[^/]*$/, "");
+		const v = decodeURIComponent(c.substring(prefix.length));
+		const i = v.indexOf(" ");
+		try {
+			window.localStorage.setItem(kind + "csrftoken", i < 0 ? v : v.substring(0, i));
+		} catch (err) {
+			console.log("saving csrf token in localStorage", err);
+		}
+		return i < 0 ? void 0 : v.substring(i + 1);
+	}, "oidcCSRFTokenTake");
 
 	// .js/webaccount/api.js
 	var OutgoingEvent;
@@ -244,11 +281,11 @@
 		AuthResult2["AuthError"] = "error";
 		AuthResult2["AuthAborted"] = "aborted";
 	})(AuthResult || (AuthResult = {}));
-	var structTypes = { "Account": true, "Address": true, "AddressAlias": true, "Alias": true, "AliasAddress": true, "AutomaticJunkFlags": true, "Destination": true, "Domain": true, "ImportProgress": true, "Incoming": true, "IncomingMeta": true, "IncomingWebhook": true, "JunkFilter": true, "LoginAttempt": true, "NameAddress": true, "Outgoing": true, "OutgoingWebhook": true, "Route": true, "Ruleset": true, "Structure": true, "SubjectPass": true, "Suppression": true, "TLSPublicKey": true };
+	var structTypes = { "Account": true, "Address": true, "AddressAlias": true, "Alias": true, "AliasAddress": true, "AppPassword": true, "AutomaticJunkFlags": true, "Destination": true, "Domain": true, "ImportProgress": true, "Incoming": true, "IncomingMeta": true, "IncomingWebhook": true, "JunkFilter": true, "LoginAttempt": true, "NameAddress": true, "Outgoing": true, "OutgoingWebhook": true, "Route": true, "Ruleset": true, "Structure": true, "SubjectPass": true, "Suppression": true, "TLSPublicKey": true };
 	var stringsTypes = { "AuthResult": true, "CSRFToken": true, "Localpart": true, "OutgoingEvent": true };
 	var intsTypes = {};
 	var types = {
-		"Account": { "Name": "Account", "Docs": "", "Fields": [{ "Name": "OutgoingWebhook", "Docs": "", "Typewords": ["nullable", "OutgoingWebhook"] }, { "Name": "IncomingWebhook", "Docs": "", "Typewords": ["nullable", "IncomingWebhook"] }, { "Name": "FromIDLoginAddresses", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "KeepRetiredMessagePeriod", "Docs": "", "Typewords": ["int64"] }, { "Name": "KeepRetiredWebhookPeriod", "Docs": "", "Typewords": ["int64"] }, { "Name": "LoginDisabled", "Docs": "", "Typewords": ["string"] }, { "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "Description", "Docs": "", "Typewords": ["string"] }, { "Name": "FullName", "Docs": "", "Typewords": ["string"] }, { "Name": "Destinations", "Docs": "", "Typewords": ["{}", "Destination"] }, { "Name": "SubjectPass", "Docs": "", "Typewords": ["SubjectPass"] }, { "Name": "QuotaMessageSize", "Docs": "", "Typewords": ["int64"] }, { "Name": "RejectsMailbox", "Docs": "", "Typewords": ["string"] }, { "Name": "KeepRejects", "Docs": "", "Typewords": ["bool"] }, { "Name": "Introbox", "Docs": "", "Typewords": ["string"] }, { "Name": "AutomaticJunkFlags", "Docs": "", "Typewords": ["AutomaticJunkFlags"] }, { "Name": "JunkFilter", "Docs": "", "Typewords": ["nullable", "JunkFilter"] }, { "Name": "MaxOutgoingMessagesPerDay", "Docs": "", "Typewords": ["int32"] }, { "Name": "MaxFirstTimeRecipientsPerDay", "Docs": "", "Typewords": ["int32"] }, { "Name": "NoFirstTimeSenderDelay", "Docs": "", "Typewords": ["bool"] }, { "Name": "NoCustomPassword", "Docs": "", "Typewords": ["bool"] }, { "Name": "IMAPCapabilitiesDisabled", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Routes", "Docs": "", "Typewords": ["[]", "Route"] }, { "Name": "DNSDomain", "Docs": "", "Typewords": ["Domain"] }, { "Name": "Aliases", "Docs": "", "Typewords": ["[]", "AddressAlias"] }] },
+		"Account": { "Name": "Account", "Docs": "", "Fields": [{ "Name": "OutgoingWebhook", "Docs": "", "Typewords": ["nullable", "OutgoingWebhook"] }, { "Name": "IncomingWebhook", "Docs": "", "Typewords": ["nullable", "IncomingWebhook"] }, { "Name": "FromIDLoginAddresses", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "KeepRetiredMessagePeriod", "Docs": "", "Typewords": ["int64"] }, { "Name": "KeepRetiredWebhookPeriod", "Docs": "", "Typewords": ["int64"] }, { "Name": "Admin", "Docs": "", "Typewords": ["bool"] }, { "Name": "LoginDisabled", "Docs": "", "Typewords": ["string"] }, { "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "Description", "Docs": "", "Typewords": ["string"] }, { "Name": "FullName", "Docs": "", "Typewords": ["string"] }, { "Name": "Destinations", "Docs": "", "Typewords": ["{}", "Destination"] }, { "Name": "SubjectPass", "Docs": "", "Typewords": ["SubjectPass"] }, { "Name": "QuotaMessageSize", "Docs": "", "Typewords": ["int64"] }, { "Name": "RejectsMailbox", "Docs": "", "Typewords": ["string"] }, { "Name": "KeepRejects", "Docs": "", "Typewords": ["bool"] }, { "Name": "Introbox", "Docs": "", "Typewords": ["string"] }, { "Name": "AutomaticJunkFlags", "Docs": "", "Typewords": ["AutomaticJunkFlags"] }, { "Name": "JunkFilter", "Docs": "", "Typewords": ["nullable", "JunkFilter"] }, { "Name": "MaxOutgoingMessagesPerDay", "Docs": "", "Typewords": ["int32"] }, { "Name": "MaxFirstTimeRecipientsPerDay", "Docs": "", "Typewords": ["int32"] }, { "Name": "NoFirstTimeSenderDelay", "Docs": "", "Typewords": ["bool"] }, { "Name": "NoCustomPassword", "Docs": "", "Typewords": ["bool"] }, { "Name": "IMAPCapabilitiesDisabled", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Routes", "Docs": "", "Typewords": ["[]", "Route"] }, { "Name": "DNSDomain", "Docs": "", "Typewords": ["Domain"] }, { "Name": "Aliases", "Docs": "", "Typewords": ["[]", "AddressAlias"] }] },
 		"OutgoingWebhook": { "Name": "OutgoingWebhook", "Docs": "", "Fields": [{ "Name": "URL", "Docs": "", "Typewords": ["string"] }, { "Name": "Authorization", "Docs": "", "Typewords": ["string"] }, { "Name": "Events", "Docs": "", "Typewords": ["[]", "string"] }] },
 		"IncomingWebhook": { "Name": "IncomingWebhook", "Docs": "", "Fields": [{ "Name": "URL", "Docs": "", "Typewords": ["string"] }, { "Name": "Authorization", "Docs": "", "Typewords": ["string"] }] },
 		"Destination": { "Name": "Destination", "Docs": "", "Fields": [{ "Name": "Mailbox", "Docs": "", "Typewords": ["string"] }, { "Name": "Rulesets", "Docs": "", "Typewords": ["[]", "Ruleset"] }, { "Name": "SMTPError", "Docs": "", "Typewords": ["string"] }, { "Name": "MessageAuthRequiredSMTPError", "Docs": "", "Typewords": ["string"] }, { "Name": "FullName", "Docs": "", "Typewords": ["string"] }] },
@@ -271,6 +308,7 @@
 		"IncomingMeta": { "Name": "IncomingMeta", "Docs": "", "Fields": [{ "Name": "MsgID", "Docs": "", "Typewords": ["int64"] }, { "Name": "MailFrom", "Docs": "", "Typewords": ["string"] }, { "Name": "MailFromValidated", "Docs": "", "Typewords": ["bool"] }, { "Name": "MsgFromValidated", "Docs": "", "Typewords": ["bool"] }, { "Name": "RcptTo", "Docs": "", "Typewords": ["string"] }, { "Name": "DKIMVerifiedDomains", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "RemoteIP", "Docs": "", "Typewords": ["string"] }, { "Name": "Received", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "MailboxName", "Docs": "", "Typewords": ["string"] }, { "Name": "Automated", "Docs": "", "Typewords": ["bool"] }] },
 		"TLSPublicKey": { "Name": "TLSPublicKey", "Docs": "", "Fields": [{ "Name": "Fingerprint", "Docs": "", "Typewords": ["string"] }, { "Name": "Created", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Type", "Docs": "", "Typewords": ["string"] }, { "Name": "Name", "Docs": "", "Typewords": ["string"] }, { "Name": "NoIMAPPreauth", "Docs": "", "Typewords": ["bool"] }, { "Name": "CertDER", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "Account", "Docs": "", "Typewords": ["string"] }, { "Name": "LoginAddress", "Docs": "", "Typewords": ["string"] }] },
 		"LoginAttempt": { "Name": "LoginAttempt", "Docs": "", "Fields": [{ "Name": "Key", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "Last", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "First", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Count", "Docs": "", "Typewords": ["int64"] }, { "Name": "AccountName", "Docs": "", "Typewords": ["string"] }, { "Name": "LoginAddress", "Docs": "", "Typewords": ["string"] }, { "Name": "RemoteIP", "Docs": "", "Typewords": ["string"] }, { "Name": "LocalIP", "Docs": "", "Typewords": ["string"] }, { "Name": "TLS", "Docs": "", "Typewords": ["string"] }, { "Name": "TLSPubKeyFingerprint", "Docs": "", "Typewords": ["string"] }, { "Name": "Protocol", "Docs": "", "Typewords": ["string"] }, { "Name": "UserAgent", "Docs": "", "Typewords": ["string"] }, { "Name": "AuthMech", "Docs": "", "Typewords": ["string"] }, { "Name": "Result", "Docs": "", "Typewords": ["AuthResult"] }] },
+		"AppPassword": { "Name": "AppPassword", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "Name", "Docs": "", "Typewords": ["string"] }, { "Name": "Created", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "LastUsed", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "IMAP", "Docs": "", "Typewords": ["bool"] }, { "Name": "SMTP", "Docs": "", "Typewords": ["bool"] }, { "Name": "WebAPI", "Docs": "", "Typewords": ["bool"] }, { "Name": "Connections", "Docs": "", "Typewords": ["int32"] }] },
 		"CSRFToken": { "Name": "CSRFToken", "Docs": "", "Values": null },
 		"Localpart": { "Name": "Localpart", "Docs": "", "Values": null },
 		"OutgoingEvent": { "Name": "OutgoingEvent", "Docs": "", "Values": [{ "Name": "EventDelivered", "Value": "delivered", "Docs": "" }, { "Name": "EventSuppressed", "Value": "suppressed", "Docs": "" }, { "Name": "EventDelayed", "Value": "delayed", "Docs": "" }, { "Name": "EventFailed", "Value": "failed", "Docs": "" }, { "Name": "EventRelayed", "Value": "relayed", "Docs": "" }, { "Name": "EventExpanded", "Value": "expanded", "Docs": "" }, { "Name": "EventCanceled", "Value": "canceled", "Docs": "" }, { "Name": "EventUnrecognized", "Value": "unrecognized", "Docs": "" }] },
@@ -300,6 +338,7 @@
 		IncomingMeta: /* @__PURE__ */ __name((v) => parse("IncomingMeta", v), "IncomingMeta"),
 		TLSPublicKey: /* @__PURE__ */ __name((v) => parse("TLSPublicKey", v), "TLSPublicKey"),
 		LoginAttempt: /* @__PURE__ */ __name((v) => parse("LoginAttempt", v), "LoginAttempt"),
+		AppPassword: /* @__PURE__ */ __name((v) => parse("AppPassword", v), "AppPassword"),
 		CSRFToken: /* @__PURE__ */ __name((v) => parse("CSRFToken", v), "CSRFToken"),
 		Localpart: /* @__PURE__ */ __name((v) => parse("Localpart", v), "Localpart"),
 		OutgoingEvent: /* @__PURE__ */ __name((v) => parse("OutgoingEvent", v), "OutgoingEvent"),
@@ -330,6 +369,15 @@
 			c.options = { ...this.options, ...options };
 			return c;
 		}
+		// LoginOIDCEnabled returns whether login through single sign-on is available,
+		// at oidc/login.
+		async LoginOIDCEnabled() {
+			const fn = "LoginOIDCEnabled";
+			const paramTypes = [];
+			const returnTypes = [["bool"]];
+			const params = [];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
 		// LoginPrep returns a login token, and also sets it as cookie. Both must be
 		// present in the call to Login.
 		async LoginPrep() {
@@ -340,12 +388,14 @@
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// Login returns a session token for the credentials, or fails with error code
-		// "user:badLogin". Call LoginPrep to get a loginToken.
-		async Login(loginToken, username, password) {
+		// "user:badLogin". Call LoginPrep to get a loginToken. Code is the two-factor
+		// authentication code or a recovery code, if enabled for the account: without
+		// it, Login fails with error code "user:totpRequired".
+		async Login(loginToken, username, password, code) {
 			const fn = "Login";
-			const paramTypes = [["string"], ["string"], ["string"]];
+			const paramTypes = [["string"], ["string"], ["string"], ["string"]];
 			const returnTypes = [["CSRFToken"]];
-			const params = [loginToken, username, password];
+			const params = [loginToken, username, password, code];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// Logout invalidates the session token.
@@ -374,11 +424,14 @@
 		// 
 		// Setting a user-supplied password is not allowed if NoCustomPassword is set
 		// for the account.
-		async SetPassword(password) {
+		// 
+		// If two-factor authentication is enabled, code must be a current code or a
+		// recovery code. All app passwords are removed.
+		async SetPassword(password, code) {
 			const fn = "SetPassword";
-			const paramTypes = [["string"]];
+			const paramTypes = [["string"], ["string"]];
 			const returnTypes = [];
-			const params = [password];
+			const params = [password, code];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// GeneratePassword sets a new randomly generated password for the current account.
@@ -594,6 +647,75 @@
 			const paramTypes = [["[]", "string"]];
 			const returnTypes = [];
 			const params = [capabilitiesDisabled];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// AppPasswords returns the app passwords of the account, without their secrets,
+		// with their number of open connections.
+		async AppPasswords() {
+			const fn = "AppPasswords";
+			const paramTypes = [];
+			const returnTypes = [["[]", "AppPassword"]];
+			const params = [];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// AppPasswordAdd generates a new app password for one device or application,
+		// allowed for the given protocols. The returned password, formatted as
+		// xxxx-xxxx-xxxx-xxxx, is shown only this once.
+		async AppPasswordAdd(name, imap, smtp, webapi) {
+			const fn = "AppPasswordAdd";
+			const paramTypes = [["string"], ["bool"], ["bool"], ["bool"]];
+			const returnTypes = [["string"]];
+			const params = [name, imap, smtp, webapi];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// AppPasswordRemove removes an app password, and closes the connections logged
+		// in with it.
+		async AppPasswordRemove(id) {
+			const fn = "AppPasswordRemove";
+			const paramTypes = [["int64"]];
+			const returnTypes = [];
+			const params = [id];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// TOTPStatus returns whether two-factor authentication is enabled, the number
+		// of unused recovery codes, and whether the account logs in through single
+		// sign-on instead, which is its second factor.
+		async TOTPStatus() {
+			const fn = "TOTPStatus";
+			const paramTypes = [];
+			const returnTypes = [["bool"], ["int32"], ["bool"]];
+			const params = [];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// TOTPSetupStart starts enabling two-factor authentication with a new secret,
+		// returned as base32 key for typing, as otpauth:// URI and as QR code PNG data
+		// URL for authenticator apps. It takes effect with TOTPSetupConfirm.
+		async TOTPSetupStart() {
+			const fn = "TOTPSetupStart";
+			const paramTypes = [];
+			const returnTypes = [["string"], ["string"], ["string"]];
+			const params = [];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// TOTPSetupConfirm enables two-factor authentication if code from the
+		// authenticator app is valid, and returns recovery codes, shown only now.
+		// 
+		// Other sessions and connections of the account end: they logged in without a
+		// code. The current session is kept.
+		async TOTPSetupConfirm(code) {
+			const fn = "TOTPSetupConfirm";
+			const paramTypes = [["string"]];
+			const returnTypes = [["[]", "string"]];
+			const params = [code];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// TOTPDisable turns two-factor authentication off, given a current code or a
+		// recovery code.
+		async TOTPDisable(code) {
+			const fn = "TOTPDisable";
+			const paramTypes = [["string"]];
+			const returnTypes = [];
+			const params = [code];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 	};
@@ -942,6 +1064,10 @@
 			let autosize;
 			let username;
 			let password;
+			let code;
+			let codeLabel;
+			let codeStep = false;
+			let sso;
 			const root = dom.div(style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }), dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(style({ marginBottom: "2ex", textAlign: "center" }), reason) : dom.div(), dom.div(style({ backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto", marginBottom: "20vh" }), dom.form(/* @__PURE__ */ __name(async function submit(e) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -949,12 +1075,15 @@
 				try {
 					fieldset.disabled = true;
 					const loginToken = await client.LoginPrep();
-					const token = await client.Login(loginToken, username.value, password.value);
+					const token = await client.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
 					try {
-						window.localStorage.setItem("webaccountaddress", username.value);
+						window.localStorage.setItem("webaccountaddress", codeStep ? oidcCSRFTokenTake("webaccount") || "" : username.value);
 						window.localStorage.setItem("webaccountcsrftoken", token);
 					} catch (err) {
 						console.log("saving csrf token in localStorage", err);
+					}
+					if (codeStep) {
+						oidcCodeStepEnd();
 					}
 					root.remove();
 					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
@@ -962,6 +1091,18 @@
 					}
 					resolve(token);
 				} catch (err) {
+					if (codeStep && err.code === "user:oidcExpired") {
+						window.alert("Error: " + errmsg(err));
+						oidcCodeStepEnd();
+						window.location.reload();
+						return;
+					}
+					if (err.code === "user:totpRequired") {
+						codeLabel.style.display = "block";
+						code.required = true;
+						code.focus();
+						return;
+					}
 					console.log("login error", err);
 					window.alert("Error: " + errmsg(err));
 				} finally {
@@ -971,9 +1112,19 @@
 				autosize.dataset.value = username.value;
 			}, "change"), /* @__PURE__ */ __name(function input() {
 				autosize.dataset.value = username.value;
-			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")))))));
+			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
 			document.body.appendChild(root);
-			username.focus();
+			client.LoginOIDCEnabled().then((ok) => {
+				if (ok) {
+					sso.style.display = "";
+				}
+			}, (err) => console.log("checking single sign-on", err));
+			codeStep = oidcCodeStep(username, password, code);
+			if (codeStep) {
+				code.focus();
+			} else {
+				username.focus();
+			}
 		});
 	}, "login");
 	var popup = /* @__PURE__ */ __name((...kids) => {
@@ -1029,6 +1180,13 @@
 		}
 	}, "check");
 	var prewrap = /* @__PURE__ */ __name((...l) => dom.span(style({ whiteSpace: "pre-wrap" }), l), "prewrap");
+	var oidcAddress = oidcCSRFTokenTake("webaccount");
+	if (oidcAddress) {
+		try {
+			window.localStorage.setItem("webaccountaddress", oidcAddress);
+		} catch (err) {
+		}
+	}
 	var client = new Client().withOptions({ csrfHeader: "x-mox-csrf", login }).withAuthToken(localStorageGet("webaccountcsrftoken") || "");
 	var link = /* @__PURE__ */ __name((href, anchorOpt) => dom.a(attr.href(href), attr.rel("noopener noreferrer"), anchorOpt || href), "link");
 	var crumblink = /* @__PURE__ */ __name((text, path) => {
@@ -1135,12 +1293,91 @@
 		return "" + v;
 	}, "formatQuotaSize");
 	var index = /* @__PURE__ */ __name(async () => {
-		const [[acc, storageUsed, storageLimit, suppressions], tlspubkeys0, recentLoginAttempts] = await Promise.all([
+		const [[acc, storageUsed, storageLimit, suppressions], tlspubkeys0, recentLoginAttempts, appPasswords0, [totpEnabled0, totpRecoveryCodes0, singleSignOn]] = await Promise.all([
 			client.Account(),
 			client.TLSPublicKeys(),
-			client.LoginAttempts(10)
+			client.LoginAttempts(10),
+			client.AppPasswords(),
+			client.TOTPStatus()
 		]);
+		let totpEnabled = totpEnabled0;
+		let totpRecoveryCodes = totpRecoveryCodes0;
+		let totpElem = dom.div();
+		let passwordCode;
+		let passwordCodeLabel;
+		const rule = "With two-factor authentication enabled, your account password no longer works for IMAP, submission (SMTP) and the web API: they cannot ask for a code, so they need app passwords.";
 		const tlspubkeys = tlspubkeys0 || [];
+		const appPasswords = appPasswords0 || [];
+		let appPasswordsElem = dom.div();
+		const renderAppPasswords = /* @__PURE__ */ __name(() => {
+			const protocols = /* @__PURE__ */ __name((ap) => [ap.IMAP ? "IMAP" : "", ap.SMTP ? "SMTP" : "", ap.WebAPI ? "Web API" : ""].filter((s) => s).join(", "), "protocols");
+			dom._kids(appPasswordsElem, dom.table(dom.thead(dom.tr(dom.th("Name"), dom.th("Allowed for"), dom.th("Created"), dom.th("Last used", attr.title("Updated at most once an hour.")), dom.th("Connected", attr.title("Mail clients (IMAP, SMTP) connected with this app password now.")), dom.th("Remove"))), dom.tbody(appPasswords.length === 0 ? dom.tr(dom.td(attr.colspan("6"), "None")) : [], appPasswords.map((ap) => dom.tr(dom.td(ap.Name), dom.td(protocols(ap)), dom.td(age(ap.Created)), dom.td(ap.LastUsed.getTime() > 0 ? age(ap.LastUsed) : "Never"), dom.td("" + ap.Connections), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
+				if (!window.confirm('Remove app password "' + ap.Name + '"? Devices using it are disconnected and can no longer log in.')) {
+					return;
+				}
+				await check(e.target, client.AppPasswordRemove(ap.ID));
+				appPasswords.splice(appPasswords.indexOf(ap), 1);
+				renderAppPasswords();
+			}, "click"))))))), dom.clickbutton("Add", style({ marginTop: "1ex" }), /* @__PURE__ */ __name(function click() {
+				let name;
+				let imap;
+				let smtp;
+				let webapi;
+				let fieldset;
+				const content = dom.div(style({ maxWidth: "45em" }));
+				popup(content);
+				dom._kids(content, dom.h1("Add app password"), dom.form(/* @__PURE__ */ __name(async function submit(e) {
+					e.preventDefault();
+					e.stopPropagation();
+					const password = await check(fieldset, client.AppPasswordAdd(name.value, imap.checked, smtp.checked, webapi.checked));
+					appPasswords.splice(0, appPasswords.length, ...await client.AppPasswords() || []);
+					renderAppPasswords();
+					dom._kids(content, dom.h1('App password for "' + name.value + '"'), dom.p('Enter this password in the device or application. It is shown only now. You can type it with or without the hyphens. In the client, choose the normal password method, not "encrypted password" or CRAM-MD5: the server does not offer those.'), dom.div(style({ fontFamily: "monospace", fontSize: "1.5em", margin: "1ex 0" }), password));
+				}, "submit"), fieldset = dom.fieldset(dom.label(style({ display: "block", marginBottom: "1ex" }), dom.div(dom.b("Name")), name = dom.input(attr.required(""), attr.placeholder("e.g. Phone"))), dom.div(style({ marginBottom: "1ex" }), dom.div(dom.b("Allowed for")), dom.label(imap = dom.input(attr.type("checkbox"), attr.checked("")), " IMAP "), dom.label(smtp = dom.input(attr.type("checkbox"), attr.checked("")), " Submission (SMTP) "), dom.label(webapi = dom.input(attr.type("checkbox")), " Web API")), dom.submitbutton("Add"))));
+			}, "click")));
+		}, "renderAppPasswords");
+		renderAppPasswords();
+		const renderTOTP = /* @__PURE__ */ __name(() => {
+			if (passwordCodeLabel) {
+				passwordCodeLabel.style.display = totpEnabled ? "inline-block" : "none";
+			}
+			if (singleSignOn) {
+				dom._kids(totpElem, dom.p("Your account logs in through single sign-on, which is your second factor. Your account password does not work for logging in: use app passwords for IMAP, submission (SMTP) and the web API."));
+				return;
+			}
+			if (totpEnabled) {
+				dom._kids(totpElem, dom.p("Enabled. Unused recovery codes: " + totpRecoveryCodes + "."), dom.clickbutton("Disable", /* @__PURE__ */ __name(async function click(e) {
+					const code = window.prompt("Code from your authenticator app, or a recovery code, to disable two-factor authentication:");
+					if (!code) {
+						return;
+					}
+					await check(e.target, client.TOTPDisable(code));
+					totpEnabled = false;
+					renderTOTP();
+				}, "click")));
+				return;
+			}
+			dom._kids(totpElem, dom.p("Not enabled."), dom.clickbutton("Enable", /* @__PURE__ */ __name(async function click(e) {
+				if (!window.confirm(rule + " Mail clients and scripts that use your account password stop working right away: add app passwords for them below first. Continue?")) {
+					return;
+				}
+				const [key, uri, qrDataURL] = await check(e.target, client.TOTPSetupStart());
+				let code;
+				let fieldset;
+				const content = dom.div(style({ maxWidth: "45em" }));
+				popup(content);
+				dom._kids(content, dom.h1("Enable two-factor authentication"), dom.p("Scan the QR code with your authenticator app, or enter the key by hand."), dom.img(attr.src(qrDataURL), attr.title("QR code"), style({ imageRendering: "pixelated", width: "15em" })), dom.p("Key: ", dom.span(style({ fontFamily: "monospace", fontSize: "1.2em" }), (key.match(/.{1,4}/g) || []).join(" "))), dom.p(dom.a(attr.href(uri), "Open in authenticator app"), " (otpauth link)"), dom.form(/* @__PURE__ */ __name(async function submit(ev) {
+					ev.preventDefault();
+					ev.stopPropagation();
+					const recoveryCodes = await check(fieldset, client.TOTPSetupConfirm(code.value)) || [];
+					totpEnabled = true;
+					totpRecoveryCodes = recoveryCodes.length;
+					renderTOTP();
+					dom._kids(content, dom.h1("Two-factor authentication enabled"), dom.p("Save these recovery codes somewhere safe. Each works once instead of a code, e.g. when you lose your phone. They are shown only now."), dom.pre(style({ fontSize: "1.2em" }), recoveryCodes.join("\n")));
+				}, "submit"), fieldset = dom.fieldset(dom.label(dom.div(dom.b("Code from the app, to confirm")), code = dom.input(attr.required(""), attr.autocomplete("one-time-code"), attr.size("10"))), " ", dom.submitbutton("Enable"))));
+			}, "click")));
+		}, "renderTOTP");
+		renderTOTP();
 		let fullNameForm;
 		let fullNameFieldset;
 		let fullName;
@@ -1476,7 +1713,7 @@
 				window.alert("New password: " + password + "\n\nStore it securely, for example in a password manager.");
 			}, "click"))) : passwordForm = dom.form(passwordFieldset = dom.fieldset(dom.label(style({ display: "inline-block" }), "New password", dom.br(), password1 = dom.input(attr.type("password"), attr.autocomplete("new-password"), attr.required(""), /* @__PURE__ */ __name(function focus() {
 				passwordHint.style.display = "";
-			}, "focus"))), " ", dom.label(style({ display: "inline-block" }), "New password repeat", dom.br(), password2 = dom.input(attr.type("password"), attr.autocomplete("new-password"), attr.required(""))), " ", dom.submitbutton("Change password")), passwordHint = dom.div(style({ display: "none", marginTop: ".5ex" }), dom.clickbutton("Generate random password", /* @__PURE__ */ __name(function click(e) {
+			}, "focus"))), " ", dom.label(style({ display: "inline-block" }), "New password repeat", dom.br(), password2 = dom.input(attr.type("password"), attr.autocomplete("new-password"), attr.required(""))), " ", passwordCodeLabel = dom.label(style({ display: totpEnabled ? "inline-block" : "none" }), "Two-factor code", dom.br(), passwordCode = dom.input(attr.autocomplete("one-time-code"), attr.size("10"))), " ", dom.submitbutton("Change password")), passwordHint = dom.div(style({ display: "none", marginTop: ".5ex" }), dom.clickbutton("Generate random password", /* @__PURE__ */ __name(function click(e) {
 				e.preventDefault();
 				let b = new Uint8Array(1);
 				let s = "";
@@ -1499,12 +1736,25 @@
 					window.alert("Passwords do not match.");
 					return;
 				}
-				await check(passwordFieldset, client.SetPassword(password1.value));
+				if (appPasswords.length > 0 && !window.confirm("Changing your password removes all app passwords. Continue?")) {
+					return;
+				}
+				await check(passwordFieldset, client.SetPassword(password1.value, passwordCode.value));
 				passwordForm.reset();
+				appPasswords.splice(0);
+				renderAppPasswords();
 			}, "submit")),
 			dom.br(),
+			dom.h2("Two-factor authentication"),
+			singleSignOn ? [] : dom.p("Asks for a code from an authenticator app when logging in to webmail and this account page. " + rule),
+			totpElem,
+			dom.br(),
+			dom.h2("App passwords"),
+			dom.p("A separate password for each device or application, for IMAP, submission (SMTP) and/or the web API. Remove one to lock out that device only. App passwords cannot be used to log in to the web interface. Changing your account password removes all app passwords."),
+			appPasswordsElem,
+			dom.br(),
 			dom.h2("TLS public keys"),
-			dom.p("For TLS client authentication with certificates, for IMAP and/or submission (SMTP). Only the public key of the certificate is used during TLS authentication, to identify this account. Names, expiration or constraints are not verified."),
+			dom.p("For TLS client authentication with certificates, for IMAP and/or submission (SMTP). Only the public key of the certificate is used during TLS authentication, to identify this account. Names, expiration or constraints are not verified. Removing a key disconnects the mail clients logged in with it."),
 			(() => {
 				let elem = dom.div();
 				const preauthHelp = 'New IMAP immediate TLS connections authenticated with a client certificate are automatically switched to "authenticated" state with an untagged IMAP "preauth" message by default. IMAP connections have a state machine specifying when commands are allowed. Authenticating is not allowed while in the "authenticated" state. Enable this option to work around clients that would try to authenticated anyway.';

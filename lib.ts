@@ -1,6 +1,6 @@
 // Javascript is generated from typescript, do not modify generated javascript because changes will be overwritten.
 
-export {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders}
+export {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders, oidcCSRFTokenTake, oidcCodeStep, oidcCodeStepEnd}
 
 type ElemArg = string | String | Element | Function | {_class: string[]} | {_attrs: {[k: string]: string}} | {_styles: {[k: string]: string | number}} | {_props: {[k: string]: any}} | {root: HTMLElement} | ElemArg[]
 
@@ -253,4 +253,52 @@ const productHeaders = (text: string, version: string): string =>
 const productVersion = (version: string): string => {
 	const name = productName(version)
 	return name === 'mox' ? version : version.substring(name.length + 1)
+}
+
+// oidcCodeStep returns whether the page was opened to complete a login through
+// single sign-on with the account's own two-factor authentication code: the
+// server then redirects to "#oidc2fa". If so, it shows only the code field of the
+// login form; Login is then called without username and password.
+const oidcCodeStep = (username: HTMLInputElement, password: HTMLInputElement, code: HTMLInputElement): boolean => {
+	if (window.location.hash !== '#oidc2fa') {
+		return false
+	}
+	for (const e of [username, password]) {
+		e.required = false
+		const label = e.closest('label')
+		if (label) {
+			label.style.display = 'none'
+		}
+	}
+	const label = code.closest('label')
+	if (label) {
+		label.style.display = 'block'
+	}
+	code.required = true
+	return true
+}
+
+// oidcCodeStepEnd removes "#oidc2fa", so a reload shows the normal login form.
+const oidcCodeStepEnd = () => {
+	window.history.replaceState(null, '', window.location.pathname + window.location.search)
+}
+
+// oidcCSRFTokenTake keeps the CSRF token that the server passes in a short-lived
+// cookie after a login through single sign-on, as the login form would, and
+// returns the login address passed with it.
+const oidcCSRFTokenTake = (kind: string): string | undefined => {
+	const prefix = kind + 'oidccsrf='
+	const c = document.cookie.split('; ').find(s => s.startsWith(prefix))
+	if (!c) {
+		return
+	}
+	document.cookie = prefix + '; Max-Age=0; Path=' + window.location.pathname.replace(/[^/]*$/, '')
+	const v = decodeURIComponent(c.substring(prefix.length))
+	const i = v.indexOf(' ')
+	try {
+		window.localStorage.setItem(kind + 'csrftoken', i < 0 ? v : v.substring(0, i))
+	} catch (err) {
+		console.log('saving csrf token in localStorage', err)
+	}
+	return i < 0 ? undefined : v.substring(i + 1)
 }

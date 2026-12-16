@@ -133,6 +133,9 @@ func Handler(cookiePath string, isForwarded bool) func(w http.ResponseWriter, r 
 			http.Error(w, "500 - internal server error - cannot handle requests", http.StatusInternalServerError)
 			return
 		}
+		if webauth.OIDCHandle(webauth.Admin, "webadmin", cookiePath, isForwarded, w, r) {
+			return
+		}
 		handle(sh, isForwarded, w, r)
 	}
 }
@@ -188,7 +191,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 
 	// All other URLs, except the login endpoint require some authentication.
 	var sessionToken store.SessionToken
-	if r.URL.Path != "/api/LoginPrep" && r.URL.Path != "/api/Login" {
+	if r.URL.Path != "/api/LoginPrep" && r.URL.Path != "/api/Login" && r.URL.Path != "/api/LoginOIDCEnabled" {
 		var ok bool
 		_, sessionToken, _, ok = webauth.Check(ctx, log, webauth.Admin, "webadmin", isForwarded, w, r, isAPI, isAPI, false)
 		if !ok {
@@ -242,6 +245,12 @@ func xusererrorf(ctx context.Context, format string, args ...any) {
 	panic(&sherpa.Error{Code: "user:error", Message: msg})
 }
 
+// LoginOIDCEnabled returns whether login through single sign-on is available,
+// at oidc/login.
+func (Admin) LoginOIDCEnabled(ctx context.Context) bool {
+	return webauth.OIDCEnabled()
+}
+
 // LoginPrep returns a login token, and also sets it as cookie. Both must be
 // present in the call to Login.
 func (w Admin) LoginPrep(ctx context.Context) string {
@@ -258,12 +267,16 @@ func (w Admin) LoginPrep(ctx context.Context) string {
 }
 
 // Login returns a session token for the credentials, or fails with error code
-// "user:badLogin". Call LoginPrep to get a loginToken.
-func (w Admin) Login(ctx context.Context, loginToken, password string) store.CSRFToken {
+// "user:badLogin". Call LoginPrep to get a loginToken. With an empty username,
+// password is the admin password, unless NoAdminPassword is set. Otherwise
+// username is the email address of an account with admin rights, and code its
+// two-factor authentication code if enabled: without it, Login fails with error
+// code "user:totpRequired".
+func (w Admin) Login(ctx context.Context, loginToken, username, password, code string) store.CSRFToken {
 	log := pkglog.WithContext(ctx)
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 
-	csrfToken, err := webauth.Login(ctx, log, webauth.Admin, "webadmin", w.cookiePath, w.isForwarded, reqInfo.Response, reqInfo.Request, loginToken, "", password)
+	csrfToken, err := webauth.Login(ctx, log, webauth.Admin, "webadmin", w.cookiePath, w.isForwarded, reqInfo.Response, reqInfo.Request, loginToken, username, password, code)
 	if _, ok := err.(*sherpa.Error); ok {
 		panic(err)
 	}
@@ -2118,6 +2131,74 @@ func (Admin) AccountLoginDisabledSave(ctx context.Context, accountName string, l
 
 	err = acc.SessionsClear(ctx, log)
 	xcheckf(ctx, err, "removing current sessions")
+}
+
+// AccountTOTPDisable turns two-factor authentication off for an account, e.g.
+// after the user lost both the authenticator and the recovery codes.
+func (Admin) AccountTOTPDisable(ctx context.Context, accountName string) {
+	log := pkglog.WithContext(ctx)
+	acc, err := store.OpenAccount(log, accountName, false)
+	xcheckf(ctx, err, "open account")
+	defer func() {
+		err := acc.Close()
+		log.Check(err, "closing account")
+	}()
+	err = acc.TOTPDisable(ctx, log)
+	xcheckf(ctx, err, "disable two-factor authentication")
+	err = acc.SessionsClear(ctx, log)
+	xcheckf(ctx, err, "ending sessions")
+}
+
+// AccountSessionsEnd ends all web sessions of an account (webmail, account and
+// admin pages) and its live logins (IMAP and SMTP connections, webmail event
+// streams). Clients with valid credentials log in again. With
+// removeAppPasswords, the account's app passwords are removed first, so devices
+// using them cannot.
+func (Admin) AccountSessionsEnd(ctx context.Context, accountName string, removeAppPasswords bool) {
+	log := pkglog.WithContext(ctx)
+	acc, err := store.OpenAccount(log, accountName, false)
+	xcheckf(ctx, err, "open account")
+	defer func() {
+		err := acc.Close()
+		log.Check(err, "closing account")
+	}()
+	if removeAppPasswords {
+		err = acc.AppPasswordRemoveAll(ctx, log)
+		xcheckf(ctx, err, "removing app passwords")
+	}
+	err = acc.SessionsClear(ctx, log)
+	xcheckf(ctx, err, "ending sessions")
+	log.Info("sessions ended by admin", slog.String("account", accountName), slog.Bool("appPasswordsRemoved", removeAppPasswords))
+}
+
+// AccountAppPasswords returns the app passwords of an account, without their
+// secrets, with their number of open connections.
+func (Admin) AccountAppPasswords(ctx context.Context, accountName string) []store.AppPassword {
+	log := pkglog.WithContext(ctx)
+	acc, err := store.OpenAccount(log, accountName, false)
+	xcheckf(ctx, err, "open account")
+	defer func() {
+		err := acc.Close()
+		log.Check(err, "closing account")
+	}()
+	l, err := acc.AppPasswordList(ctx)
+	xcheckf(ctx, err, "listing app passwords")
+	return l
+}
+
+// AccountAppPasswordRemove removes an app password of an account, and closes the
+// connections logged in with it.
+func (Admin) AccountAppPasswordRemove(ctx context.Context, accountName string, id int64) {
+	log := pkglog.WithContext(ctx)
+	acc, err := store.OpenAccount(log, accountName, false)
+	xcheckf(ctx, err, "open account")
+	defer func() {
+		err := acc.Close()
+		log.Check(err, "closing account")
+	}()
+	err = acc.AppPasswordRemove(ctx, log, id)
+	xcheckf(ctx, err, "removing app password")
+	log.Info("app password removed by admin", slog.String("account", accountName), slog.Int64("id", id))
 }
 
 // ClientConfigsDomain returns configurations for email clients, IMAP and

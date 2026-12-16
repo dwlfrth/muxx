@@ -7,8 +7,9 @@ configuration and the FAQ are in [README.md](README.md).
 
 ## Features
 
-Each feature is off unless configured. The release linked is the first that
-has the feature, and its release note has the details.
+Each feature is off unless configured, except where its setting says
+"Always". The release linked is the first that has the feature, and its
+release note has the details.
 
 | Feature | Setting | Release |
 |---|---|---|
@@ -17,6 +18,12 @@ has the feature, and its release note has the details.
 | Spam filtering and training with rspamd, see [rspamd/README.md](rspamd/README.md) | `Rspamd` section in `muxx.conf` | [muxx-202611232229](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611232229) |
 | rspamd checks without password, so rspamd's greylisting, rate limits, neural network and reputation apply | `CheckURL` in the `Rspamd` section | [muxx-202611260055](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611260055) |
 | Shared addresses at external MX domains: aliases whose members send with the alias address | `Aliases` with `AllowMsgFrom` at an `ExternalMX` domain | [muxx-202612040237](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612040237) |
+| App passwords: one per device, 16 letters, limited to IMAP, submission and/or the web API, removable one by one, never valid for the web interface. Changing the account password removes them all. Each shows how many mail clients are connected with it now; removing one disconnects only those. Admins can list and remove an account's app passwords too, but not create them | "App passwords" on the account page and on the account's admin page | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
+| Passwords only by the normal method over TLS (PLAIN, LOGIN), like the large mail providers: no CRAM-MD5 or SCRAM. Client settings from autoconfig and the Apple profile ask for the normal password; a client set to "encrypted password" or CRAM-MD5 must be switched. CRAM-MD5 and SCRAM secrets stored by mox are deleted when the account is opened: the CRAM-MD5 one alone was enough to log in | Always | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
+| Two-factor authentication for webmail and the account page: a code from an authenticator app (TOTP), or one of 10 recovery codes. Once it is on, the account password no longer works for IMAP, submission and the web API: they need app passwords. Turning it on or off ends the account's other sessions and connected mail clients, which log in again. Admins can turn it off for an account | "Two-factor authentication" on the account page | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
+| Sessions end when credentials change: a password change, two-factor authentication on or off, a disabled login or a switch to single sign-on ends the account's web sessions and closes its connected mail clients (IMAP, SMTP) and webmail event streams, which log in again under the current rules; a removed app password or TLS client certificate closes only the mail clients using it. An admin can end them all, and also remove all app passwords so devices cannot log in again | "End sessions" on the account's admin page | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
+| Admins as accounts: an account with admin rights logs in to the admin pages with its email address, password and second factor, and its rights are checked again on each request. Rights come from the account configuration or from an OpenFGA server. The admin password can be refused, and stays available as emergency login | `Admin` on an account in `domains.conf`; `NoAdminPassword` and `OpenFGA` in `muxx.conf` | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
+| Single sign-on with an OpenID Connect provider (e.g. Keycloak, Authentik) for webmail, the account and the admin pages, with admin rights from provider groups. Per domain, single sign-on can be the accounts' second factor: their account password is then refused everywhere, and IMAP, submission and the web API use app passwords. Elsewhere, an account with two-factor authentication on also gives its code after single sign-on | `OIDC` in `muxx.conf`; `LoginOIDC` on a domain in `domains.conf` | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
 
 Every release, since the first,
 [muxx-202611201932](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611201932),
@@ -111,4 +118,4 @@ MIT license ([LICENSE.muxx](LICENSE.muxx)). This applies to all muxx
 releases and images, including those published before `LICENSE.muxx` was
 added. The `licenses` link in the web interfaces lists mox's and its
 dependencies' licenses, as in mox; it does not include `LICENSE.muxx`, so
-muxx changes nothing in upstream's code for it.
+muxx changes nothing in mox's code for it.

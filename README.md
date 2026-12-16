@@ -131,8 +131,8 @@ See develop.txt for instructions/tips for developing on muxx.
 
 mox aims to make running a mail server easy and nearly effortless, with a
 single program instead of half a dozen services. muxx keeps that, and goes its
-own way where its users need more, for example in spam filtering. What it adds
-is in [MUXX.md](MUXX.md#features).
+own way where its users need more, for example in spam filtering and
+authentication. What it adds is in [MUXX.md](MUXX.md#features).
 
 ## Where is the documentation?
 
@@ -201,12 +201,19 @@ issue privately instead, see "How secure is muxx?".
 
 ## How do I change my password?
 
-Regular users (doing IMAP/SMTP with authentication) can change their password
-at the account page, e.g. `http://localhost/`. Or you can set a password with "muxx
-setaccountpassword".
+Regular users can change their password at the account page, e.g.
+`http://localhost/`. Or you can set a password with "muxx setaccountpassword".
+
+Changing the password removes all of the account's app passwords: devices that
+used one need a new one, made on the account page. With two-factor
+authentication on, or single sign-on for the account's domain, mail clients
+(IMAP, SMTP) and the web API cannot use the account password at all, only app
+passwords. See [MUXX.md](MUXX.md#features).
 
 The admin can change the password of any account through the admin page, at
-`http://localhost/admin/` by default (leave username empty when logging in).
+`http://localhost/admin/` by default: log in with an account that has admin
+rights, or with the admin password and an empty username (unless
+`NoAdminPassword` is set in muxx.conf).
 
 The account and admin pages are served on localhost for configs created with
 the quickstart.  To access these from your browser, run

@@ -143,6 +143,75 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# pages (if enabled). (optional)
 	AdminPasswordFile:
 
+	# Refuse login to the web admin pages with the password of AdminPasswordFile, so
+	# only accounts with admin rights can log in, with their own password and second
+	# factor. The password file is kept as emergency login, to enable again when
+	# needed; the command line keeps working regardless. Accounts get admin rights
+	# with Admin in their configuration, or through OpenFGA. (optional)
+	NoAdminPassword: false
+
+	# Ask an OpenFGA server whether an account has admin rights, in addition to
+	# accounts with Admin set. Each check asks whether user:<account name> has
+	# relation admin on Object. (optional)
+	OpenFGA:
+
+		# Base URL of the OpenFGA HTTP API, e.g. http://localhost:8080.
+		URL:
+
+		# ID of the store with the authorization model and relations.
+		StoreID:
+
+		# ID of the authorization model to check against. If empty, OpenFGA uses the
+		# latest. (optional)
+		AuthorizationModelID:
+
+		# File with a pre-shared key for OpenFGA, sent as bearer token. Relative to the
+		# config directory. (optional)
+		APITokenFile:
+
+		# Object in OpenFGA that admin rights are on, e.g. server:mail.
+		Object:
+
+	# Single sign-on with an OpenID Connect identity provider, e.g. Keycloak or
+	# Authentik, for the web interfaces: webmail, account and admin pages get a button
+	# to log in through the provider. The provider's email claim selects the account
+	# by any of its addresses; the provider does any second factor. Register the
+	# client as confidential, with redirect URIs https://<host><path>oidc/callback for
+	# the path of each web interface, e.g. /webmail/, /account/ and /admin/. IMAP,
+	# submission and the web API keep using passwords (app passwords, see the account
+	# page). (optional)
+	OIDC:
+
+		# Issuer URL of the provider, e.g. https://sso.example.org/realms/example
+		# (Keycloak) or https://sso.example.org/application/o/mail/ (Authentik). Its
+		# configuration is fetched from <Issuer>/.well-known/openid-configuration. Must be
+		# https, except for localhost when testing.
+		Issuer:
+
+		# Client ID registered at the provider.
+		ClientID:
+
+		# File with the client secret. Relative to the config directory.
+		ClientSecretFile:
+
+		# Scopes to request. Default: openid, email and profile. The provider must include
+		# the email claim, and the groups claim if AdminGroups is set, in the ID token.
+		# (optional)
+		Scopes:
+			-
+
+		# Claim with the email address that selects the account. Default: email. If the ID
+		# token has email_verified set to false, login is refused. (optional)
+		EmailClaim:
+
+		# Claim with the list of groups of the user. Default: groups. (optional)
+		GroupsClaim:
+
+		# Members of any of these groups have admin rights when logged in through the
+		# provider, in addition to accounts with Admin set and OpenFGA. (optional)
+		AdminGroups:
+			-
+
 	# Listeners are groups of IP addresses and services enabled on those IP addresses,
 	# such as SMTP/IMAP or internal endpoints for administration or Prometheus
 	# metrics. All listeners with SMTP/IMAP services enabled will serve all configured
@@ -989,6 +1058,13 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 			# Free-form description of domain. (optional)
 			Description:
 
+			# If OIDC is configured, accounts with an address at this domain log in to the web
+			# interfaces only through the identity provider, which counts as their second
+			# factor. As with two-factor authentication, their account password is refused
+			# everywhere, for all their addresses: IMAP, submission and the web API need app
+			# passwords. (optional)
+			LoginOIDC: false
+
 			# Hostname for client settings instead of the mail server hostname. E.g.
 			# mail.<domain>. For future migration to another mail operator without requiring
 			# all clients to update their settings, it is convenient to have client settings
@@ -1261,6 +1337,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 			# Useful for debugging. The time at which to clean up (remove) is calculated at
 			# retire time. E.g. 168h (1 week). (optional)
 			KeepRetiredWebhookPeriod: 0s
+
+			# Give this account admin rights: it can log in to the web admin pages with its
+			# email address, password and second factor, if enabled. (optional)
+			Admin: false
 
 			# If non-empty, login attempts on all protocols (e.g. SMTP/IMAP, web interfaces)
 			# is rejected with this error message. Useful during migrations. Incoming

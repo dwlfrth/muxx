@@ -208,10 +208,8 @@ new mail deliveries.
 
 Set new password an account.
 
-The password is read from stdin. Secrets derived from the password, but not the
-password itself, are stored in the account database. The stored secrets are for
-authentication with: scram-sha-256, scram-sha-1, cram-md5, plain text (bcrypt
-hash).
+The password is read from stdin. A bcrypt hash of the password, not the
+password itself, is stored in the account database.
 
 The parameter is an account name, as configured under Accounts in domains.conf
 and as present in the data/accounts/ directory, not a configured email address

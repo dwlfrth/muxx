@@ -536,10 +536,16 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 		http.Error(w, "400 - bad request - bad token", http.StatusBadRequest)
 		return
 	}
-	if _, err := store.SessionUse(ctx, log, accName, sessionToken, ""); err != nil {
+	ls, err := store.SessionUse(ctx, log, accName, sessionToken, "")
+	if err != nil {
 		http.Error(w, "400 - bad request - bad session token", http.StatusBadRequest)
 		return
 	}
+	// The stream ends with its session: on logout, a password change, etc.
+	ended := make(chan struct{})
+	var endOnce sync.Once
+	removeLive := store.LiveLoginAdd(accName, !ls.ViaOIDC, 0, "", sessionToken, func() { endOnce.Do(func() { close(ended) }) })
+	defer removeLive()
 
 	// We can simulate a slow SSE connection. It seems firefox doesn't slow down
 	// incoming responses with its slow-network similation.
@@ -1002,6 +1008,14 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 		}
 
 		select {
+		case <-ended:
+			log.Info("ending event stream, session ended")
+			// Work around go vet, it doesn't see defer cancelDrain.
+			if reqctxcancel != nil {
+				reqctxcancel()
+			}
+			return
+
 		case <-mox.Shutdown.Done():
 			writer.xsendEvent(ctx, log, "serverShutdown", "server is shutting down")
 			// Work around go vet, it doesn't see defer cancelDrain.

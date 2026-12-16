@@ -105,6 +105,9 @@ func Handler(cookiePath string, isForwarded bool) func(w http.ResponseWriter, r 
 			http.Error(w, "500 - internal server error - cannot handle requests", http.StatusInternalServerError)
 			return
 		}
+		if webauth.OIDCHandle(webauth.Accounts, "webaccount", cookiePath, isForwarded, w, r) {
+			return
+		}
 		handle(sh, isForwarded, w, r)
 	}
 }
@@ -236,7 +239,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 	var loginAddress, accName string
 	var sessionToken store.SessionToken
 	// All other URLs, except the login endpoint require some authentication.
-	if r.URL.Path != "/api/LoginPrep" && r.URL.Path != "/api/Login" {
+	if r.URL.Path != "/api/LoginPrep" && r.URL.Path != "/api/Login" && r.URL.Path != "/api/LoginOIDCEnabled" {
 		var ok bool
 		isExport := r.URL.Path == "/export"
 		requireCSRF := isAPI || r.URL.Path == "/import" || isExport
@@ -331,6 +334,12 @@ type requestInfo struct {
 	Request      *http.Request // For Proto and TLS connection state during message submit.
 }
 
+// LoginOIDCEnabled returns whether login through single sign-on is available,
+// at oidc/login.
+func (Account) LoginOIDCEnabled(ctx context.Context) bool {
+	return webauth.OIDCEnabled()
+}
+
 // LoginPrep returns a login token, and also sets it as cookie. Both must be
 // present in the call to Login.
 func (w Account) LoginPrep(ctx context.Context) string {
@@ -347,12 +356,14 @@ func (w Account) LoginPrep(ctx context.Context) string {
 }
 
 // Login returns a session token for the credentials, or fails with error code
-// "user:badLogin". Call LoginPrep to get a loginToken.
-func (w Account) Login(ctx context.Context, loginToken, username, password string) store.CSRFToken {
+// "user:badLogin". Call LoginPrep to get a loginToken. Code is the two-factor
+// authentication code or a recovery code, if enabled for the account: without
+// it, Login fails with error code "user:totpRequired".
+func (w Account) Login(ctx context.Context, loginToken, username, password, code string) store.CSRFToken {
 	log := pkglog.WithContext(ctx)
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 
-	csrfToken, err := webauth.Login(ctx, log, webauth.Accounts, "webaccount", w.cookiePath, w.isForwarded, reqInfo.Response, reqInfo.Request, loginToken, username, password)
+	csrfToken, err := webauth.Login(ctx, log, webauth.Accounts, "webaccount", w.cookiePath, w.isForwarded, reqInfo.Response, reqInfo.Request, loginToken, username, password, code)
 	if _, ok := err.(*sherpa.Error); ok {
 		panic(err)
 	}
@@ -384,7 +395,10 @@ func (Account) Version(ctx context.Context) (version, goos, goarch string) {
 //
 // Setting a user-supplied password is not allowed if NoCustomPassword is set
 // for the account.
-func (Account) SetPassword(ctx context.Context, password string) {
+//
+// If two-factor authentication is enabled, code must be a current code or a
+// recovery code. All app passwords are removed.
+func (w Account) SetPassword(ctx context.Context, password, code string) {
 	log := pkglog.WithContext(ctx)
 	if len(password) < 8 {
 		panic(&sherpa.Error{Code: "user:error", Message: "password must be at least 8 characters"})
@@ -402,6 +416,7 @@ func (Account) SetPassword(ctx context.Context, password string) {
 	if accConf.NoCustomPassword {
 		xcheckuserf(ctx, errors.New("custom password not allowed"), "setting password")
 	}
+	xtotpVerify(ctx, w.isForwarded, acc, code)
 
 	// Retrieve session, resetting password invalidates it.
 	ls, err := store.SessionUse(ctx, log, reqInfo.AccountName, reqInfo.SessionToken, "")

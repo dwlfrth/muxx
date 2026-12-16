@@ -25,8 +25,6 @@ import (
 	"context"
 	"crypto/md5"
 	cryptorand "crypto/rand"
-	"crypto/sha1"
-	"crypto/sha256"
 	"encoding"
 	"encoding/json"
 	"errors"
@@ -62,7 +60,6 @@ import (
 	"github.com/mjl-/mox/moxio"
 	"github.com/mjl-/mox/moxvar"
 	"github.com/mjl-/mox/publicsuffix"
-	"github.com/mjl-/mox/scram"
 	"github.com/mjl-/mox/smtp"
 )
 
@@ -153,11 +150,14 @@ func (c *CRAMMD5) UnmarshalBinary(buf []byte) error {
 }
 
 // Password holds credentials in various forms, for logging in with SMTP/IMAP.
+//
+// muxx offers neither CRAM-MD5 nor SCRAM, and keeps their fields empty, see
+// clearDerivedSecrets. They stay, so the database format is unchanged.
 type Password struct {
 	Hash        string  // bcrypt hash for IMAP LOGIN, SASL PLAIN and HTTP basic authentication.
-	CRAMMD5     CRAMMD5 // For SASL CRAM-MD5.
-	SCRAMSHA1   SCRAM   // For SASL SCRAM-SHA-1.
-	SCRAMSHA256 SCRAM   // For SASL SCRAM-SHA-256.
+	CRAMMD5     CRAMMD5 // For SASL CRAM-MD5. Empty in muxx.
+	SCRAMSHA1   SCRAM   // For SASL SCRAM-SHA-1. Empty in muxx.
+	SCRAMSHA256 SCRAM   // For SASL SCRAM-SHA-256. Empty in muxx.
 }
 
 // Subjectpass holds the secret key used to sign subjectpass tokens.
@@ -831,6 +831,7 @@ type LoginSession struct {
 	CSRFTokenBinary    [16]byte  // For API requests, in "x-mox-csrf" header.
 	AccountName        string    `bstore:"nonzero"`
 	LoginAddress       string    `bstore:"nonzero"`
+	ViaOIDC            bool      // Logged in through single sign-on, so still valid when the account switches to it.
 
 	// Set when loading from database.
 	sessionToken SessionToken
@@ -950,6 +951,8 @@ var DBTypes = []any{
 	RulesetNoMailbox{},
 	Annotation{},
 	MessageErase{},
+	AppPassword{},
+	TOTP{},
 }
 
 // Account holds the information about a user, includings mailboxes, messages, imap subscriptions.
@@ -1359,7 +1362,14 @@ func OpenAccountDB(log mlog.Log, accountDir, accountName string) (a *Account, re
 			}
 			err = nil
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		// In this transaction, to not add a disk sync to each account open.
+		if err := clearDerivedSecrets(tx); err != nil {
+			return fmt.Errorf("clearing cram-md5 and scram secrets: %v", err)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("checking message threading: %v", err)
@@ -2568,62 +2578,37 @@ func (a *Account) SetPassword(log mlog.Log, password string) error {
 		var pw Password
 		pw.Hash = string(hash)
 
-		// CRAM-MD5 calculates an HMAC-MD5, with the password as key, over a per-attempt
-		// unique text that includes a timestamp. HMAC performs two hashes. Both times, the
-		// first block is based on the key/password. We hash those first blocks now, and
-		// store the hash state in the database. When we actually authenticate, we'll
-		// complete the HMAC by hashing only the text. We cannot store crypto/hmac's hash,
-		// because it does not expose its internal state and isn't a BinaryMarshaler.
-		// ../rfc/2104:121
-		pw.CRAMMD5.Ipad = md5.New()
-		pw.CRAMMD5.Opad = md5.New()
-		key := []byte(password)
-		if len(key) > 64 {
-			t := md5.Sum(key)
-			key = t[:]
-		}
-		ipad := make([]byte, md5.BlockSize)
-		opad := make([]byte, md5.BlockSize)
-		copy(ipad, key)
-		copy(opad, key)
-		for i := range ipad {
-			ipad[i] ^= 0x36
-			opad[i] ^= 0x5c
-		}
-		pw.CRAMMD5.Ipad.Write(ipad)
-		pw.CRAMMD5.Opad.Write(opad)
-
-		pw.SCRAMSHA1.Salt = scram.MakeRandom()
-		pw.SCRAMSHA1.Iterations = 2 * 4096
-		pw.SCRAMSHA1.SaltedPassword, err = scram.SaltPassword(sha1.New, password, pw.SCRAMSHA1.Salt, pw.SCRAMSHA1.Iterations)
-		if err != nil {
-			return fmt.Errorf("scram sha1 salt password: %w", err)
-		}
-
-		pw.SCRAMSHA256.Salt = scram.MakeRandom()
-		pw.SCRAMSHA256.Iterations = 4096
-		pw.SCRAMSHA256.SaltedPassword, err = scram.SaltPassword(sha256.New, password, pw.SCRAMSHA256.Salt, pw.SCRAMSHA256.Iterations)
-		if err != nil {
-			return fmt.Errorf("scram sha256 salt password: %w", err)
-		}
-
 		if err := tx.Insert(&pw); err != nil {
 			return fmt.Errorf("inserting new password: %v", err)
+		}
+
+		// Like Google and Apple, a new password removes all app passwords.
+		if _, err := bstore.QueryTx[AppPassword](tx).Delete(); err != nil {
+			return fmt.Errorf("removing app passwords: %v", err)
 		}
 
 		return sessionRemoveAll(context.TODO(), log, tx, a.Name)
 	})
 	if err == nil {
 		log.Info("new password set for account", slog.String("account", a.Name))
+		liveLoginsEnd(a.Name, func(*liveLogin) bool { return true })
 	}
 	return err
 }
 
 // SessionsClear invalidates all (web) login sessions for the account.
+//
+// Live logins, IMAP and SMTP connections and webmail event streams, end too.
 func (a *Account) SessionsClear(ctx context.Context, log mlog.Log) error {
-	return a.DB.Write(ctx, func(tx *bstore.Tx) error {
+	err := a.DB.Write(ctx, func(tx *bstore.Tx) error {
 		return sessionRemoveAll(ctx, log, tx, a.Name)
 	})
+	if err == nil {
+		if n := liveLoginsEnd(a.Name, func(*liveLogin) bool { return true }); n > 0 {
+			log.Info("ended live logins", slog.String("account", a.Name), slog.Int("count", n))
+		}
+	}
+	return err
 }
 
 // Subjectpass returns the signing key for use with subjectpass for the given
@@ -3294,13 +3279,15 @@ func manageAuthCache() {
 //
 // The email address may contain a catchall separator.
 // For invalid credentials, a nil account is returned, but accName may be
-// non-empty.
-func OpenEmailAuth(log mlog.Log, email string, password string, checkLoginDisabled bool) (racc *Account, raccName string, rerr error) {
+// non-empty. Protocol is one of the Protocol* constants: app passwords are
+// accepted only for the protocols they allow. AppPasswordID is that of the app
+// password that matched, 0 for the account password.
+func OpenEmailAuth(log mlog.Log, email string, password string, checkLoginDisabled bool, protocol string) (racc *Account, raccName string, appPasswordID int64, rerr error) {
 	// We check for LoginDisabled after verifying the password. Otherwise users can get
 	// messages about the account being disabled without knowing the password.
 	acc, accName, _, err := OpenEmail(log, email, false)
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 
 	defer func() {
@@ -3313,36 +3300,62 @@ func OpenEmailAuth(log mlog.Log, email string, password string, checkLoginDisabl
 
 	password, err = precis.OpaqueString.String(password)
 	if err != nil {
-		return nil, "", ErrUnknownCredentials
+		return nil, "", 0, ErrUnknownCredentials
 	}
 
 	pw, err := bstore.QueryDB[Password](context.TODO(), acc.DB).Get()
 	if err != nil {
 		if err == bstore.ErrAbsent {
-			return nil, "", ErrUnknownCredentials
+			return nil, "", 0, ErrUnknownCredentials
 		}
-		return nil, "", fmt.Errorf("looking up password: %v", err)
+		return nil, "", 0, fmt.Errorf("looking up password: %v", err)
 	}
 	authCache.Lock()
 	ok := len(password) >= 8 && authCache.success[authKey{email, pw.Hash}] == password
 	authCache.Unlock()
+	var appID int64
+	if !ok {
+		// App passwords first: their check is fast, the account password's is bcrypt.
+		appID, err = acc.appPasswordCheck(context.TODO(), log, password, protocol)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		ok = appID != 0
+	}
 	if !ok {
 		if err := bcrypt.CompareHashAndPassword([]byte(pw.Hash), []byte(password)); err != nil {
-			return nil, "", ErrUnknownCredentials
+			return nil, "", 0, ErrUnknownCredentials
+		}
+	}
+	if appID == 0 {
+		var allowed bool
+		err := acc.DB.Read(context.TODO(), func(tx *bstore.Tx) error {
+			var err error
+			allowed, err = MainPasswordAllowed(tx, accName, protocol)
+			return err
+		})
+		if err != nil {
+			return nil, "", 0, fmt.Errorf("checking password rule: %v", err)
+		} else if !allowed {
+			log.Info("account password refused, account has two-factor authentication or single sign-on: app password required", slog.String("account", accName), slog.String("protocol", protocol))
+			return nil, "", 0, ErrUnknownCredentials
 		}
 	}
 	if checkLoginDisabled {
 		conf, aok := acc.Conf()
 		if !aok {
-			return nil, "", fmt.Errorf("cannot find config for account")
+			return nil, "", 0, fmt.Errorf("cannot find config for account")
 		} else if conf.LoginDisabled != "" {
-			return nil, "", fmt.Errorf("%w: %s", ErrLoginDisabled, conf.LoginDisabled)
+			return nil, "", 0, fmt.Errorf("%w: %s", ErrLoginDisabled, conf.LoginDisabled)
 		}
 	}
-	authCache.Lock()
-	authCache.success[authKey{email, pw.Hash}] = password
-	authCache.Unlock()
-	return acc, accName, nil
+	// Not for app passwords: the cache knows neither their protocols nor their removal.
+	if appID == 0 {
+		authCache.Lock()
+		authCache.success[authKey{email, pw.Hash}] = password
+		authCache.Unlock()
+	}
+	return acc, accName, appID, nil
 }
 
 // OpenEmail opens an account given an email address.

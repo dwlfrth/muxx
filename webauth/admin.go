@@ -5,6 +5,7 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -13,14 +14,16 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/text/secure/precis"
 
+	"github.com/mjl-/mox/authz"
 	"github.com/mjl-/mox/mlog"
 	"github.com/mjl-/mox/mox-"
 	"github.com/mjl-/mox/store"
 )
 
-// Admin is for admin logins, with authentication by password, and sessions only
+// Admin is for admin logins, by an account with admin rights (see package
+// authz), or with the admin password unless NoAdminPassword is set. Sessions are
 // stored in memory only, with lifetime 12 hour after last use, with a maximum of
-// 10 active sessions.
+// 10 active sessions. Admin rights of an account are checked again on each use.
 var Admin SessionAuth = &adminSessionAuth{
 	sessions: map[store.SessionToken]adminSession{},
 }
@@ -29,6 +32,12 @@ var Admin SessionAuth = &adminSessionAuth{
 const adminSessionLifetime = 12 * time.Hour
 
 type adminSession struct {
+	accountName string   // Or adminPasswordName.
+	groups      []string // From the identity provider, for single sign-on.
+	// For an account: its account session, which a password change, disabled login
+	// or removed account ends, and with it this admin session.
+	accountSession store.SessionToken
+
 	sessionToken store.SessionToken
 	csrfToken    store.CSRFToken
 	expires      time.Time
@@ -39,7 +48,29 @@ type adminSessionAuth struct {
 	sessions map[store.SessionToken]adminSession
 }
 
-func (a *adminSessionAuth) login(ctx context.Context, log mlog.Log, username, password string) (valid, disabled bool, name string, rerr error) {
+// Name for sessions and login attempts with the admin password.
+const adminPasswordName = "(admin)"
+
+func (a *adminSessionAuth) login(ctx context.Context, log mlog.Log, username, password, code string) (valid, disabled bool, name string, rerr error) {
+	if username != "" {
+		valid, disabled, name, rerr = Accounts.login(ctx, log, username, password, code)
+		if !valid {
+			return
+		}
+		allowed, err := authz.Check(ctx, log, authz.Request{Account: name, Action: authz.ActionAdmin})
+		if err != nil {
+			return false, false, name, fmt.Errorf("checking admin rights: %v", err)
+		} else if !allowed {
+			log.Info("admin login by account without admin rights", slog.String("account", name))
+			return false, false, name, nil
+		}
+		return true, false, name, nil
+	}
+
+	if mox.Conf.Static.NoAdminPassword {
+		return false, false, adminPasswordName, nil
+	}
+
 	a.Lock()
 	defer a.Unlock()
 
@@ -58,10 +89,19 @@ func (a *adminSessionAuth) login(ctx context.Context, log mlog.Log, username, pa
 		return false, false, "", nil
 	}
 
-	return true, false, "(admin)", nil
+	return true, false, adminPasswordName, nil
 }
 
-func (a *adminSessionAuth) add(ctx context.Context, log mlog.Log, accountName string, loginAddress string) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error) {
+func (a *adminSessionAuth) add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error) {
+	var accountSession store.SessionToken
+	if accountName != adminPasswordName {
+		var err error
+		accountSession, _, err = store.SessionAdd(ctx, log, accountName, loginAddress, viaOIDC)
+		if err != nil {
+			return "", "", fmt.Errorf("adding account session: %v", err)
+		}
+	}
+
 	a.Lock()
 	defer a.Unlock()
 
@@ -72,7 +112,8 @@ func (a *adminSessionAuth) add(ctx context.Context, log mlog.Log, accountName st
 		}
 	}
 
-	// Ensure we have at most 10 sessions.
+	// Ensure we have at most 10 sessions. The account session of one removed here
+	// expires by itself: its token was never handed out.
 	if len(a.sessions) > 10 {
 		var oldest *store.SessionToken
 		for _, s := range a.sessions {
@@ -91,21 +132,44 @@ func (a *adminSessionAuth) add(ctx context.Context, log mlog.Log, accountName st
 	csrfToken = store.CSRFToken(base64.RawURLEncoding.EncodeToString(csrfData[:]))
 
 	// Register session.
-	a.sessions[sessionToken] = adminSession{sessionToken, csrfToken, time.Now().Add(adminSessionLifetime)}
+	a.sessions[sessionToken] = adminSession{accountName, groups, accountSession, sessionToken, csrfToken, time.Now().Add(adminSessionLifetime)}
 	return sessionToken, csrfToken, nil
 }
 
 func (a *adminSessionAuth) use(ctx context.Context, log mlog.Log, accountName string, sessionToken store.SessionToken, csrfToken store.CSRFToken) (loginAddress string, rerr error) {
 	a.Lock()
-	defer a.Unlock()
-
 	s, ok := a.sessions[sessionToken]
-	if !ok {
+	a.Unlock()
+	if !ok || s.accountName != accountName {
 		return "", fmt.Errorf("unknown session (due to server restart or 10 new admin sessions)")
 	} else if time.Until(s.expires) < 0 {
 		return "", fmt.Errorf("session expired (after 12 hours inactivity)")
 	} else if csrfToken != "" && csrfToken != s.csrfToken {
 		return "", fmt.Errorf("mismatch between csrf and session tokens")
+	}
+
+	// Rights may have been taken away since login. Checked without the lock: with
+	// OpenFGA it is a network call, which must not hold up other admin requests.
+	allowed := true
+	if s.accountName != adminPasswordName {
+		_, err := store.SessionUse(ctx, log, s.accountName, s.accountSession, "")
+		if err != nil {
+			log.Infox("admin session ended with its account session", err, slog.String("account", s.accountName))
+			allowed = false
+		} else {
+			ok, err := authz.Check(ctx, log, authz.Request{Account: s.accountName, Groups: s.groups, Action: authz.ActionAdmin})
+			allowed = err == nil && ok
+		}
+	}
+
+	a.Lock()
+	defer a.Unlock()
+	if _, ok := a.sessions[sessionToken]; !ok {
+		return "", fmt.Errorf("unknown session (logged out)")
+	}
+	if !allowed {
+		delete(a.sessions, sessionToken)
+		return "", fmt.Errorf("session ended: no admin rights, or the account's password changed, its login was disabled or it was removed")
 	}
 	s.expires = time.Now().Add(adminSessionLifetime)
 	a.sessions[sessionToken] = s
@@ -114,11 +178,15 @@ func (a *adminSessionAuth) use(ctx context.Context, log mlog.Log, accountName st
 
 func (a *adminSessionAuth) remove(ctx context.Context, log mlog.Log, accountName string, sessionToken store.SessionToken) error {
 	a.Lock()
-	defer a.Unlock()
-
-	if _, ok := a.sessions[sessionToken]; !ok {
+	s, ok := a.sessions[sessionToken]
+	delete(a.sessions, sessionToken)
+	a.Unlock()
+	if !ok {
 		return fmt.Errorf("unknown session")
 	}
-	delete(a.sessions, sessionToken)
+	if s.accountSession != "" {
+		err := store.SessionRemove(ctx, log, s.accountName, s.accountSession)
+		log.Check(err, "removing account session of admin session")
+	}
 	return nil
 }

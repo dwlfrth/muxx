@@ -6,17 +6,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/md5"
 	cryptorand "crypto/rand"
 	"crypto/rsa"
-	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"hash"
 	"io"
 	"log/slog"
 	"maps"
@@ -56,7 +53,6 @@ import (
 	"github.com/mjl-/mox/publicsuffix"
 	"github.com/mjl-/mox/queue"
 	"github.com/mjl-/mox/ratelimit"
-	"github.com/mjl-/mox/scram"
 	"github.com/mjl-/mox/smtp"
 	"github.com/mjl-/mox/spf"
 	"github.com/mjl-/mox/store"
@@ -364,6 +360,8 @@ type conn struct {
 	authTLS    bool           // Whether we did TLS client cert authentication.
 	username   string         // Only when authenticated.
 	account    *store.Account // Only when authenticated.
+	liveRemove func()         // Unregisters the live login, see liveLoginSet.
+	tlsKey     string         // Fingerprint of the TLS client public key authenticated with, if any.
 
 	// We track good/bad message transactions to disconnect spammers trying to guess addresses.
 	transactionGood int
@@ -577,6 +575,8 @@ func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
 	acc = nil // Prevent cleanup by defer.
 	c.username = pubKey.LoginAddress
 	c.authTLS = true
+	c.tlsKey = fp
+	c.liveLoginSet(true, false, 0, fp)
 	la.Result = store.AuthSuccess
 	c.log.Debug("tls client authenticated with client certificate",
 		slog.String("fingerprint", fp),
@@ -657,6 +657,7 @@ func (c *conn) reset() {
 	c.hello = dns.IPDomain{}
 	if !c.authTLS {
 		c.username = ""
+		c.liveLoginSet(false, false, 0, "")
 		if c.account != nil {
 			err := c.account.Close()
 			c.log.Check(err, "closing account")
@@ -944,6 +945,7 @@ func serve(listenerName string, cid int64, hostname dns.Domain, tlsConfig *tls.C
 		c.log.Check(err, "closing tcp connection")
 		c.conn.Close() // If TLS, will try to write alert notification to already closed socket, returning error quickly.
 
+		c.liveLoginSet(false, false, 0, "")
 		if c.account != nil {
 			err := c.account.Close()
 			c.log.Check(err, "closing account")
@@ -1208,12 +1210,9 @@ func (c *conn) cmdHello(p *parser, ehlo bool) {
 		var mechs string
 		// ../rfc/4954:123
 		if c.tls || !c.requireTLSForAuth {
-			// We always mention the SCRAM PLUS variants, even if TLS is not active: It is a
-			// hint to the client that a TLS connection can use TLS channel binding during
-			// authentication. The client should select the bare variant when TLS isn't
-			// present, and also not indicate the server supports the PLUS variant in that
-			// case, or it would trigger the mechanism downgrade detection.
-			mechs = "SCRAM-SHA-256-PLUS SCRAM-SHA-256 SCRAM-SHA-1-PLUS SCRAM-SHA-1 CRAM-MD5 PLAIN LOGIN"
+			// muxx: no SCRAM or CRAM-MD5, like the large mail providers: app passwords are
+			// checked against each stored hash, which needs the password itself.
+			mechs = "PLAIN LOGIN"
 		}
 		if c.tls && len(c.conn.(*tls.Conn).ConnectionState().PeerCertificates) > 0 && !c.viaHTTPS && !c.noTLSClientAuth {
 			mechs = "EXTERNAL " + mechs
@@ -1268,6 +1267,25 @@ func (c *conn) cmdStarttls(p *parser) {
 	c.tls = true
 }
 
+// liveLoginSet registers the logged-in connection (on), so it is closed when
+// its credentials are no longer valid, e.g. after a password change, or
+// unregisters it (!on). Password is whether the account password was used,
+// appPasswordID the app password used, if not 0.
+func (c *conn) liveLoginSet(on, password bool, appPasswordID int64, tlsKey string) {
+	if c.liveRemove != nil {
+		c.liveRemove()
+		c.liveRemove = nil
+	}
+	if !on {
+		return
+	}
+	conn, log := c.origConn, c.log // Not c.origConn and c.log in the func: it runs in another goroutine.
+	c.liveRemove = store.LiveLoginAdd(c.account.Name, password, appPasswordID, tlsKey, "", func() {
+		log.Info("ending connection, credentials changed")
+		conn.Close()
+	})
+}
+
 // ../rfc/4954:139
 func (c *conn) cmdAuth(p *parser) {
 	c.xneedHello()
@@ -1284,10 +1302,12 @@ func (c *conn) cmdAuth(p *parser) {
 		xsmtpUserErrorf(smtp.C503BadCmdSeq, smtp.SeProto5BadCmdOrSeq1, "authentication not allowed during mail transaction")
 	}
 
-	// If authentication fails due to missing derived secrets, we don't hold it against
-	// the connection. There is no way to indicate server support for an authentication
-	// mechanism, but that a mechanism won't work for an account.
-	var missingDerivedSecrets bool
+	// Whether the account password was used, not an app password or client
+	// certificate, and the app password used, for ending the connection when it is
+	// no longer allowed.
+	mainPassword := true
+	var appPasswordID int64
+	var tlsKey string
 
 	// For many failed auth attempts, slow down verification attempts.
 	// Dropping the connection could also work, but more so when we have a connection rate limiter.
@@ -1298,9 +1318,6 @@ func (c *conn) cmdAuth(p *parser) {
 	}
 	c.authFailed++ // Compensated on success.
 	defer func() {
-		if missingDerivedSecrets {
-			c.authFailed--
-		}
 		// On the 3rd failed authentication, start responding slowly. Successful auth will
 		// cause fast responses again.
 		if c.authFailed >= 3 {
@@ -1313,7 +1330,7 @@ func (c *conn) cmdAuth(p *parser) {
 		store.LoginAttemptAdd(context.Background(), c.logbg(), la)
 		if la.Result == store.AuthSuccess {
 			mox.LimiterFailedAuth.Reset(c.remoteIP, time.Now())
-		} else if !missingDerivedSecrets {
+		} else {
 			mox.LimiterFailedAuth.Add(c.remoteIP, time.Now(), 1)
 		}
 	}()
@@ -1415,7 +1432,8 @@ func (c *conn) cmdAuth(p *parser) {
 		}
 
 		var err error
-		account, la.AccountName, err = store.OpenEmailAuth(c.log, username, password, false)
+		account, la.AccountName, appPasswordID, err = store.OpenEmailAuth(c.log, username, password, false, store.ProtocolSMTP)
+		mainPassword = appPasswordID == 0
 		if err != nil && errors.Is(err, store.ErrUnknownCredentials) {
 			// ../rfc/4954:274
 			la.Result = store.AuthBadCredentials
@@ -1458,7 +1476,8 @@ func (c *conn) cmdAuth(p *parser) {
 		c.xtrace(mlog.LevelTrace) // Restore.
 
 		var err error
-		account, la.AccountName, err = store.OpenEmailAuth(c.log, username, password, false)
+		account, la.AccountName, appPasswordID, err = store.OpenEmailAuth(c.log, username, password, false, store.ProtocolSMTP)
+		mainPassword = appPasswordID == 0
 		if err != nil && errors.Is(err, store.ErrUnknownCredentials) {
 			// ../rfc/4954:274
 			la.Result = store.AuthBadCredentials
@@ -1466,170 +1485,6 @@ func (c *conn) cmdAuth(p *parser) {
 			xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "bad user/pass")
 		}
 		xcheckf(err, "verifying credentials")
-
-	case "CRAM-MD5":
-		la.AuthMech = strings.ToLower(mech)
-
-		p.xempty()
-
-		// ../rfc/2195:82
-		chal := fmt.Sprintf("<%d.%d@%s>", uint64(mox.CryptoRandInt()), time.Now().UnixNano(), mox.Conf.Static.HostnameDomain.ASCII)
-		c.xwritelinef("%d %s", smtp.C334ContinueAuth, base64.StdEncoding.EncodeToString([]byte(chal)))
-
-		resp := xreadContinuation()
-		t := strings.Split(string(resp), " ")
-		if len(t) != 2 || len(t[1]) != 2*md5.Size {
-			xsmtpUserErrorf(smtp.C501BadParamSyntax, smtp.SeProto5BadParams4, "malformed cram-md5 response")
-		}
-		username = norm.NFC.String(t[0])
-		la.LoginAddress = username
-		c.log.Debug("cram-md5 auth", slog.String("username", username))
-		var err error
-		account, la.AccountName, _, err = store.OpenEmail(c.log, username, false)
-		if err != nil && errors.Is(err, store.ErrUnknownCredentials) {
-			la.Result = store.AuthBadCredentials
-			c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-			xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "bad user/pass")
-		}
-		xcheckf(err, "looking up address")
-		la.AccountName = account.Name
-		var ipadhash, opadhash hash.Hash
-		account.WithRLock(func() {
-			err := account.DB.Read(context.TODO(), func(tx *bstore.Tx) error {
-				password, err := bstore.QueryTx[store.Password](tx).Get()
-				if err == bstore.ErrAbsent {
-					c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-					xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "bad user/pass")
-				}
-				if err != nil {
-					return err
-				}
-
-				ipadhash = password.CRAMMD5.Ipad
-				opadhash = password.CRAMMD5.Opad
-				return nil
-			})
-			xcheckf(err, "tx read")
-		})
-		if ipadhash == nil || opadhash == nil {
-			missingDerivedSecrets = true
-			c.log.Info("cram-md5 auth attempt without derived secrets set, save password again to store secrets", slog.String("username", username))
-			c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-			xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "bad user/pass")
-		}
-
-		// ../rfc/2195:138 ../rfc/2104:142
-		ipadhash.Write([]byte(chal))
-		opadhash.Write(ipadhash.Sum(nil))
-		digest := fmt.Sprintf("%x", opadhash.Sum(nil))
-		if digest != t[1] {
-			c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-			xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "bad user/pass")
-		}
-
-	case "SCRAM-SHA-256-PLUS", "SCRAM-SHA-256", "SCRAM-SHA-1-PLUS", "SCRAM-SHA-1":
-		// todo: improve handling of errors during scram. e.g. invalid parameters. should we abort the imap command, or continue until the end and respond with a scram-level error?
-		// todo: use single implementation between ../imapserver/server.go and ../smtpserver/server.go
-
-		// Passwords cannot be retrieved or replayed from the trace.
-
-		la.AuthMech = strings.ToLower(mech)
-		var h func() hash.Hash
-		switch la.AuthMech {
-		case "scram-sha-1", "scram-sha-1-plus":
-			h = sha1.New
-		case "scram-sha-256", "scram-sha-256-plus":
-			h = sha256.New
-		default:
-			xsmtpServerErrorf(codes{smtp.C554TransactionFailed, smtp.SeSys3Other0}, "missing scram auth method case")
-		}
-
-		var cs *tls.ConnectionState
-		channelBindingRequired := strings.HasSuffix(la.AuthMech, "-plus")
-		if channelBindingRequired && !c.tls {
-			// ../rfc/4954:630
-			xsmtpUserErrorf(smtp.C538EncReqForAuth, smtp.SePol7EncReqForAuth11, "scram plus mechanism requires tls connection")
-		}
-		if c.tls {
-			xcs := c.conn.(*tls.Conn).ConnectionState()
-			cs = &xcs
-		}
-		c0 := xreadInitial("")
-		ss, err := scram.NewServer(h, c0, cs, channelBindingRequired)
-		if err != nil {
-			c.log.Infox("scram protocol error", err, slog.Any("remote", c.remoteIP))
-			xsmtpUserErrorf(smtp.C455BadParams, smtp.SePol7Other0, "scram protocol error: %s", err)
-		}
-		username = ss.Authentication
-		la.LoginAddress = username
-		c.log.Debug("scram auth", slog.String("authentication", username))
-		account, la.AccountName, _, err = store.OpenEmail(c.log, username, false)
-		if err != nil {
-			// todo: we could continue scram with a generated salt, deterministically generated
-			// from the username. that way we don't have to store anything but attackers cannot
-			// learn if an account exists. same for absent scram saltedpassword below.
-			c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-			xsmtpUserErrorf(smtp.C454TempAuthFail, smtp.SeSys3Other0, "scram not possible")
-		}
-		if ss.Authorization != "" && ss.Authorization != username {
-			xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "authentication with authorization for different user not supported")
-		}
-		var xscram store.SCRAM
-		account.WithRLock(func() {
-			err := account.DB.Read(context.TODO(), func(tx *bstore.Tx) error {
-				password, err := bstore.QueryTx[store.Password](tx).Get()
-				if err == bstore.ErrAbsent {
-					c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-					xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "bad user/pass")
-				}
-				xcheckf(err, "fetching credentials")
-				switch la.AuthMech {
-				case "scram-sha-1", "scram-sha-1-plus":
-					xscram = password.SCRAMSHA1
-				case "scram-sha-256", "scram-sha-256-plus":
-					xscram = password.SCRAMSHA256
-				default:
-					xsmtpServerErrorf(codes{smtp.C554TransactionFailed, smtp.SeSys3Other0}, "missing scram auth credentials case")
-				}
-				if len(xscram.Salt) == 0 || xscram.Iterations == 0 || len(xscram.SaltedPassword) == 0 {
-					missingDerivedSecrets = true
-					c.log.Info("scram auth attempt without derived secrets set, save password again to store secrets", slog.String("address", username))
-					c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-					xsmtpUserErrorf(smtp.C454TempAuthFail, smtp.SeSys3Other0, "scram not possible")
-				}
-				return nil
-			})
-			xcheckf(err, "read tx")
-		})
-		s1, err := ss.ServerFirst(xscram.Iterations, xscram.Salt)
-		xcheckf(err, "scram first server step")
-		c.xwritelinef("%d %s", smtp.C334ContinueAuth, base64.StdEncoding.EncodeToString([]byte(s1))) // ../rfc/4954:187
-		c2 := xreadContinuation()
-		s3, err := ss.Finish(c2, xscram.SaltedPassword)
-		if len(s3) > 0 {
-			c.xwritelinef("%d %s", smtp.C334ContinueAuth, base64.StdEncoding.EncodeToString([]byte(s3))) // ../rfc/4954:187
-		}
-		if err != nil {
-			c.xreadline() // Should be "*" for cancellation.
-			if errors.Is(err, scram.ErrInvalidProof) {
-				la.Result = store.AuthBadCredentials
-				c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
-				xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "bad credentials")
-			} else if errors.Is(err, scram.ErrChannelBindingsDontMatch) {
-				la.Result = store.AuthBadChannelBinding
-				c.log.Warn("bad channel binding during authentication, potential mitm", slog.String("username", username), slog.Any("remote", c.remoteIP))
-				xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7MsgIntegrity7, "channel bindings do not match, potential mitm")
-			} else if errors.Is(err, scram.ErrInvalidEncoding) {
-				la.Result = store.AuthBadProtocol
-				c.log.Infox("bad scram protocol message", err, slog.String("username", username), slog.Any("remote", c.remoteIP))
-				xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7Other0, "bad scram protocol message")
-			}
-			xcheckf(err, "server final")
-		}
-
-		// Client must still respond, but there is nothing to say. See ../rfc/9051:6221
-		// The message should be empty. todo: should we require it is empty?
-		xreadContinuation()
 
 	case "EXTERNAL":
 		la.AuthMech = "external"
@@ -1653,6 +1508,7 @@ func (c *conn) cmdAuth(p *parser) {
 		}
 		var err error
 		account, la.AccountName, _, err = store.OpenEmail(c.log, username, false)
+		mainPassword, tlsKey = false, c.tlsKey
 		xcheckf(err, "looking up username from tls client authentication")
 
 	default:
@@ -1694,6 +1550,7 @@ func (c *conn) cmdAuth(p *parser) {
 		account = nil // Prevent cleanup.
 	}
 	c.username = username
+	c.liveLoginSet(true, mainPassword, appPasswordID, tlsKey)
 
 	la.LoginAddress = c.username
 	la.AccountName = c.account.Name
