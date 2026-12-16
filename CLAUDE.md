@@ -209,5 +209,74 @@ not real.
   integration-test Dockerfiles and `compatibility.txt`.
 - 2026-12-13: renaming the Go module (`github.com/mjl-/mox`) and writing
   muxx's name into the texts directly, instead of `moxvar.Rename`, come after
-  the auth work is merged: the auth work is large and not committed yet, and
-  both changes touch hundreds of files.
+  the auth work, each in its own MR: both touch hundreds of files, and doing
+  them first would have meant replaying the uncommitted auth work onto them.
+
+## Authentication decisions
+
+Decided 2026-12-04 for the authentication work; reopen only with a new reason.
+
+- Two-factor authentication alone refuses the account password for IMAP,
+  submission and the web API, as Google and Apple do: they cannot ask for a
+  code. A first version also waited for an app password, which left IMAP open
+  with the password alone after enabling it.
+- No CRAM-MD5 or SCRAM, decided 2026-12-05, as Google, Apple and Microsoft do
+  without them: a challenge mechanism checks one stored secret per account, and
+  app passwords mean several. SCRAM was kept at first by giving app passwords
+  the account password's salt and trying each; dropping it removed that and
+  the password-equivalent CRAM-MD5 secret from the database. TLS protects the
+  password. The fields stay in the database types, empty, so a rollback opens
+  the database. After a rollback to a build with SCRAM, set the account
+  password again before adding app passwords: that build needs its SCRAM salt.
+- Changing the account password removes all app passwords, as Google and Apple
+  do.
+- Admins can list and remove an account's app passwords, not create them: an
+  app password is shown once, and only its user should see it.
+- Passkeys only through the identity provider (OIDC); the built-in second
+  factor is TOTP only.
+- `AdminPasswordFile` stays as emergency login; `NoAdminPassword` switches it
+  off.
+- Single sign-on counts as the second factor, per domain with `LoginOIDC`
+  (off by default; it replaced `NoLocalWebLogin`, which only covered the web):
+  the account password of such accounts is refused everywhere, IMAP,
+  submission and the web API need app passwords, and muxx's own code is not
+  asked after a login through the identity provider. It applies to an account
+  with any address at such a domain, as the provider selects accounts by any
+  address; not by the login address, which could be at another domain, and not
+  by the account's default domain, which can be empty. Per domain, so accounts
+  without a user at the provider keep working.
+- Only `LoginOIDC` makes single sign-on the second factor, decided 2026-12-16:
+  an account without it that has two-factor authentication on also gives its
+  code after logging in through the identity provider, whose login may lack a
+  second factor; otherwise single sign-on would get around the code the user
+  turned on. The login at the provider is kept in a cookie signed by the running
+  process (`oidcPending`) until the code is given, at most 5 minutes; the page
+  asks for it at `#oidc2fa`, and `Login` without username and password takes
+  it.
+- Sessions end when the credentials change, and an admin can end them ("End
+  sessions" on the account's admin page): web sessions, and logged-in IMAP and
+  SMTP connections and webmail event streams ("live logins", `store/live.go`),
+  which the server closes so clients log in again under the current rules. A
+  password change, two-factor authentication on or off, a disabled login or the
+  admin end them all, except the user's own session when they did it (the admin
+  can remove all app passwords at the same time); a removed app password ends
+  only the connections logged in with it (live logins record the app password's
+  ID, which also gives the count of connections shown per app password), and
+  a removed TLS public key only those logged in with it (they record its
+  fingerprint, also through a later EXTERNAL login); a login that checked an
+  app password or key just before its removal is ended when it registers; a
+  switch to single sign-on refuses password sessions at once (sessions record `ViaOIDC`)
+  and closes password connections within 30 seconds, as it is configuration
+  without an event. Unlike mox, which keeps connections open when a login is
+  disabled. A login disabled
+  by editing `domains.conf` by hand leaves connections open until they
+  reconnect: checking for it would mean reading the config periodically even
+  without single sign-on, which the tests' config reloads race with.
+- TLS client certificates keep working with two-factor authentication, like app
+  passwords: per-device credentials, added after logging in, removable one by
+  one.
+- OIDC for the web pages only, no OAUTHBEARER/XOAUTH2 for IMAP and submission:
+  iOS Mail cannot do OAuth with a self-hosted server, so app passwords are
+  needed anyway.
+- OpenFGA only decides who is admin for now, through `authz.Check`, the one
+  place for permission checks, so finer permissions can be added there.
