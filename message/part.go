@@ -36,6 +36,11 @@ var Pedantic bool
 var (
 	ErrBadContentType = errors.New("bad content-type")
 	ErrHeader         = errors.New("bad message header")
+	// ErrMessageTooNested and ErrTooManyEncodedParts are returned when a message
+	// exceeds the parser's nesting safety limits (maxNestedParts / maxNestedDecodes).
+	// EnsurePart still returns a usable application/octet-stream part alongside them.
+	ErrMessageTooNested    = errors.New("message has too many nested parts")
+	ErrTooManyEncodedParts = errors.New("message has too many nested encoded messages")
 )
 
 var (
@@ -48,6 +53,22 @@ var (
 	errBareCR                 = errors.New("invalid bare carriage return")
 	errUnexpectedEOF          = errors.New("unexpected eof")
 )
+
+// Maximum nesting depth for multipart and embedded message/rfc822 and
+// message/global parts, counted together. Guards against unbounded recursion
+// and memory use when parsing hostile messages: without a limit, a small
+// message of deeply nested parts causes quadratic memory use and can OOM the
+// process. A regular message, including forwarded messages, uses only a handful
+// of levels.
+const maxNestedParts = 50
+
+// Maximum number of nested embedded messages with a non-identity
+// content-transfer-encoding (base64 or quoted-printable) along a single nesting
+// path. Each such message must be decoded into an in-memory buffer that stays
+// alive while its contents are parsed, so these copies can stack. Embedded
+// messages with an identity encoding are read through an io.SectionReader
+// without a copy, so they are bounded only by maxNestedParts.
+const maxNestedDecodes = 2
 
 // If set, during tests, attempts to reparse a part will cause an error, because sequentially reading parts should not lead to reparsing.
 var enforceSequential bool
@@ -81,13 +102,15 @@ type Part struct {
 	// content-transfer-encoding. This part has a nil parent.
 	Message *Part
 
-	r               io.ReaderAt
+	r               io.ReaderAt          // Shared backing store for the whole message (usually the on-disk file). Parts are zero-copy views into it via their offsets; not a []byte, so large messages aren't held in memory. Not marshaled; reattached with SetReaderAt.
 	header          textproto.MIMEHeader // Parsed header.
 	nextBoundOffset int64                // If >= 0, the offset where the next part header starts. We can set this when a user fully reads each part.
 	lastBoundOffset int64                // Start of header of last/previous part. Used to skip a part if ParseNextPart is called and nextBoundOffset is -1.
 	parent          *Part                // Parent part, for getting bound from, and setting nextBoundOffset when a part has finished reading. Only for subparts, not top-level parts.
 	bound           []byte               // Only set if valid multipart with boundary, includes leading --, excludes \r\n.
 	strict          bool                 // If set, valid crlf line endings are verified when reading body.
+	depth           int                  // Nesting depth, counting both multipart and embedded message parts. Not marshaled; recomputed when parsing. Used to bound nesting, see maxNestedParts.
+	decodes         int                  // Number of ancestor embedded messages with a non-identity content-transfer-encoding, i.e. requiring a decoded in-memory copy. See maxNestedDecodes.
 }
 
 // todo: have all Content* fields in Part?
@@ -122,7 +145,7 @@ type Address struct {
 // encountered, such as with invalid content-type headers or bare carriage returns.
 func Parse(elog *slog.Logger, strict bool, r io.ReaderAt) (Part, error) {
 	log := mlog.New("message", elog)
-	return newPart(log, strict, r, 0, nil)
+	return newPart(log, strict, r, 0, nil, 0, 0)
 }
 
 // EnsurePart parses a part as with Parse, but ensures a usable part is always
@@ -190,7 +213,14 @@ func (p *Part) SetReaderAt(r io.ReaderAt) {
 
 // SetMessageReaderAt sets a reader on p.Message, which must be non-nil.
 func (p *Part) SetMessageReaderAt() error {
-	// todo: if p.Message does not contain any non-identity content-transfer-encoding, we should set an offsetReader of p.Message, recursively.
+	// For an identity content-transfer-encoding the decoded body is identical to the
+	// raw body, so we can view it through a SectionReader on p.r without making an
+	// in-memory copy. Only a non-identity encoding (base64/quoted-printable) needs a
+	// decoded copy. This keeps memory bounded when reading nested messages.
+	if !p.messageEncoded() && p.EndOffset >= 0 {
+		p.Message.SetReaderAt(io.NewSectionReader(p.r, p.BodyOffset, p.EndOffset-p.BodyOffset))
+		return nil
+	}
 	buf, err := io.ReadAll(p.Reader())
 	if err != nil {
 		return err
@@ -199,19 +229,61 @@ func (p *Part) SetMessageReaderAt() error {
 	return nil
 }
 
+// messageEncoded reports whether the body has a non-identity
+// content-transfer-encoding (base64 or quoted-printable), i.e. whether reading
+// the decoded body requires decoding rather than returning the raw bytes.
+//
+// The set of encodings here must stay in sync with newDecoder: if newDecoder
+// gains a non-identity case, add it here too. Otherwise the identity path in
+// Walk/SetMessageReaderAt would serve the raw (still-encoded) bytes through a
+// SectionReader instead of the decoded content.
+func (p *Part) messageEncoded() bool {
+	return p.ContentTransferEncoding != nil &&
+		(*p.ContentTransferEncoding == "BASE64" || *p.ContentTransferEncoding == "QUOTED-PRINTABLE")
+}
+
 // Walk through message, decoding along the way, and collecting mime part offsets and sizes, and line counts.
 func (p *Part) Walk(elog *slog.Logger, parent *Part) error {
 	log := mlog.New("message", elog)
 
 	if len(p.bound) == 0 {
 		if p.MediaType == "MESSAGE" && (p.MediaSubType == "RFC822" || p.MediaSubType == "GLOBAL") {
-			// todo: don't read whole submessage in memory...
-			buf, err := io.ReadAll(p.Reader())
-			if err != nil {
-				return err
+			// Bound nesting depth before reading or allocating anything, to prevent
+			// quadratic memory use and unbounded recursion on hostile messages. This
+			// is the same predicate newPart applies, hoisted to the embedded message
+			// we are about to parse (p.depth+1) so we reject before decoding its body.
+			if p.depth+1 > maxNestedParts {
+				return ErrMessageTooNested
 			}
-			br := bytes.NewReader(buf)
-			mp, err := Parse(log.Logger, p.strict, br)
+
+			var r io.ReaderAt
+			var size int64
+			decodes := p.decodes
+			if p.messageEncoded() {
+				// Non-identity encoding: we have to decode the body into memory, and the
+				// buffer stays alive while we parse it. Cap how many of these can stack
+				// along one nesting path.
+				if decodes >= maxNestedDecodes {
+					return ErrTooManyEncodedParts
+				}
+				decodes++
+				buf, err := io.ReadAll(p.Reader())
+				if err != nil {
+					return err
+				}
+				r = bytes.NewReader(buf)
+				size = int64(len(buf))
+			} else {
+				// Identity encoding: the decoded body equals the raw body. Read it once to
+				// set EndOffset, line counts and validate crlf, then view the raw body
+				// through a SectionReader on p.r instead of copying it into memory.
+				if _, err := io.Copy(io.Discard, p.Reader()); err != nil {
+					return err
+				}
+				size = p.EndOffset - p.BodyOffset
+				r = io.NewSectionReader(p.r, p.BodyOffset, size)
+			}
+			mp, err := newPart(log, p.strict, r, 0, nil, p.depth+1, decodes)
 			if err != nil {
 				return fmt.Errorf("parsing embedded message: %w", err)
 			}
@@ -220,7 +292,7 @@ func (p *Part) Walk(elog *slog.Logger, parent *Part) error {
 				// message. This is quite common because MTA's sometimes just truncate the original
 				// message in a place that makes the message invalid.
 				if errors.Is(err, errUnexpectedEOF) && !Pedantic && parent != nil && len(parent.Parts) >= 3 && p == &parent.Parts[2] && parent.MediaType == "MULTIPART" && parent.MediaSubType == "REPORT" {
-					mp, err = fallbackPart(mp, br, int64(len(buf)))
+					mp, err = fallbackPart(mp, r, size)
 					if err != nil {
 						return fmt.Errorf("parsing invalid embedded message: %w", err)
 					}
@@ -228,7 +300,6 @@ func (p *Part) Walk(elog *slog.Logger, parent *Part) error {
 					return fmt.Errorf("parsing parts of embedded message: %w", err)
 				}
 			}
-			// todo: if mp does not contain any non-identity content-transfer-encoding, we should set an offsetReader of p.r on mp, recursively.
 			p.Message = &mp
 			return nil
 		}
@@ -258,7 +329,7 @@ func (p *Part) String() string {
 // newPart parses a new part, which can be the top-level message.
 // offset is the bound offset for parts, and the start of message for top-level messages. parent indicates if this is a top-level message or sub-part.
 // If an error occurs, p's exported values can still be relevant. EnsurePart uses these values.
-func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Part) (p Part, rerr error) {
+func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Part, depth, decodes int) (p Part, rerr error) {
 	if r == nil {
 		panic("nil reader")
 	}
@@ -268,6 +339,14 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 		r:              r,
 		parent:         parent,
 		strict:         strict,
+		depth:          depth,
+		decodes:        decodes,
+	}
+
+	// Bound nesting depth, counting both multipart and embedded message parts.
+	// Guards against unbounded recursion and memory use on hostile messages.
+	if depth > maxNestedParts {
+		return p, ErrMessageTooNested
 	}
 
 	b := &bufAt{strict: strict, r: r, offset: offset}
@@ -564,7 +643,7 @@ func (p *Part) ParseNextPart(elog *slog.Logger) (*Part, error) {
 			panic("access not sequential")
 		}
 		// Set nextBoundOffset by fully reading the last part.
-		last, err := newPart(log, p.strict, p.r, p.lastBoundOffset, p)
+		last, err := newPart(log, p.strict, p.r, p.lastBoundOffset, p, p.depth+1, p.decodes)
 		if err != nil {
 			return nil, err
 		}
@@ -608,7 +687,7 @@ func (p *Part) ParseNextPart(elog *slog.Logger) (*Part, error) {
 	boundOffset := p.nextBoundOffset
 	p.lastBoundOffset = boundOffset
 	p.nextBoundOffset = -1
-	np, err := newPart(log, p.strict, p.r, boundOffset, p)
+	np, err := newPart(log, p.strict, p.r, boundOffset, p, p.depth+1, p.decodes)
 	if err != nil {
 		return nil, err
 	}
