@@ -105,12 +105,31 @@ checks:
 
 # The whole test suite under the race detector, with the Makefile's target. Go
 # stable only, and on main only, to save compute minutes.
+# The output goes to race.log, kept as an artifact when the job fails: a failing
+# package prints its whole log, which passed GitLab's 4 MB job log limit and cut
+# off the failure itself. The job log then shows each package's result, each
+# failure with its context and the shuffle seed that repeats its test order, and
+# the last lines of race.log, for a failure outside the tests.
 race:
   extends: .main-only
   stage: test
   image: golang:1.27-trixie
   script:
-  - mkdir -p tmp && TMPDIR=$PWD/tmp make test-race
+  - mkdir -p tmp
+  - |
+    if TMPDIR=$PWD/tmp make test-race > race.log 2>&1; then
+      cat race.log
+    else
+      grep -E '^(ok|FAIL)[[:space:]]' race.log || true
+      grep -n -E -B 2 -A 40 '^(--- FAIL|panic:|WARNING: DATA RACE|-test\.shuffle |FAIL[[:space:]])' race.log | head -n 5000 || true
+      echo "--- last lines of race.log"
+      tail -n 20 race.log
+      exit 1
+    fi
+  artifacts:
+    when: on_failure
+    paths:
+    - race.log
 
 # On a release tag, its page on GitLab's Releases, with GitLab's release
 # keyword: the tag as title and its message as description, as on GitHub. The

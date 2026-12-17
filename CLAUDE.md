@@ -188,7 +188,13 @@ removes from branches still show there until it is merged.
 
 GitLab's `race` job runs `make test-race`, the whole suite under the race
 detector, on Go 1.27, on `main` only; locally, `go test -race` on the touched
-packages before pushing is what catches a race before the merge. Do not run
+packages before pushing is what catches a race before the merge. On a
+failure its job log shows each package's result and each failure in context,
+with the package's shuffle seed (repeat the order with `go test -race
+-shuffle=<seed>`), and the last lines of the output, for a failure outside
+the tests; the whole output is the job's `race.log` artifact. A
+failing package prints its whole log, which on 2026-12-17 passed GitLab's
+4 MB job log limit and hid the failure. Do not run
 other gates while a test run with `TMPDIR=$PWD/tmp` is going: `./...` then
 includes its temporary package copies in `tmp/` and fails with errors that are
 not real.
