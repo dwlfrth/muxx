@@ -72,9 +72,9 @@ it checks that the tag is annotated, named `muxx-YYYYMMDDHHMM` and on a commit
 made on `main` itself (a merge commit, not one of a merged branch), and that
 the release was not pushed before (a moved tag must not replace an image),
 builds for linux/amd64, checks the version of the build (release named, no
-local changes), and pushes it to `ghcr.io/dwlfrth/muxx:<release>`, never
-`latest`. On any branch, when the image files change, it only builds, so a
-change to them is tested before the merge. Only
+local changes), and pushes it to `ghcr.io/dwlfrth/muxx:<release>` and
+`latest` (see "Decisions"). On any branch, when the image files change, it
+only builds, so a change to them is tested before the merge. Only
 linux/amd64 is built, the platform of the servers that run muxx: arm64 was
 built at first, under emulation, and took most of each run's time for a
 platform nothing runs. `Dockerfile.muxx` builds with the Go version CI tests
@@ -211,6 +211,12 @@ not real.
   muxx's name into the texts directly, instead of `moxvar.Rename`, come after
   the auth work, each in its own MR: both touch hundreds of files, and doing
   them first would have meant replaying the uncommitted auth work onto them.
+- 2026-12-17: the image is also tagged `latest`, moved by each release: what
+  most images offer, for trying muxx. Servers pin a release (`MUXX_RELEASE` in
+  `docker-compose.yml`), as some releases need an action before the upgrade.
+  `docker/metadata-action` adds `latest` by default for the `type=match` tag
+  (`flavor` unset). The docs said "never `latest`" until this was noticed,
+  while every release built with that action (since 2026-11-21) moved it.
 
 ## Authentication decisions
 
