@@ -13,9 +13,9 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/metrics"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
+	"github.com/dwlfrth/muxx/metrics"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
 )
 
 const sessionsPerAccount = 100            // We remove the oldest when 100th is added.

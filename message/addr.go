@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/mail"
 
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 // ParseAddressList parses a string as an address list header value

@@ -10,11 +10,11 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/moxvar"
-	"github.com/mjl-/mox/queue"
-	"github.com/mjl-/mox/smtpclient"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/moxvar"
+	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/smtpclient"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // setDistribution sets moxvar.Distribution for the duration of a test.

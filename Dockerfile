@@ -6,7 +6,7 @@ RUN GOPROXY=off CGO_ENABLED=0 go build -trimpath
 # Using latest may break at some point, but will hopefully be convenient most of the time.
 FROM alpine:latest
 WORKDIR /mox
-COPY --from=build /build/mox /bin/mox
+COPY --from=build /build/muxx /bin/mox
 
 ARG EXTRA_PACKAGES=""
 RUN apk add --no-cache tzdata ${EXTRA_PACKAGES}

@@ -3,12 +3,12 @@ package smtpserver
 import (
 	"context"
 
-	"github.com/mjl-/mox/dkim"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/publicsuffix"
-	"github.com/mjl-/mox/spf"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/dkim"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/publicsuffix"
+	"github.com/dwlfrth/muxx/spf"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // Alignment compares the msgFromDomain with the dkim and spf results, and returns

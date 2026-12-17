@@ -13,13 +13,13 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxio"
-	"github.com/mjl-/mox/queue"
-	"github.com/mjl-/mox/tlsrpt"
-	"github.com/mjl-/mox/tlsrptdb"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxio"
+	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/tlsrpt"
+	"github.com/dwlfrth/muxx/tlsrptdb"
 	"slices"
 )
 

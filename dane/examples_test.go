@@ -8,8 +8,8 @@ import (
 
 	"github.com/mjl-/adns"
 
-	"github.com/mjl-/mox/dane"
-	"github.com/mjl-/mox/dns"
+	"github.com/dwlfrth/muxx/dane"
+	"github.com/dwlfrth/muxx/dns"
 )
 
 func ExampleDial() {

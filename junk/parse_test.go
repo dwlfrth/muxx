@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mjl-/mox/mlog"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 func FuzzParseMessage(f *testing.F) {

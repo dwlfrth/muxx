@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 // Log messages use the product name of a distribution, except at trace levels,

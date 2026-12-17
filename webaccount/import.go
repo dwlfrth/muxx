@@ -26,12 +26,12 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/metrics"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/metrics"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/store"
 )
 
 type importListener struct {

@@ -8,11 +8,11 @@ import (
 
 	"rsc.io/qr"
 
-	"github.com/mjl-/mox/metrics"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/store"
-	"github.com/mjl-/mox/webauth"
+	"github.com/dwlfrth/muxx/metrics"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/webauth"
 )
 
 // TOTPStatus returns whether two-factor authentication is enabled, the number

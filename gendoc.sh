@@ -26,9 +26,9 @@ any parameters. Followed by the help and usage information for each command.
 
 EOF
 
-./mox 2>&1 | sed -e 's/^usage: */	/' -e 's/^  */	/'
+./muxx 2>&1 | sed -e 's/^usage: */	/' -e 's/^  */	/'
 echo
-./mox helpall 2>&1
+./muxx helpall 2>&1
 
 cat <<EOF
 */
@@ -80,14 +80,14 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 # mox.conf
 
 EOF
-./mox config describe-static | sed 's/^/	/'
+./muxx config describe-static | sed 's/^/	/'
 
 cat <<EOF
 
 # domains.conf
 
 EOF
-./mox config describe-domains | sed 's/^/	/'
+./muxx config describe-domains | sed 's/^/	/'
 
 cat <<EOF
 
@@ -99,10 +99,10 @@ config example <name>". Below are all examples included in mox.
 
 EOF
 
-for ex in $(./mox config example); do
+for ex in $(./muxx config example); do
 	echo '# Example '$ex
 	echo
-	./mox config example $ex | sed 's/^/	/'
+	./muxx config example $ex | sed 's/^/	/'
 	echo
 done
 

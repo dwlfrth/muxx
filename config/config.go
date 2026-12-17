@@ -11,11 +11,11 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/mjl-/mox/autotls"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/junk"
-	"github.com/mjl-/mox/mtasts"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/autotls"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/junk"
+	"github.com/dwlfrth/muxx/mtasts"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 // todo: better default values, so less has to be specified in the config file.

@@ -9,9 +9,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/sasl"
-	"github.com/mjl-/mox/smtpclient"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/sasl"
+	"github.com/dwlfrth/muxx/smtpclient"
 )
 
 func ExampleClient() {

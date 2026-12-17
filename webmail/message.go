@@ -12,13 +12,13 @@ import (
 
 	"golang.org/x/text/encoding/ianaindex"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxio"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxio"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/store"
 	"slices"
 )
 

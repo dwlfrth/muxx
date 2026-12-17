@@ -21,14 +21,14 @@ import (
 	"github.com/mjl-/bstore"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/rspamd"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/smtpclient"
-	"github.com/mjl-/mox/store"
-	"github.com/mjl-/mox/subjectpass"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/rspamd"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/smtpclient"
+	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/subjectpass"
 )
 
 // fakeRspamd answers /checkv3 like rspamd, with a configurable verdict.

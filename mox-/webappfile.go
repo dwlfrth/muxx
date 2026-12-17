@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 // WebappFile serves a merged HTML and JS webapp as a single compressed, cacheable

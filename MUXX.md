@@ -55,8 +55,10 @@ headers (`X-Muxx-*`), its metrics (`muxx_*`), the default configuration file
 `muxx.freebsd.rc`), the environment variables `MUXXCONF` and `MUXX_DOCKER`,
 and the default system user and home directory (`muxx`, `/home/muxx`).
 
-Internally it is still mox: the Go module, `domains.conf`, internal
-environment variables and links to mox keep their names.
+The Go module is `github.com/dwlfrth/muxx`: Go programs that use muxx's
+packages, e.g. the web API client in `webapi`, import them from there. Inside,
+`domains.conf`, package directories such as `moxvar`, internal environment
+variables and links to mox keep their names.
 
 ## Versions
 
@@ -76,7 +78,7 @@ As mox, see [README.md](README.md). A release build is made from a commit
 with a muxx tag, and carries that tag:
 
     tag=$(git describe --tags --exact-match --match 'muxx-*') &&
-      go build -o muxx -ldflags "-X github.com/mjl-/mox/moxvar.Distribution=$tag"
+      go build -o muxx -ldflags "-X github.com/dwlfrth/muxx/moxvar.Distribution=$tag"
 
 On a commit without a muxx tag, `git describe` fails and nothing is built. A
 binary built with a name other than a lower case name of letters and digits,

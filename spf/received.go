@@ -4,8 +4,8 @@ import (
 	"net"
 	"strings"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/message"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/message"
 )
 
 // ../rfc/7208:2083

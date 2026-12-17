@@ -1,7 +1,7 @@
 package store
 
 import (
-	"github.com/mjl-/mox/spf"
+	"github.com/dwlfrth/muxx/spf"
 )
 
 var spfValidations = map[spf.Status]Validation{

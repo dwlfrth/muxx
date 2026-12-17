@@ -12,8 +12,8 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/moxio"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/moxio"
 )
 
 // Preview returns a message preview, based on the first text/plain or text/html

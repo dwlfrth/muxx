@@ -10,12 +10,12 @@ import (
 	"os"
 	"time"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/dsn"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/smtpclient"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/dsn"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/smtpclient"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // We won't be dialing remote servers. We just connect the smtp port of the first

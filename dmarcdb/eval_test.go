@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mjl-/mox/dmarcrpt"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxio"
-	"github.com/mjl-/mox/queue"
+	"github.com/dwlfrth/muxx/dmarcrpt"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxio"
+	"github.com/dwlfrth/muxx/queue"
 	"slices"
 )
 

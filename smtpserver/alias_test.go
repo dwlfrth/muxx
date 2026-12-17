@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/smtpclient"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/smtpclient"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // Check user can submit message with message From address they are member of.

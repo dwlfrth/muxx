@@ -18,11 +18,11 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/smtp"
 
-	"github.com/mjl-/mox/mlog"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 // TOTP is the account's second factor for web logins, RFC 6238 with the

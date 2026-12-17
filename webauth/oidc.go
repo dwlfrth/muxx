@@ -21,11 +21,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mjl-/mox/authz"
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/authz"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // Single sign-on with OpenID Connect, authorization code flow with PKCE, for a

@@ -15,10 +15,10 @@ import (
 	"github.com/mjl-/bstore"
 	"github.com/mjl-/sconf"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
 )
 
 var ctxbg = context.Background()

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/publicsuffix"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/publicsuffix"
 )
 
 func ExampleLookup() {

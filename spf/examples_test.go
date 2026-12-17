@@ -6,9 +6,9 @@ import (
 	"log/slog"
 	"net"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/spf"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/spf"
 )
 
 func ExampleVerify() {

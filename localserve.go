@@ -25,17 +25,17 @@ import (
 
 	"github.com/mjl-/sconf"
 
-	"github.com/mjl-/mox/admin"
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dkim"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/junk"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxvar"
-	"github.com/mjl-/mox/queue"
-	"github.com/mjl-/mox/smtpserver"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/admin"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dkim"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/junk"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxvar"
+	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/smtpserver"
+	"github.com/dwlfrth/muxx/store"
 )
 
 func cmdLocalserve(c *cmd) {

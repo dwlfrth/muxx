@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 func TestSubjectPass(t *testing.T) {

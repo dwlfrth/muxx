@@ -211,6 +211,19 @@ not real.
   muxx's name into the texts directly, instead of `moxvar.Rename`, come after
   the auth work, each in its own MR: both touch hundreds of files, and doing
   them first would have meant replaying the uncommitted auth work onto them.
+  The module rename was done on 2026-12-17 (see below); the texts remain.
+- 2026-12-17: the Go module is `github.com/dwlfrth/muxx`, the repository's
+  public home, so `go install github.com/dwlfrth/muxx@<commit>` works. Only the
+  path changed: package directories (`mox-`, `moxvar`, `moxio`, ...) keep their
+  names. The release build's `-ldflags -X` names the new path; a wrong path
+  there is ignored silently, which the image workflow's version check catches.
+  Kept on `github.com/mjl-/mox`: links to mox, and `test-upgrade.sh`, which
+  installs mox's old releases. A plain `go build` (`make build`) now writes
+  `./muxx`, not `./mox`: `gendoc.sh`, `webapi/gendoc.sh` and
+  `test-upgrade.sh` run it, the integration `Dockerfile`s copy it (still to
+  `/bin/mox` inside). `gendoc.sh`
+  does not stop on errors, so a missing binary shows only as emptied
+  generated docs, which CI's `git diff --exit-code` catches.
 - 2026-12-17: the image is also tagged `latest`, moved by each release: what
   most images offer, for trying muxx. Servers pin a release (`MUXX_RELEASE` in
   `docker-compose.yml`), as some releases need an action before the upgrade.

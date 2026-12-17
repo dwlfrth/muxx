@@ -3,7 +3,7 @@ package imapserver
 import (
 	"testing"
 
-	"github.com/mjl-/mox/imapclient"
+	"github.com/dwlfrth/muxx/imapclient"
 )
 
 func TestQuota1(t *testing.T) {

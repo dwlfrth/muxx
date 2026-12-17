@@ -6,7 +6,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
-	"github.com/mjl-/mox/message"
+	"github.com/dwlfrth/muxx/message"
 )
 
 // metricParseLimitHit counts message deliveries (each message stored for an

@@ -3,7 +3,7 @@ package imapserver
 import (
 	"testing"
 
-	"github.com/mjl-/mox/imapclient"
+	"github.com/dwlfrth/muxx/imapclient"
 )
 
 func TestStatus(t *testing.T) {

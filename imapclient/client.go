@@ -19,8 +19,8 @@ import (
 	"net"
 	"strings"
 
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/moxio"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/moxio"
 )
 
 // Conn is an connection to an IMAP server.

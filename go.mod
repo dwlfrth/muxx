@@ -1,4 +1,4 @@
-module github.com/mjl-/mox
+module github.com/dwlfrth/muxx
 
 go 1.26.0
 

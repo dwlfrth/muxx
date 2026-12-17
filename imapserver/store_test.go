@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mjl-/mox/imapclient"
+	"github.com/dwlfrth/muxx/imapclient"
 )
 
 func TestStore(t *testing.T) {

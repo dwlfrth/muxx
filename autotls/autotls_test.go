@@ -11,8 +11,8 @@ import (
 
 	"github.com/mjl-/autocert"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 func TestAutotls(t *testing.T) {

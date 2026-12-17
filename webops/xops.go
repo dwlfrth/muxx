@@ -15,11 +15,11 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/junk"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/moxio"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/junk"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/moxio"
+	"github.com/dwlfrth/muxx/store"
 )
 
 var ErrMessageNotFound = errors.New("no such message")

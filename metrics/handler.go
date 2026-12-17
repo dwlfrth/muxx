@@ -8,7 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 // Handler returns the HTTP handler serving the prometheus metrics. For builds as a

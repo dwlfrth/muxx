@@ -25,8 +25,8 @@ import (
 
 	"golang.org/x/text/encoding/ianaindex"
 
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/smtp"
 	"slices"
 )
 

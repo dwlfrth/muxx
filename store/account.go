@@ -50,17 +50,17 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/junk"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/metrics"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxio"
-	"github.com/mjl-/mox/moxvar"
-	"github.com/mjl-/mox/publicsuffix"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/junk"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/metrics"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxio"
+	"github.com/dwlfrth/muxx/moxvar"
+	"github.com/dwlfrth/muxx/publicsuffix"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 // If true, each time an account is closed its database file is checked for

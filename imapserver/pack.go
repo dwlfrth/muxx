@@ -5,7 +5,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/mjl-/mox/mlog"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 type token interface {

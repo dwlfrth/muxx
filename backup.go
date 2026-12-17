@@ -18,13 +18,13 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/dmarcdb"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxvar"
-	"github.com/mjl-/mox/mtastsdb"
-	"github.com/mjl-/mox/queue"
-	"github.com/mjl-/mox/store"
-	"github.com/mjl-/mox/tlsrptdb"
+	"github.com/dwlfrth/muxx/dmarcdb"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxvar"
+	"github.com/dwlfrth/muxx/mtastsdb"
+	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/tlsrptdb"
 )
 
 func xbackupctl(ctx context.Context, xctl *ctl) {

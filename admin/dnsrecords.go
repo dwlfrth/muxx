@@ -12,14 +12,14 @@ import (
 
 	"github.com/mjl-/adns"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dkim"
-	"github.com/mjl-/mox/dmarc"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/spf"
-	"github.com/mjl-/mox/tlsrpt"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dkim"
+	"github.com/dwlfrth/muxx/dmarc"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/spf"
+	"github.com/dwlfrth/muxx/tlsrpt"
 	"slices"
 )
 

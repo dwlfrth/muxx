@@ -22,11 +22,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/sasl"
-	"github.com/mjl-/mox/scram"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/sasl"
+	"github.com/dwlfrth/muxx/scram"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 var zerohost dns.Domain

@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mjl-/mox/dns"
+	"github.com/dwlfrth/muxx/dns"
 )
 
 type parseErr string

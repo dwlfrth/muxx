@@ -3,7 +3,7 @@ package message
 import (
 	"testing"
 
-	"github.com/mjl-/mox/dns"
+	"github.com/dwlfrth/muxx/dns"
 )
 
 func TestAuthResultsPack(t *testing.T) {

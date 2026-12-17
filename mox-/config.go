@@ -39,16 +39,16 @@ import (
 
 	"github.com/mjl-/sconf"
 
-	"github.com/mjl-/mox/autotls"
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dkim"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/moxio"
-	"github.com/mjl-/mox/moxvar"
-	"github.com/mjl-/mox/mtasts"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/autotls"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dkim"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/moxio"
+	"github.com/dwlfrth/muxx/moxvar"
+	"github.com/dwlfrth/muxx/mtasts"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 var pkglog = mlog.New("mox", nil)

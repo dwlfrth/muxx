@@ -4,8 +4,8 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mox-"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mox-"
 )
 
 // Which flag changes train rspamd, and as what: as for the account's junk filter.

@@ -15,13 +15,13 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/dmarc"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/rspamd"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/store"
-	"github.com/mjl-/mox/subjectpass"
+	"github.com/dwlfrth/muxx/dmarc"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/rspamd"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/subjectpass"
 )
 
 // rspamdCheckFunc checks the message with rspamd for one delivered address. If

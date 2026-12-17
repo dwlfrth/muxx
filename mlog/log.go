@@ -31,7 +31,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"slices"
 
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 var noctx = context.Background()

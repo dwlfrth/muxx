@@ -7,11 +7,11 @@ import (
 	"net/textproto"
 	"os"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/rspamd"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/rspamd"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 // RspamdLearn is a message to train rspamd with. They are collected while a

@@ -26,9 +26,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 // DefaultTimeout is used when the configuration has no timeout: twice rspamd's

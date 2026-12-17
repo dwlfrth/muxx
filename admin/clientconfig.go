@@ -5,9 +5,9 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mox-"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mox-"
 )
 
 type TLSMode uint8

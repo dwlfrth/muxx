@@ -20,10 +20,10 @@ import (
 
 	"github.com/mjl-/adns"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/moxio"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/moxio"
 )
 
 var ErrNoReport = errors.New("no tlsrpt report found")
