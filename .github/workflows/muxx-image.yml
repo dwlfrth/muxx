@@ -1,9 +1,9 @@
 # The muxx image, see MUXX.md. On an annotated release tag muxx-YYYYMMDDHHMM on
-# a commit of main: built from Dockerfile.muxx for linux/amd64, pushed as
-# ghcr.io/dwlfrth/muxx:YYYYMMDDHHMM and as "latest" (metadata-action's default
-# for a match tag), and given its page on
-# GitHub's Releases. On any branch, when the image files change: built only,
-# as release "dev", so a change is tested before it is merged.
+# a commit of main: built from Dockerfile.muxx for linux/amd64 and linux/arm64,
+# pushed as ghcr.io/dwlfrth/muxx:YYYYMMDDHHMM and as "latest" (metadata-action's
+# default for a match tag), and given its page on GitHub's Releases. On any
+# branch, when the image files change: built only, as release "dev", so a
+# change is tested before it is merged.
 name: muxx image
 
 on:
@@ -15,6 +15,8 @@ on:
 jobs:
   image:
     runs-on: ubuntu-latest
+    env:
+      PLATFORMS: linux/amd64,linux/arm64
     permissions:
       # write: the GitHub release of a pushed image.
       contents: write
@@ -54,6 +56,12 @@ jobs:
           echo "push=true"
         } >> "$GITHUB_OUTPUT"
 
+    # Emulation for the steps that run on arm64: the final stage's package install
+    # and the version check. Go itself cross-compiles, see Dockerfile.muxx.
+    - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      with:
+        platforms: arm64
+
     - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
     # The image's OCI labels, and the same as annotations on the image and on its
@@ -85,22 +93,21 @@ jobs:
           org.opencontainers.image.authors=muxx@ananas.sh
           org.opencontainers.image.vendor=ananas.sh
 
-    - name: Build for linux/amd64 and check the version
-      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-      with:
-        context: .
-        file: Dockerfile.muxx
-        platforms: linux/amd64
-        build-args: DISTRIBUTION=${{ steps.release.outputs.distribution }}
-        load: true
-        tags: muxx:check
-    - env:
+    # Each platform's image is loaded and run, one at a time: docker cannot load a
+    # multi-platform image. The push below reuses these builds from the cache.
+    - name: Build for each platform and check the version
+      env:
         DISTRIBUTION: ${{ steps.release.outputs.distribution }}
       run: |
-        version=$(docker run --rm muxx:check /bin/muxx version | head -1)
-        echo "$version"
-        echo "$version" | grep -q "^muxx ${DISTRIBUTION#muxx-} (" || { echo "version does not name the release" >&2; exit 1; }
-        if echo "$version" | grep -q '+dirty'; then echo "version stamp reports local changes" >&2; exit 1; fi
+        for platform in ${PLATFORMS//,/ }; do
+          docker buildx build --file Dockerfile.muxx --platform "$platform" --build-arg "DISTRIBUTION=$DISTRIBUTION" --load --tag muxx:check .
+          output=$(docker run --rm --platform "$platform" muxx:check /bin/muxx version)
+          echo "$output"
+          version=$(echo "$output" | head -1)
+          echo "$version" | grep -q "^muxx ${DISTRIBUTION#muxx-} (" || { echo "version does not name the release" >&2; exit 1; }
+          if echo "$version" | grep -q '+dirty'; then echo "version stamp reports local changes" >&2; exit 1; fi
+          [ "$(echo "$output" | sed -n 2p)" = "$platform" ] || { echo "binary is not for $platform" >&2; exit 1; }
+        done
 
     - if: steps.release.outputs.push == 'true'
       uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -126,7 +133,7 @@ jobs:
       with:
         context: .
         file: Dockerfile.muxx
-        platforms: linux/amd64
+        platforms: ${{ env.PLATFORMS }}
         build-args: DISTRIBUTION=${{ steps.release.outputs.distribution }}
         labels: ${{ steps.meta.outputs.labels }}
         annotations: ${{ steps.meta.outputs.annotations }}

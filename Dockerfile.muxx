@@ -1,14 +1,15 @@
 # The muxx release image, see MUXX.md. A copy of mox's Dockerfile, with:
 # the release tag as build variable, git and the repository for the version
-# stamp (see Dockerfile.muxx.dockerignore), the Go version CI tests with, and
-# the muxx names.
-FROM golang:1.27-alpine AS build
+# stamp (see Dockerfile.muxx.dockerignore), the Go version CI tests with, the
+# muxx names, and Go compiling for the target platform on the build machine
+# (muxx is pure Go), instead of compiling under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 RUN apk add --no-cache git
 WORKDIR /build
 COPY . .
-ARG DISTRIBUTION
+ARG DISTRIBUTION TARGETOS TARGETARCH
 RUN test -n "$DISTRIBUTION" || { echo "build argument DISTRIBUTION is required, the release tag, e.g. muxx-202611191730" >&2; exit 1; }
-RUN GOPROXY=off CGO_ENABLED=0 go build -trimpath -o /muxx -ldflags "-X github.com/mjl-/mox/moxvar.Distribution=$DISTRIBUTION"
+RUN GOPROXY=off CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /muxx -ldflags "-X github.com/mjl-/mox/moxvar.Distribution=$DISTRIBUTION"
 
 # Using latest may break at some point, but will hopefully be convenient most of the time.
 FROM alpine:latest
