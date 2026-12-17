@@ -114,7 +114,8 @@ Plan 9.
 
 You can also run muxx with the container image `ghcr.io/dwlfrth/muxx`, with a
 tag for each release, `ghcr.io/dwlfrth/muxx:<release>`, see
-https://github.com/dwlfrth/muxx/releases; there is no `latest`. See [docker-compose.yml](docker-compose.yml) to get started, and
+https://github.com/dwlfrth/muxx/releases, and `latest`, the newest release. For
+a server, pin a release: some need an action before the upgrade. See [docker-compose.yml](docker-compose.yml) to get started, and
 [MUXX.md](MUXX.md#image) for what the image contains.
 
 It is important to run with docker host networking, so muxx can use the public

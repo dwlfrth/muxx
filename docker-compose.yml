@@ -5,7 +5,8 @@
 # 	MUXX_RELEASE=<release> docker compose run muxx muxx quickstart you@yourdomain.example $(id -u muxx)
 #
 # <release> is a muxx release without the "muxx-" prefix, see
-# https://github.com/dwlfrth/muxx/releases. There is no "latest" image.
+# https://github.com/dwlfrth/muxx/releases. Pin a release rather than "latest",
+# which moves with each release: some need an action before the upgrade.
 #
 # note: if you are running quickstart on a different machine than you will deploy
 # muxx to, use the "quickstart -hostname ..." flag.

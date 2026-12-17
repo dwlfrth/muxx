@@ -90,10 +90,11 @@ release, e.g. `muxx dev (v0.0.18-…-531ebb8…)`:
 ## Image
 
 Each release is published as a container image for linux/amd64, named after the
-release, e.g. `ghcr.io/dwlfrth/muxx:202611191730`. There is no `latest`: choose
-a release. The image runs `muxx serve` in `/muxx`, so it expects its
-configuration in `/muxx/config` and, with the default configuration, its data
-in `/muxx/data`.
+release, e.g. `ghcr.io/dwlfrth/muxx:202611191730`, and as `latest`, which
+moves with each release. For a server, choose a release: some need an action
+before the upgrade, given in their release notes. The image runs `muxx serve`
+in `/muxx`, so it expects its configuration in `/muxx/config` and, with the
+default configuration, its data in `/muxx/data`.
 
 It is built from `Dockerfile.muxx`, a copy of mox's `Dockerfile`, when a
 release tag is pushed. Its standard OCI labels and annotations name the

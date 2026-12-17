@@ -1,6 +1,7 @@
 # The muxx image, see MUXX.md. On an annotated release tag muxx-YYYYMMDDHHMM on
 # a commit of main: built from Dockerfile.muxx for linux/amd64, pushed as
-# ghcr.io/dwlfrth/muxx:YYYYMMDDHHMM, never as "latest", and given its page on
+# ghcr.io/dwlfrth/muxx:YYYYMMDDHHMM and as "latest" (metadata-action's default
+# for a match tag), and given its page on
 # GitHub's Releases. On any branch, when the image files change: built only,
 # as release "dev", so a change is tested before it is merged.
 name: muxx image
