@@ -13,8 +13,8 @@ import (
 
 	"github.com/mjl-/adns"
 
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/stub"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/stub"
 )
 
 // todo future: replace with a dnssec capable resolver

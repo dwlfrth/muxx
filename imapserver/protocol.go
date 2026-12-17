@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/store"
 )
 
 type numSet struct {

@@ -9,12 +9,12 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/admin"
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/queue"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/admin"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // Test sending with the address of an alias at an external MX domain.

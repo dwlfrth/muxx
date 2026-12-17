@@ -27,10 +27,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 const testMsg = "From: <remote@example.org>\r\nSubject: test\r\n\r\nbody\r\n"

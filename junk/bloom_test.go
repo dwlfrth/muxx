@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/mjl-/mox/mlog"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 func TestBloom(t *testing.T) {

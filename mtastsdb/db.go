@@ -21,12 +21,12 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxvar"
-	"github.com/mjl-/mox/mtasts"
-	"github.com/mjl-/mox/tlsrpt"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxvar"
+	"github.com/dwlfrth/muxx/mtasts"
+	"github.com/dwlfrth/muxx/tlsrpt"
 )
 
 var (

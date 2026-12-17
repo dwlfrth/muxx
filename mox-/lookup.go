@@ -4,9 +4,9 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 var (

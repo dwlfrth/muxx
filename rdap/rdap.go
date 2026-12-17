@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 var ErrNoRegistration = errors.New("registration date not found")

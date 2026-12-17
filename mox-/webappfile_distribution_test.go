@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 // For builds as a distribution, served web pages have its name in their title,

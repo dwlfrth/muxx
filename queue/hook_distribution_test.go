@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 // Webhook requests carry headers and a User-Agent with the product name of a

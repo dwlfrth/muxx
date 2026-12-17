@@ -4,10 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // AccountAuth is for user accounts, with username/password, and sessions stored in

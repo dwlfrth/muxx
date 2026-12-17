@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mjl-/mox/mox-"
+	"github.com/dwlfrth/muxx/mox-"
 )
 
 // muxx offers no CRAM-MD5 or SCRAM, so client configuration must ask for the

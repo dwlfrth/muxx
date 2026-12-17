@@ -7,7 +7,7 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // Changed during tests.

@@ -3,7 +3,7 @@ package webaccount
 import (
 	"context"
 
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/store"
 )
 
 func xopenAccount(ctx context.Context) *store.Account {

@@ -3,7 +3,7 @@ package mox
 import (
 	"time"
 
-	"github.com/mjl-/mox/ratelimit"
+	"github.com/dwlfrth/muxx/ratelimit"
 )
 
 var LimiterFailedAuth *ratelimit.Limiter

@@ -10,8 +10,8 @@ import (
 
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/mox-"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/mox-"
 )
 
 func parseLimitCount(t *testing.T, label string) float64 {

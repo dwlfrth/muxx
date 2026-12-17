@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/mjl-/mox/scram"
+	"github.com/dwlfrth/muxx/scram"
 )
 
 func Example() {

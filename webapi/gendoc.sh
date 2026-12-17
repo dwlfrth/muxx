@@ -289,8 +289,8 @@ for incoming messages, use:
 
 EOF
 
-for ex in $(./mox example | grep webhook); do
-	./mox example $ex
+for ex in $(./muxx example | grep webhook); do
+	./muxx example $ex
 	echo
 done
 

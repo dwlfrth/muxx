@@ -21,9 +21,9 @@ mkdir testdata/upgrade
 cd testdata/upgrade
 
 # Check that we can upgrade what we currently generate.
-../../mox gentestdata data
-../../mox verifydata data
-../../mox openaccounts data test0 test1 test2
+../../muxx gentestdata data
+../../muxx verifydata data
+../../muxx openaccounts data test0 test1 test2
 rm -r data
 echo
 
@@ -43,9 +43,9 @@ for tag in $tagsrev; do
 	# Verify with current code. v0.0.[45] had a message with wrong Size. We don't
 	# want to abort the upgrade check because of it.
 	if test $tag = v0.0.4 -o $tag = v0.0.5; then
-		../../mox verifydata -skip-size-check $tag/data
+		../../muxx verifydata -skip-size-check $tag/data
 	else
-		../../mox verifydata $tag/data
+		../../muxx verifydata $tag/data
 	fi
 	echo
 	rm -r $tag/data
@@ -61,8 +61,8 @@ echo 'Importing bulk data for upgrading.'
 gunzip < ../upgradetest.mbox.gz | time ./$tag/mox ximport mbox ./stepdata/accounts/test0 upgradetest /dev/stdin
 echo
 ulimit -S -d $memlimit
-time ../../mox -cpuprof ../../upgrade0-verifydata.cpu.pprof -memprof ../../upgrade0-verifydata.mem.pprof verifydata -skip-size-check stepdata
-time ../../mox -loglevel info -cpuprof ../../upgrade0-openaccounts.cpu.pprof -memprof ../../upgrade0-openaccounts.mem.pprof openaccounts stepdata test0 test1 test2
+time ../../muxx -cpuprof ../../upgrade0-verifydata.cpu.pprof -memprof ../../upgrade0-verifydata.mem.pprof verifydata -skip-size-check stepdata
+time ../../muxx -loglevel info -cpuprof ../../upgrade0-openaccounts.cpu.pprof -memprof ../../upgrade0-openaccounts.mem.pprof openaccounts stepdata test0 test1 test2
 rm -r stepdata
 
 
@@ -97,8 +97,8 @@ for tag in $tags; do
 	fi
 done
 echo "Testing final upgrade to current."
-time ../../mox -cpuprof ../../upgrade1-verifydata.cpu.pprof -memprof ../../upgrade1-verifydata.mem.pprof verifydata -skip-size-check stepdata
-time ../../mox -loglevel info -cpuprof ../../upgrade1-openaccounts.cpu.pprof -memprof ../../upgrade1-openaccounts.mem.pprof openaccounts stepdata test0 test1 test2
+time ../../muxx -cpuprof ../../upgrade1-verifydata.cpu.pprof -memprof ../../upgrade1-verifydata.mem.pprof verifydata -skip-size-check stepdata
+time ../../muxx -loglevel info -cpuprof ../../upgrade1-openaccounts.cpu.pprof -memprof ../../upgrade1-openaccounts.mem.pprof openaccounts stepdata test0 test1 test2
 rm -r stepdata
 rm */mox
 cd ../..

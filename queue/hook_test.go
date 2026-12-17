@@ -13,11 +13,11 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/dsn"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/store"
-	"github.com/mjl-/mox/webhook"
+	"github.com/dwlfrth/muxx/dsn"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/webhook"
 )
 
 // Test webhooks for incoming message that is not related to outgoing deliveries.

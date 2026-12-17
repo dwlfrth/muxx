@@ -100,7 +100,7 @@ the release tag from https://github.com/dwlfrth/muxx/releases:
 	git clone https://github.com/dwlfrth/muxx.git && cd muxx
 	git checkout <release tag>
 	tag=$(git describe --tags --exact-match --match 'muxx-*') &&
-	  CGO_ENABLED=0 go build -o muxx -ldflags "-X github.com/mjl-/mox/moxvar.Distribution=$tag"
+	  CGO_ENABLED=0 go build -o muxx -ldflags "-X github.com/dwlfrth/muxx/moxvar.Distribution=$tag"
 
 A build without the `-ldflags` setting is a development build; see
 [MUXX.md](MUXX.md#building).

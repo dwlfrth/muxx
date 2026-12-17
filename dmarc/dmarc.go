@@ -18,12 +18,12 @@ import (
 	mathrand2 "math/rand/v2"
 	"time"
 
-	"github.com/mjl-/mox/dkim"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/publicsuffix"
-	"github.com/mjl-/mox/spf"
-	"github.com/mjl-/mox/stub"
+	"github.com/dwlfrth/muxx/dkim"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/publicsuffix"
+	"github.com/dwlfrth/muxx/spf"
+	"github.com/dwlfrth/muxx/stub"
 )
 
 var (

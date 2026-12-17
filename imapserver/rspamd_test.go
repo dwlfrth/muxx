@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mox-"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mox-"
 )
 
 // Test which IMAP changes train rspamd: those that make a message spam or ham for

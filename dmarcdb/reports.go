@@ -10,8 +10,8 @@ import (
 
 	"github.com/mjl-/bstore"
 
-	"github.com/mjl-/mox/dmarcrpt"
-	"github.com/mjl-/mox/dns"
+	"github.com/dwlfrth/muxx/dmarcrpt"
+	"github.com/dwlfrth/muxx/dns"
 )
 
 var (

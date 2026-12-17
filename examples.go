@@ -12,11 +12,11 @@ import (
 
 	"github.com/mjl-/sconf"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/moxvar"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/webhook"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxvar"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/webhook"
 )
 
 func cmdExample(c *cmd) {

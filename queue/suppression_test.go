@@ -3,8 +3,8 @@ package queue
 import (
 	"testing"
 
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/webapi"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/webapi"
 )
 
 func TestSuppression(t *testing.T) {

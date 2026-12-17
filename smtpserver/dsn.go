@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/mjl-/mox/dsn"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/queue"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/dsn"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // compose dsn message and add it to the queue for delivery to rcptTo.

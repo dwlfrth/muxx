@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"net"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/dnsbl"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/dnsbl"
 )
 
 func ExampleLookup() {

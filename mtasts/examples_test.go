@@ -6,8 +6,8 @@ import (
 	"log"
 	"log/slog"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mtasts"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mtasts"
 )
 
 func ExampleGet() {

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mjl-/mox/moxvar"
+	"github.com/dwlfrth/muxx/moxvar"
 )
 
 func TestHandler(t *testing.T) {

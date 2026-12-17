@@ -24,12 +24,12 @@ import (
 
 	"github.com/mjl-/sconf"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/message"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/sasl"
-	"github.com/mjl-/mox/smtp"
-	"github.com/mjl-/mox/smtpclient"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/sasl"
+	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/smtpclient"
 )
 
 var submitconf struct {

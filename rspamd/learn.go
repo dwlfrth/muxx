@@ -9,9 +9,9 @@ import (
 	"runtime/debug"
 	"sync"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/metrics"
-	"github.com/mjl-/mox/mlog"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/metrics"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 // LearnQueueSize is the maximum number of messages waiting to be sent for

@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/store"
 )
 
 func adminTestSetup(t *testing.T) mlog.Log {

@@ -17,12 +17,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/imapclient"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/sasl"
-	"github.com/mjl-/mox/smtpclient"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/imapclient"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/sasl"
+	"github.com/dwlfrth/muxx/smtpclient"
 )
 
 func tcheck(t *testing.T, err error, errmsg string) {

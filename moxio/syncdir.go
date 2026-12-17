@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/mjl-/mox/mlog"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 // SyncDir opens a directory and syncs its contents to disk.

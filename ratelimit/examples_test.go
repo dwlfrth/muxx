@@ -5,7 +5,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/mjl-/mox/ratelimit"
+	"github.com/dwlfrth/muxx/ratelimit"
 )
 
 func ExampleLimiter() {

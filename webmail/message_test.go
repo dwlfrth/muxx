@@ -3,7 +3,7 @@ package webmail
 import (
 	"testing"
 
-	"github.com/mjl-/mox/dns"
+	"github.com/dwlfrth/muxx/dns"
 )
 
 func TestParseListPostAddress(t *testing.T) {

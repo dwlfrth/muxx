@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dkim"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/smtp"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dkim"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 // DKIMSelectors returns the selectors to use for signing.

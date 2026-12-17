@@ -31,15 +31,15 @@ import (
 	"github.com/mjl-/bstore"
 	"github.com/mjl-/sherpa"
 
-	"github.com/mjl-/mox/config"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/junk"
-	"github.com/mjl-/mox/mlog"
-	"github.com/mjl-/mox/mox-"
-	"github.com/mjl-/mox/queue"
-	"github.com/mjl-/mox/store"
-	"github.com/mjl-/mox/webauth"
-	"github.com/mjl-/mox/webhook"
+	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/junk"
+	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/webauth"
+	"github.com/dwlfrth/muxx/webhook"
 )
 
 var ctxbg = context.Background()

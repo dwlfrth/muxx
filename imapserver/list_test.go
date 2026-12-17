@@ -3,8 +3,8 @@ package imapserver
 import (
 	"testing"
 
-	"github.com/mjl-/mox/imapclient"
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/imapclient"
+	"github.com/dwlfrth/muxx/store"
 )
 
 func TestListBasic(t *testing.T) {

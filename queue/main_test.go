@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/mjl-/mox/metrics"
+	"github.com/dwlfrth/muxx/metrics"
 )
 
 func TestMain(m *testing.M) {

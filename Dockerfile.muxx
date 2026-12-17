@@ -9,7 +9,7 @@ WORKDIR /build
 COPY . .
 ARG DISTRIBUTION TARGETOS TARGETARCH
 RUN test -n "$DISTRIBUTION" || { echo "build argument DISTRIBUTION is required, the release tag, e.g. muxx-202611191730" >&2; exit 1; }
-RUN GOPROXY=off CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /muxx -ldflags "-X github.com/mjl-/mox/moxvar.Distribution=$DISTRIBUTION"
+RUN GOPROXY=off CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -o /muxx -ldflags "-X github.com/dwlfrth/muxx/moxvar.Distribution=$DISTRIBUTION"
 
 # Using latest may break at some point, but will hopefully be convenient most of the time.
 FROM alpine:latest

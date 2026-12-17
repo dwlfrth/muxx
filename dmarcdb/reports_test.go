@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mjl-/mox/dmarcrpt"
-	"github.com/mjl-/mox/dns"
-	"github.com/mjl-/mox/mox-"
+	"github.com/dwlfrth/muxx/dmarcrpt"
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mox-"
 )
 
 var ctxbg = context.Background()

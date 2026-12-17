@@ -3,7 +3,7 @@ package imapserver
 import (
 	"testing"
 
-	"github.com/mjl-/mox/store"
+	"github.com/dwlfrth/muxx/store"
 )
 
 func TestNumSetContains(t *testing.T) {
