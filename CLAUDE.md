@@ -71,13 +71,13 @@ hand on the tag, as for the two releases tagged before this.
 it checks that the tag is annotated, named `muxx-YYYYMMDDHHMM` and on a commit
 made on `main` itself (a merge commit, not one of a merged branch), and that
 the release was not pushed before (a moved tag must not replace an image),
-builds for linux/amd64, checks the version of the build (release named, no
-local changes), and pushes it to `ghcr.io/dwlfrth/muxx:<release>` and
+builds for linux/amd64 and linux/arm64, checks the version of each build
+(release named, no local changes, the binary for its platform), and pushes it to `ghcr.io/dwlfrth/muxx:<release>` and
 `latest` (see "Decisions"). On any branch, when the image files change, it
-only builds, so a change to them is tested before the merge. Only
-linux/amd64 is built, the platform of the servers that run muxx: arm64 was
-built at first, under emulation, and took most of each run's time for a
-platform nothing runs. `Dockerfile.muxx` builds with the Go version CI tests
+only builds, so a change to them is tested before the merge. Go compiles for
+both platforms on the amd64 runner (see "Decisions"); only the final stage's
+package install and the arm64 version check run under emulation (QEMU).
+`Dockerfile.muxx` builds with the Go version CI tests
 with (`golang:1.27-alpine`): bump it together with CI's 1.27. The workflow's
 actions are pinned by commit, with the version as comment; bump them by hand.
 `Dockerfile.muxx.dockerignore` keeps `.git` in the build context for the
@@ -217,6 +217,12 @@ not real.
   `docker/metadata-action` adds `latest` by default for the `type=match` tag
   (`flavor` unset). The docs said "never `latest`" until this was noticed,
   while every release built with that action (since 2026-11-21) moved it.
+- 2026-12-17: the image is built for linux/arm64 too, for arm64 servers and
+  for docker on Apple silicon. arm64 was built at first and dropped
+  (2026-11-21): the whole Go build ran under emulation and took most of each
+  run's time, for a platform none of the servers runs. Go now cross-compiles
+  (muxx is pure Go). Tests run on amd64 only; the arm64 image is checked by
+  running its binary.
 
 ## Authentication decisions
 

@@ -87,8 +87,8 @@ After starting, you can access the admin web interface on internal IPs.
 
 # Compiling
 
-Each release comes prebuilt for linux/amd64 in its container image, see Docker
-below. To run that binary without docker, copy it out of the image:
+Each release comes prebuilt for linux/amd64 and linux/arm64 in its container
+image, see Docker below. To run that binary without docker, copy it out of the image:
 
 	docker create --name muxx-bin ghcr.io/dwlfrth/muxx:<release>
 	docker cp muxx-bin:/bin/muxx ./muxx && docker rm muxx-bin
