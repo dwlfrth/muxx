@@ -865,8 +865,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# connections and related MTA-STS/DANE policies are sent to domains if their
 	# TLSRPT DNS record requests them. Reports covering a 24 hour UTC interval are
 	# sent daily. Reports are sent from the postmaster address of the configured
-	# domain the mailhostname is in. If there is no such domain, or it does not have
-	# DKIM configured, no reports are sent. (optional)
+	# domain the mailhostname is in, skipping domains with ExternalMX. If there is no
+	# such domain, or it does not have DKIM configured, no reports are sent.
+	# (optional)
 	NoOutgoingTLSReports: false
 
 	# Also send TLS reports if there were no SMTP STARTTLS connection failures. By
