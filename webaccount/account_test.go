@@ -269,6 +269,23 @@ func TestAccount(t *testing.T) {
 		userAuthError(resp, "user:noAuth")
 	}
 
+	// API calls before login have a limited request body: anyone can call them, and
+	// the API reads the whole body into memory.
+	preLogin := func(body string) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/LoginPrep", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		handle(apiHandler, false, rr, req)
+		return rr.Body.String()
+	}
+	if resp := preLogin(`{"params":["` + strings.Repeat("a", 1024*1024) + `"]}`); !strings.Contains(resp, "request body too large") {
+		t.Fatalf("large request before login: got %q, expected request body too large", resp)
+	}
+	if resp := preLogin(`{"params":[]}`); !strings.Contains(resp, `"result"`) {
+		t.Fatalf("request before login: got %q, expected result", resp)
+	}
+
 	testHTTP("POST", "/api/Bogus", httpHeaders{}, http.StatusOK, nil, noAuth)
 	testHTTP("POST", "/api/Bogus", httpHeaders{hdrCSRFBad}, http.StatusOK, nil, noAuth)
 	testHTTP("POST", "/api/Bogus", httpHeaders{hdrSessionBad}, http.StatusOK, nil, noAuth)
@@ -384,6 +401,29 @@ func TestAccount(t *testing.T) {
 	}
 	testImport(filepath.FromSlash("../testdata/importtest.mbox.zip"), 2)
 	testImport(filepath.FromSlash("../testdata/importtest.maildir.tgz"), 2)
+
+	// An upload larger than the account's quota is refused while uploading, before it
+	// fills the disk with temporary files.
+	origQuota := mox.Conf.Static.QuotaMessageSize
+	mox.Conf.Static.QuotaMessageSize = 1000
+	var bigBody bytes.Buffer
+	mpw := multipart.NewWriter(&bigBody)
+	part, err := mpw.CreateFormFile("file", "big.zip")
+	tcheck(t, err, "creating form file")
+	_, err = part.Write(bytes.Repeat([]byte("x"), 2*1024*1024))
+	tcheck(t, err, "write part")
+	err = mpw.Close()
+	tcheck(t, err, "close multipart writer")
+	bigReq := httptest.NewRequest("POST", "/import", &bigBody)
+	bigReq.Header.Add("Content-Type", mpw.FormDataContentType())
+	bigReq.Header.Add("x-mox-csrf", string(csrfToken))
+	bigReq.Header.Add("Cookie", cookieOK.String())
+	bigResp := httptest.NewRecorder()
+	handle(apiHandler, false, bigResp, bigReq)
+	mox.Conf.Static.QuotaMessageSize = origQuota
+	if bigResp.Code != http.StatusBadRequest || !strings.Contains(bigResp.Body.String(), "larger than account quota") {
+		t.Fatalf("import larger than quota: got status %d, %q, expected 400 larger than account quota", bigResp.Code, bigResp.Body.String())
+	}
 
 	// Check there are messages, with the right flags.
 	acc.DB.Read(ctxbg, func(tx *bstore.Tx) error {

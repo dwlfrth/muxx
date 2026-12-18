@@ -286,3 +286,26 @@ test email
 		ts.smtpErr(err, &smtpclient.Error{Code: smtp.C451LocalErr, Secode: smtp.SeSys3Other0})
 	})
 }
+
+// A domain with only aliases, no account addresses, receives email for its aliases.
+func TestAliasOnlyDomain(t *testing.T) {
+	resolver := dns.MockResolver{
+		A:   map[string][]string{"example.org.": {"127.0.0.10"}}, // For mx check.
+		PTR: map[string][]string{"127.0.0.10": {"example.org."}}, // To get passed junk filter.
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	msg := strings.ReplaceAll(`From: <other@example.org>
+To: <all@aliasonly.example>
+Subject: test
+
+test email
+`, "\n", "\r\n")
+
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "other@example.org", "all@aliasonly.example", int64(len(msg)), strings.NewReader(msg), false, false, false)
+		ts.smtpErr(err, nil)
+		ts.checkCount("Inbox", 1)
+	})
+}

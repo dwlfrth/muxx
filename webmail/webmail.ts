@@ -2002,8 +2002,11 @@ const compose = (opts: ComposeOptions, listMailboxes: listMailboxes, setLocation
 	}
 
 	let haveFrom = false
+	// An address of ours given as From wins over the login address: a select with
+	// both marked selected shows the last.
+	const fromExact = opts.from && opts.from.length === 1 ? accountAddresses.find(a => a.User && equalAddress(a, opts.from![0])) : undefined
 	const fromOptions = accountAddresses.filter(a => a.User).map(a => {
-		const selected = opts.from && opts.from.length === 1 && equalAddress(a, opts.from[0]) || loginAddress && equalAddress(a, loginAddress) && (!opts.from || envelopeIdentity(opts.from))
+		const selected = fromExact ? a === fromExact : loginAddress && equalAddress(a, loginAddress) && (!opts.from || envelopeIdentity(opts.from))
 		const o = dom.option(formatAddress(a), selected ? attr.selected('') : [])
 		if (selected) {
 			haveFrom = true
@@ -3133,8 +3136,14 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		const subjectPrefix = forward ? 'Fwd:' : 'Re:'
 		let subject = mi.Envelope.Subject || ''
 		subject = (RegExp('^'+subjectPrefix, 'i').test(subject) ? '' : subjectPrefix+' ') + subject
+		// Our own address to send from: the first of ours in To, then Cc, then the address
+		// the message was delivered to (e.g. when we were in Bcc), then From (replying to
+		// a message we sent).
+		const rcptDom = accountAddresses.find(a => (a.Domain.Unicode || a.Domain.ASCII) === m.RcptToDomain)?.Domain
+		const rcptTo: api.MessageAddress[] = rcptDom && m.RcptToLocalpart ? [{Name: '', User: m.RcptToLocalpart, Domain: rcptDom}] : []
+		const own = envelopeIdentity([...(mi.Envelope.To || []), ...(mi.Envelope.CC || []), ...rcptTo, ...(mi.Envelope.From || [])])
 		const opts: ComposeOptions = {
-			from: mi.Envelope.To || undefined,
+			from: own ? [own] : undefined,
 			to: to.map(a => formatAddress(a)),
 			cc: cc.map(a => formatAddress(a)),
 			bcc: bcc.map(a => formatAddress(a)),

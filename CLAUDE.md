@@ -249,6 +249,26 @@ not real.
   escaped the failed-login limit behind proxies that append, e.g. nginx with
   `$proxy_add_x_forwarded_for`. With several proxies, the one in front of muxx
   must set the header to the client's address.
+- 2026-12-17: an incoming message's DKIM signatures are verified up to
+  `dkim.MaxVerify` (10), the rest ignored, as RFC 6376 allows: each costs a DNS
+  lookup and a hash of the whole body, so a message of 100 MB with hundreds of
+  signatures from a domain with a key for every selector kept a CPU busy for
+  the minute of the verification timeout, which only limits the DNS lookups.
+- 2026-12-17: webhooks refuse internal addresses (loopback, private,
+  link-local, multicast, unspecified, 100.64.0.0/10), checked when connecting,
+  after DNS, unless the URL's host is in `WebhookInternalHosts`: account users
+  set their own webhook URLs, and "Test webhook" shows the start of the
+  response, so any account could read services on the server and its network
+  (e.g. rspamd's controller, which trusts localhost). A server whose webhooks
+  go to an application on the same machine or network lists its host there
+  before upgrading: its release note says so.
+- 2026-12-18: the web interfaces' API calls before login (`LoginPrep`, `Login`,
+  `LoginOIDCEnabled`) take at most 64 KB of request body, sent within 30
+  seconds (`webauth.PreLogin`, which also lists those calls), and webmail's
+  API at most twice the maximum message size: the API reads each request into
+  memory, and one unauthenticated 300 MB request took a server from 41 MB to
+  1.37 GB. The read deadline reaches the connection through
+  `loggingWriter.Unwrap`.
 
 ## Authentication decisions
 

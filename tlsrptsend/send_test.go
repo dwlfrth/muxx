@@ -517,4 +517,11 @@ func TestSendReports(t *testing.T) {
 		"tlsreports@xn--74h.example":           {report1},
 		"tlsreports2@mailhost.xn--74h.example": {report2},
 	})
+
+	// The domain the mail host is in has an external MX: its postmaster address
+	// receives email elsewhere, and no other domain is configured, so no reports.
+	dom := mox.Conf.Dynamic.Domains["mox.example"]
+	dom.ExternalMX = true
+	mox.Conf.Dynamic.Domains["mox.example"] = dom
+	test(tlsResults, map[string][]tlsrpt.Report{})
 }

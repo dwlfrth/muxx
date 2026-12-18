@@ -41,6 +41,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mjl-/adns"
@@ -126,11 +127,11 @@ type Client struct {
 	tr                      *moxio.TraceReader // Kept for changing trace levels between cmd/auth/data.
 	tw                      *moxio.TraceWriter
 	log                     mlog.Log
-	lastlog                 time.Time // For adding delta timestamps between log lines.
-	cmds                    []string  // Last or active command, for generating errors and metrics.
-	cmdStart                time.Time // Start of command.
-	tls                     bool      // Whether connection is TLS protected.
-	firstReadAfterHandshake bool      // To detect TLS alert error from remote just after handshake.
+	lastlog                 atomic.Int64 // Unix nanoseconds of the last log line, for delta timestamps. Atomic: a pipelined delivery logs from its reader and writer.
+	cmds                    []string     // Last or active command, for generating errors and metrics.
+	cmdStart                time.Time    // Start of command.
+	tls                     bool         // Whether connection is TLS protected.
+	firstReadAfterHandshake bool         // To detect TLS alert error from remote just after handshake.
 
 	botched  bool // If set, protocol is out of sync and no further commands can be sent.
 	needRset bool // If set, a new delivery requires an RSET command.
@@ -293,19 +294,17 @@ func New(ctx context.Context, elog *slog.Logger, conn net.Conn, tlsMode TLSMode,
 		daneMoreHostnames:     opts.DANEMoreHostnames,
 		daneVerifiedRecord:    opts.DANEVerifiedRecord,
 		clientCert:            opts.ClientCert,
-		lastlog:               time.Now(),
 		cmds:                  []string{"(none)"},
 		recipientDomainResult: ensureResult(opts.RecipientDomainResult),
 		hostResult:            ensureResult(opts.HostResult),
 		tlsConfigOpts:         opts.TLSConfig,
 	}
+	c.lastlog.Store(time.Now().UnixNano())
 	c.log = mlog.New("smtpclient", elog).WithFunc(func() []slog.Attr {
-		now := time.Now()
-		l := []slog.Attr{
-			slog.Duration("delta", now.Sub(c.lastlog)),
+		now := time.Now().UnixNano()
+		return []slog.Attr{
+			slog.Duration("delta", time.Duration(now-c.lastlog.Swap(now))),
 		}
-		c.lastlog = now
-		return l
 	})
 
 	if tlsMode == TLSImmediate {

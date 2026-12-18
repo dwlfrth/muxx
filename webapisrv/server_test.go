@@ -295,6 +295,21 @@ func TestServer(t *testing.T) {
 	tcompare(t, len(sendRes.Submissions), 1)
 	tcompare(t, sendRes.Submissions[0].FromID != "", true)
 
+	// From at a domain without catchall separator: sent with the plain address, no
+	// unique ID. It crashed before, indexing the empty separator list.
+	fromIDClient := webapi.Client{BaseURL: hs.URL + "/v0/", Username: "mjl+fromid@mox.example", Password: pw0}
+	sendRes, err = fromIDClient.Send(ctxbg, webapi.SendRequest{
+		Message: webapi.Message{
+			From:    []webapi.NameAddress{{Address: "mjl@other.example"}},
+			To:      []webapi.NameAddress{{Address: "remote@example.org"}},
+			Subject: "test",
+			Text:    "hi",
+		},
+	})
+	tcheckf(t, err, "send from domain without catchall separator")
+	tcompare(t, len(sendRes.Submissions), 1)
+	tcompare(t, sendRes.Submissions[0].FromID, "")
+
 	// Trigger various error conditions.
 	_, err = client.Send(ctxbg, webapi.SendRequest{
 		Message: webapi.Message{

@@ -294,6 +294,10 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 	var confDKIM config.DKIM
 	for {
 		confDom, ok := mox.Conf.Domain(fromDom)
+		if confDom.ExternalMX {
+			// Its postmaster address receives email at other servers, skip to the parent domain.
+			confDom, ok = config.Domain{}, false
+		}
 		if confDom.Disabled {
 			return true, fmt.Errorf("domain is temporarily disabled")
 		} else if len(confDom.DKIM.Sign) > 0 {

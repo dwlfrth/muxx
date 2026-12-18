@@ -155,6 +155,12 @@ func (w *loggingWriter) Flush() {
 	w.W.Flush()
 }
 
+// Unwrap gives http.ResponseController access to the connection, e.g. to set a
+// read deadline.
+func (w *loggingWriter) Unwrap() http.ResponseWriter {
+	return w.W
+}
+
 func (w *loggingWriter) Header() http.Header {
 	return w.W.Header()
 }

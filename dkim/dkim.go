@@ -60,6 +60,12 @@ const (
 	StatusPermerror Status = "permerror" // Message cannot be verified. E.g. when a required header field is absent or for invalid (combination of) parameters. Typically set if a DNS record does not allow the signature, e.g. due to algorithm mismatch or expiry.
 )
 
+// MaxVerify is the maximum number of signatures of a message that Verify
+// verifies. Each one costs a DNS lookup and a hash of the whole message body.
+// Messages are rarely signed more than a few times, e.g. by the author's domain,
+// its email service and a mailing list.
+const MaxVerify = 10
+
 // Lookup errors.
 var (
 	ErrNoRecord        = errors.New("dkim: no dkim dns record for selector and domain")
@@ -339,7 +345,8 @@ func Lookup(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, selec
 // Verify parses the DKIM-Signature headers in a message and verifies each of them.
 //
 // If the headers of the message cannot be found, an error is returned.
-// Otherwise, each DKIM-Signature header is reflected in the returned results.
+// Otherwise, each DKIM-Signature header is reflected in the returned results,
+// except those after the first MaxVerify that are verified, which are ignored.
 //
 // NOTE: Verify does not check if the domain (d=) that signed the message is
 // the domain of the sender. The caller, e.g. through DMARC, should do this.
@@ -382,6 +389,7 @@ func Verify(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, smtpu
 
 	// todo: reuse body hashes and possibly verify signatures in parallel. and start the dns lookup immediately. ../rfc/6376:2697
 
+	var verified int
 	for _, h := range hdrs {
 		if h.lkey != "dkim-signature" {
 			continue
@@ -407,6 +415,14 @@ func Verify(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, smtpu
 			results = append(results, Result{StatusPolicy, sig, nil, false, err})
 			continue
 		}
+
+		// Each verification looks up a key and hashes the whole body: without a limit, a
+		// message with many signatures keeps a CPU busy. ../rfc/6376:1989 ../rfc/6376:2455
+		if verified >= MaxVerify {
+			log.Info("ignoring further dkim signatures", slog.Int("max", MaxVerify))
+			break
+		}
+		verified++
 
 		br := bufio.NewReader(&moxio.AtReader{R: r, Offset: int64(bodyOffset)})
 		status, txt, authentic, err := verifySignature(ctx, log.Logger, resolver, sig, h, canonHeaderSimple, canonDataSimple, hdrs, verifySig, br, ignoreTestMode)

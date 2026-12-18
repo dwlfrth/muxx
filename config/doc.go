@@ -865,8 +865,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# connections and related MTA-STS/DANE policies are sent to domains if their
 	# TLSRPT DNS record requests them. Reports covering a 24 hour UTC interval are
 	# sent daily. Reports are sent from the postmaster address of the configured
-	# domain the mailhostname is in. If there is no such domain, or it does not have
-	# DKIM configured, no reports are sent. (optional)
+	# domain the mailhostname is in, skipping domains with ExternalMX. If there is no
+	# such domain, or it does not have DKIM configured, no reports are sent.
+	# (optional)
 	NoOutgoingTLSReports: false
 
 	# Also send TLS reports if there were no SMTP STARTTLS connection failures. By
@@ -891,6 +892,18 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# the message index database file (account for approximately 15% overhead).
 	# (optional)
 	QuotaMessageSize: 0
+
+	# Host names or IP addresses, as in webhook URLs, that webhooks may connect to
+	# although they are internal: loopback, private, link-local, multicast,
+	# unspecified or shared (100.64.0.0/10) addresses. Webhooks to other hosts at such
+	# addresses are refused when connecting, after DNS: account users set their own
+	# webhook URLs, and could otherwise reach services on this server and its network,
+	# and read the start of their response by testing a webhook. List here e.g.
+	# localhost for an application on this server that receives webhooks. With an HTTP
+	# proxy from the environment (HTTPS_PROXY), the proxy is what webhooks connect to.
+	# (optional)
+	WebhookInternalHosts:
+		-
 
 	# Use an rspamd server (version 4.1.1 or later) for spam filtering of incoming
 	# messages, and train it as the account's junk filter is trained. Without this
@@ -1354,7 +1367,11 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 			# mechanism to both send outgoing messages with and without unique fromid for a
 			# given email address. With the webapi and webmail, a unique id will be generated.
 			# For submission, the id from the SMTP MAIL FROM command is used if present, and a
-			# unique id is generated otherwise. (optional)
+			# unique id is generated otherwise. The unique id is added with the catchall
+			# separator of the domain of the SMTP MAIL FROM address, which for SMTP submission
+			# can be another domain of the account than the message From address. Messages
+			# with such an address at a domain without catchall separator are sent without
+			# unique id. (optional)
 			FromIDLoginAddresses:
 				-
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dwlfrth/muxx/mox-"
 )
@@ -129,5 +130,24 @@ func TestHealth(t *testing.T) {
 	srv.ServeHTTP(rw, req)
 	if rw.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("health POST: got status %d, expected %d", rw.Code, http.StatusMethodNotAllowed)
+	}
+}
+
+// Handlers reach the connection through loggingWriter, e.g. to limit the time to
+// send a request body before login.
+func TestLoggingWriterReadDeadline(t *testing.T) {
+	errc := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lw := &loggingWriter{W: w.(responseWriterFlusher), R: r}
+		errc <- http.NewResponseController(lw).SetReadDeadline(time.Now().Add(time.Minute))
+	}))
+	defer srv.Close()
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	resp.Body.Close()
+	if err := <-errc; err != nil {
+		t.Fatalf("setting read deadline through loggingWriter: %v", err)
 	}
 }
