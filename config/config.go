@@ -208,13 +208,13 @@ type Listener struct {
 		Enabled   bool
 		Port      int  `sconf:"optional" sconf-doc:"TLS port, 443 by default. You should only override this if you cannot listen on port 443 directly. Autoconfig requests will be made to port 443, so you'll have to add an external mechanism to get the connection here, e.g. by configuring port forwarding."`
 		NonTLS    bool `sconf:"optional" sconf-doc:"If set, plain HTTP instead of HTTPS is spoken on the configured port. Can be useful when the autoconfig domain is reverse proxied."`
-		Forwarded bool `sconf:"optional" sconf-doc:"If set, X-Forwarded-* headers are used for the remote IP address for rate limiting and logging."`
+		Forwarded bool `sconf:"optional" sconf-doc:"If set, X-Forwarded-* headers are used for the remote IP address for rate limiting and logging. The client's address is the last one in X-Forwarded-For, which the reverse proxy in front of muxx must add: earlier ones can be made up by the client. With several proxies, the one in front of muxx must set it to the client's address."`
 	} `sconf:"optional" sconf-doc:"Serve autoconfiguration/autodiscovery to simplify configuring email applications, will use port 443. Requires a TLS config."`
 	MTASTSHTTPS struct {
 		Enabled   bool
 		Port      int  `sconf:"optional" sconf-doc:"TLS port, 443 by default. You should only override this if you cannot listen on port 443 directly. MTA-STS requests will be made to port 443, so you'll have to add an external mechanism to get the connection here, e.g. by configuring port forwarding."`
 		NonTLS    bool `sconf:"optional" sconf-doc:"If set, plain HTTP instead of HTTPS is spoken on the configured port. Can be useful when the mta-sts domain is reverse proxied."`
-		Forwarded bool `sconf:"optional" sconf-doc:"If set, X-Forwarded-* headers are used for the remote IP address for rate limiting and logging."`
+		Forwarded bool `sconf:"optional" sconf-doc:"If set, X-Forwarded-* headers are used for the remote IP address for rate limiting and logging. The client's address is the last one in X-Forwarded-For, which the reverse proxy in front of muxx must add: earlier ones can be made up by the client. With several proxies, the one in front of muxx must set it to the client's address."`
 	} `sconf:"optional" sconf-doc:"Serve MTA-STS policies describing SMTP TLS requirements. Requires a TLS config."`
 	WebserverHTTP struct {
 		Enabled           bool
@@ -233,7 +233,7 @@ type WebService struct {
 	Enabled   bool
 	Port      int    `sconf:"optional" sconf-doc:"Default 80 for HTTP and 443 for HTTPS. See Hostname at Listener for hostname matching behaviour."`
 	Path      string `sconf:"optional" sconf-doc:"Path to serve requests on. Should end with a slash, related to cookie paths."`
-	Forwarded bool   `sconf:"optional" sconf-doc:"If set, X-Forwarded-* headers are used for the remote IP address for rate limiting and for the \"secure\" status of cookies."`
+	Forwarded bool   `sconf:"optional" sconf-doc:"If set, X-Forwarded-* headers are used for the remote IP address for rate limiting and for the \"secure\" status of cookies. The client's address is the last one in X-Forwarded-For, which the reverse proxy in front of muxx must add: earlier ones can be made up by the client. With several proxies, the one in front of muxx must set it to the client's address."`
 }
 
 // Transport is a method to delivery a message. At most one of the fields can
@@ -463,7 +463,7 @@ type OIDC struct {
 	Scopes           []string `sconf:"optional" sconf-doc:"Scopes to request. Default: openid, email and profile. The provider must include the email claim, and the groups claim if AdminGroups is set, in the ID token."`
 	EmailClaim       string   `sconf:"optional" sconf-doc:"Claim with the email address that selects the account. Default: email. If the ID token has email_verified set to false, login is refused."`
 	GroupsClaim      string   `sconf:"optional" sconf-doc:"Claim with the list of groups of the user. Default: groups."`
-	AdminGroups      []string `sconf:"optional" sconf-doc:"Members of any of these groups have admin rights when logged in through the provider, in addition to accounts with Admin set and OpenFGA."`
+	AdminGroups      []string `sconf:"optional" sconf-doc:"Members of any of these groups have admin rights when logged in through the provider, in addition to accounts with Admin set and OpenFGA. The groups are those of the login, so rights from them end 12 hours after it, however much the session is used: the next login gets the provider's current groups."`
 }
 
 type SubjectPass struct {

@@ -207,13 +207,25 @@ func Check(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind stri
 
 func ClientIP(log mlog.Log, isForwarded bool, r *http.Request) net.IP {
 	if isForwarded {
-		s := r.Header.Get("X-Forwarded-For")
-		ipstr := strings.TrimSpace(strings.Split(s, ",")[0])
-		return net.ParseIP(ipstr)
+		return net.ParseIP(ForwardedIP(r))
 	}
 
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	return net.ParseIP(host)
+}
+
+// ForwardedIP returns the client's address from the X-Forwarded-For header: the
+// last one, added by the reverse proxy in front of muxx. The ones before it come
+// from the client or from proxies before it, so anyone can make them up, e.g. to
+// get a fresh rate limit with each login attempt. Header lines after the first
+// count too: Get only reads the first.
+func ForwardedIP(r *http.Request) string {
+	l := r.Header.Values("X-Forwarded-For")
+	if len(l) == 0 {
+		return ""
+	}
+	t := strings.Split(l[len(l)-1], ",")
+	return strings.TrimSpace(t[len(t)-1])
 }
 
 func isHTTPS(isForwarded bool, r *http.Request) bool {

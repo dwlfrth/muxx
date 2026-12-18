@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -164,7 +165,7 @@ func TestAdminAccountAuth(t *testing.T) {
 	accSession, _, err := store.SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false)
 	tcheck(t, err, "add account session")
 	var ended bool
-	store.LiveLoginAdd("mjl", true, 0, "", "", func() { ended = true })
+	store.LiveLoginAdd("mjl", time.Now(), true, 0, "", "", func() { ended = true })
 	api.AccountSessionsEnd(ctxbg, "mjl", false)
 	if _, err := store.SessionUse(ctxbg, log, "mjl", accSession, ""); err == nil {
 		t.Fatalf("account session valid after admin ended sessions")
@@ -181,7 +182,7 @@ func TestAdminAccountAuth(t *testing.T) {
 	}
 	aps := api.AccountAppPasswords(ctxbg, "mjl")
 	var phoneEnded bool
-	store.LiveLoginAdd("mjl", false, aps[0].ID, "", "", func() { phoneEnded = true })
+	store.LiveLoginAdd("mjl", time.Now(), false, aps[0].ID, "", "", func() { phoneEnded = true })
 	aps = api.AccountAppPasswords(ctxbg, "mjl")
 	if len(aps) != 2 || aps[0].Connections != 1 || aps[1].Connections != 0 {
 		t.Fatalf("app passwords: %+v, expected phone with 1 connection and laptop with 0", aps)

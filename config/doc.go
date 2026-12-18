@@ -208,7 +208,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		GroupsClaim:
 
 		# Members of any of these groups have admin rights when logged in through the
-		# provider, in addition to accounts with Admin set and OpenFGA. (optional)
+		# provider, in addition to accounts with Admin set and OpenFGA. The groups are
+		# those of the login, so rights from them end 12 hours after it, however much the
+		# session is used: the next login gets the provider's current groups. (optional)
 		AdminGroups:
 			-
 
@@ -410,7 +412,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Path:
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and for the "secure" status of cookies. (optional)
+				# limiting and for the "secure" status of cookies. The client's address is the
+				# last one in X-Forwarded-For, which the reverse proxy in front of muxx must add:
+				# earlier ones can be made up by the client. With several proxies, the one in
+				# front of muxx must set it to the client's address. (optional)
 				Forwarded: false
 
 			# Account web interface listener like AccountHTTP, but for HTTPS. Requires a TLS
@@ -427,7 +432,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Path:
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and for the "secure" status of cookies. (optional)
+				# limiting and for the "secure" status of cookies. The client's address is the
+				# last one in X-Forwarded-For, which the reverse proxy in front of muxx must add:
+				# earlier ones can be made up by the client. With several proxies, the one in
+				# front of muxx must set it to the client's address. (optional)
 				Forwarded: false
 
 			# Admin web interface, for managing domains, accounts, etc. Default path is
@@ -447,7 +455,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Path:
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and for the "secure" status of cookies. (optional)
+				# limiting and for the "secure" status of cookies. The client's address is the
+				# last one in X-Forwarded-For, which the reverse proxy in front of muxx must add:
+				# earlier ones can be made up by the client. With several proxies, the one in
+				# front of muxx must set it to the client's address. (optional)
 				Forwarded: false
 
 			# Admin web interface listener like AdminHTTP, but for HTTPS. Requires a TLS
@@ -464,7 +475,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Path:
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and for the "secure" status of cookies. (optional)
+				# limiting and for the "secure" status of cookies. The client's address is the
+				# last one in X-Forwarded-For, which the reverse proxy in front of muxx must add:
+				# earlier ones can be made up by the client. With several proxies, the one in
+				# front of muxx must set it to the client's address. (optional)
 				Forwarded: false
 
 			# Webmail client, for reading email. Default path is /webmail/. (optional)
@@ -480,7 +494,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Path:
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and for the "secure" status of cookies. (optional)
+				# limiting and for the "secure" status of cookies. The client's address is the
+				# last one in X-Forwarded-For, which the reverse proxy in front of muxx must add:
+				# earlier ones can be made up by the client. With several proxies, the one in
+				# front of muxx must set it to the client's address. (optional)
 				Forwarded: false
 
 			# Webmail client, like WebmailHTTP, but for HTTPS. Requires a TLS config.
@@ -497,7 +514,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Path:
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and for the "secure" status of cookies. (optional)
+				# limiting and for the "secure" status of cookies. The client's address is the
+				# last one in X-Forwarded-For, which the reverse proxy in front of muxx must add:
+				# earlier ones can be made up by the client. With several proxies, the one in
+				# front of muxx must set it to the client's address. (optional)
 				Forwarded: false
 
 			# Like WebAPIHTTPS, but with plain HTTP, without TLS. (optional)
@@ -513,7 +533,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Path:
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and for the "secure" status of cookies. (optional)
+				# limiting and for the "secure" status of cookies. The client's address is the
+				# last one in X-Forwarded-For, which the reverse proxy in front of muxx must add:
+				# earlier ones can be made up by the client. With several proxies, the one in
+				# front of muxx must set it to the client's address. (optional)
 				Forwarded: false
 
 			# WebAPI, a simple HTTP/JSON-based API for email, with HTTPS (requires a TLS
@@ -530,7 +553,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Path:
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and for the "secure" status of cookies. (optional)
+				# limiting and for the "secure" status of cookies. The client's address is the
+				# last one in X-Forwarded-For, which the reverse proxy in front of muxx must add:
+				# earlier ones can be made up by the client. With several proxies, the one in
+				# front of muxx must set it to the client's address. (optional)
 				Forwarded: false
 
 			# Serve prometheus metrics at /metrics and a health check at /health, for
@@ -565,7 +591,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				NonTLS: false
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and logging. (optional)
+				# limiting and logging. The client's address is the last one in X-Forwarded-For,
+				# which the reverse proxy in front of muxx must add: earlier ones can be made up
+				# by the client. With several proxies, the one in front of muxx must set it to the
+				# client's address. (optional)
 				Forwarded: false
 
 			# Serve MTA-STS policies describing SMTP TLS requirements. Requires a TLS config.
@@ -584,7 +613,10 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				NonTLS: false
 
 				# If set, X-Forwarded-* headers are used for the remote IP address for rate
-				# limiting and logging. (optional)
+				# limiting and logging. The client's address is the last one in X-Forwarded-For,
+				# which the reverse proxy in front of muxx must add: earlier ones can be made up
+				# by the client. With several proxies, the one in front of muxx must set it to the
+				# client's address. (optional)
 				Forwarded: false
 
 			# All configured WebHandlers will serve on an enabled listener. (optional)

@@ -2591,7 +2591,7 @@ func (a *Account) SetPassword(log mlog.Log, password string) error {
 	})
 	if err == nil {
 		log.Info("new password set for account", slog.String("account", a.Name))
-		liveLoginsEnd(a.Name, func(*liveLogin) bool { return true })
+		liveLoginsEndAll(a.Name)
 	}
 	return err
 }
@@ -2604,7 +2604,7 @@ func (a *Account) SessionsClear(ctx context.Context, log mlog.Log) error {
 		return sessionRemoveAll(ctx, log, tx, a.Name)
 	})
 	if err == nil {
-		if n := liveLoginsEnd(a.Name, func(*liveLogin) bool { return true }); n > 0 {
+		if n := liveLoginsEndAll(a.Name); n > 0 {
 			log.Info("ended live logins", slog.String("account", a.Name), slog.Int("count", n))
 		}
 	}

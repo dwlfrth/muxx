@@ -31,8 +31,12 @@ type liveLogin struct {
 var live = struct {
 	sync.Mutex
 	accounts map[string]map[*liveLogin]struct{}
+	// When all live logins of an account were last ended, e.g. by a password change.
+	// A login whose credentials were checked before then may have passed with the
+	// old ones, and is ended when it registers.
+	endedAll map[string]time.Time
 	checker  sync.Once
-}{accounts: map[string]map[*liveLogin]struct{}{}}
+}{accounts: map[string]map[*liveLogin]struct{}{}, endedAll: map[string]time.Time{}}
 
 // liveCheckInterval is how often accounts with live logins are checked for a
 // switch to single sign-on, which is configuration, so has no event.
@@ -41,10 +45,12 @@ var liveCheckInterval = 30 * time.Second
 // LiveLoginAdd registers a logged-in connection or event stream of the account,
 // with how it logged in: with the account password, with app password
 // appPasswordID if not 0, or with the TLS public key with fingerprint tlsKey if
-// not empty. End must close it, and may be called at any time from another
-// goroutine, and is called before returning if the app password or key was
-// removed meanwhile. The returned function unregisters it, when it ends by itself.
-func LiveLoginAdd(accName string, password bool, appPasswordID int64, tlsKey string, session SessionToken, end func()) (remove func()) {
+// not empty. Checked is when its credentials were checked, taken before the
+// check. End must close it, and may be called at any time from another
+// goroutine, and is called before returning if the credentials changed after
+// checked, or the app password or key was removed meanwhile. The returned
+// function unregisters it, when it ends by itself.
+func LiveLoginAdd(accName string, checked time.Time, password bool, appPasswordID int64, tlsKey string, session SessionToken, end func()) (remove func()) {
 	// Only with single sign-on configured, which needs a restart to change: without,
 	// the checker has nothing to do, and would read the config tests reload.
 	if mox.Conf.Static.OIDC != nil {
@@ -52,6 +58,13 @@ func LiveLoginAdd(accName string, password bool, appPasswordID int64, tlsKey str
 	}
 	l := &liveLogin{password, appPasswordID, tlsKey, session, end}
 	live.Lock()
+	// Credentials changed during the check: it may have passed with the old ones,
+	// and the change found nothing to end.
+	if checked.Before(live.endedAll[accName]) {
+		live.Unlock()
+		end()
+		return func() {}
+	}
 	if live.accounts[accName] == nil {
 		live.accounts[accName] = map[*liveLogin]struct{}{}
 	}
@@ -116,6 +129,16 @@ func liveAppPasswordConnections(accName string) map[int64]int {
 		}
 	}
 	return m
+}
+
+// liveLoginsEndAll ends all live logins of the account, and those whose
+// credentials were checked before now when they register. Called after the
+// change of credentials is stored.
+func liveLoginsEndAll(accName string) int {
+	live.Lock()
+	live.endedAll[accName] = time.Now()
+	live.Unlock()
+	return liveLoginsEnd(accName, func(*liveLogin) bool { return true })
 }
 
 // liveLoginsEnd ends the account's live logins that match, and returns how many.

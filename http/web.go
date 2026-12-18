@@ -41,6 +41,7 @@ import (
 	"github.com/dwlfrth/muxx/webaccount"
 	"github.com/dwlfrth/muxx/webadmin"
 	"github.com/dwlfrth/muxx/webapisrv"
+	"github.com/dwlfrth/muxx/webauth"
 	"github.com/dwlfrth/muxx/webmail"
 )
 
@@ -372,10 +373,8 @@ func (w *loggingWriter) Done() {
 		slog.String("referer", w.R.Header.Get("Referer")),
 	}
 	if w.Forwarded {
-		s := w.R.Header.Get("X-Forwarded-For")
-		ipstr := strings.TrimSpace(strings.Split(s, ",")[0])
 		attrs = append(attrs,
-			slog.String("clientip", ipstr),
+			slog.String("clientip", webauth.ForwardedIP(w.R)),
 		)
 	}
 
@@ -472,8 +471,7 @@ func (s *serve) ServeHTTP(xw http.ResponseWriter, r *http.Request) {
 		// Otherwise the remote IP for this connection.
 		var ipstr string
 		if s.Forwarded {
-			s := r.Header.Get("X-Forwarded-For")
-			ipstr = strings.TrimSpace(strings.Split(s, ",")[0])
+			ipstr = webauth.ForwardedIP(r)
 			if ipstr == "" {
 				pkglog.Debug("ratelimit: no ip address in X-Forwarded-For header")
 			}

@@ -537,6 +537,7 @@ func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
 	shabuf := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	fp := base64.RawURLEncoding.EncodeToString(shabuf[:])
 	la.TLSPubKeyFingerprint = fp
+	checked := time.Now()
 	pubKey, err := store.TLSPublicKeyGet(context.TODO(), fp)
 	if err != nil {
 		if err == bstore.ErrAbsent {
@@ -576,7 +577,7 @@ func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
 	c.username = pubKey.LoginAddress
 	c.authTLS = true
 	c.tlsKey = fp
-	c.liveLoginSet(true, false, 0, fp)
+	c.liveLoginSet(true, checked, false, 0, fp)
 	la.Result = store.AuthSuccess
 	c.log.Debug("tls client authenticated with client certificate",
 		slog.String("fingerprint", fp),
@@ -657,7 +658,7 @@ func (c *conn) reset() {
 	c.hello = dns.IPDomain{}
 	if !c.authTLS {
 		c.username = ""
-		c.liveLoginSet(false, false, 0, "")
+		c.liveLoginSet(false, time.Time{}, false, 0, "")
 		if c.account != nil {
 			err := c.account.Close()
 			c.log.Check(err, "closing account")
@@ -945,7 +946,7 @@ func serve(listenerName string, cid int64, hostname dns.Domain, tlsConfig *tls.C
 		c.log.Check(err, "closing tcp connection")
 		c.conn.Close() // If TLS, will try to write alert notification to already closed socket, returning error quickly.
 
-		c.liveLoginSet(false, false, 0, "")
+		c.liveLoginSet(false, time.Time{}, false, 0, "")
 		if c.account != nil {
 			err := c.account.Close()
 			c.log.Check(err, "closing account")
@@ -1270,8 +1271,9 @@ func (c *conn) cmdStarttls(p *parser) {
 // liveLoginSet registers the logged-in connection (on), so it is closed when
 // its credentials are no longer valid, e.g. after a password change, or
 // unregisters it (!on). Password is whether the account password was used,
-// appPasswordID the app password used, if not 0.
-func (c *conn) liveLoginSet(on, password bool, appPasswordID int64, tlsKey string) {
+// appPasswordID the app password used, if not 0. Checked is when the credentials
+// were checked, taken before the check.
+func (c *conn) liveLoginSet(on bool, checked time.Time, password bool, appPasswordID int64, tlsKey string) {
 	if c.liveRemove != nil {
 		c.liveRemove()
 		c.liveRemove = nil
@@ -1280,7 +1282,7 @@ func (c *conn) liveLoginSet(on, password bool, appPasswordID int64, tlsKey strin
 		return
 	}
 	conn, log := c.origConn, c.log // Not c.origConn and c.log in the func: it runs in another goroutine.
-	c.liveRemove = store.LiveLoginAdd(c.account.Name, password, appPasswordID, tlsKey, "", func() {
+	c.liveRemove = store.LiveLoginAdd(c.account.Name, checked, password, appPasswordID, tlsKey, "", func() {
 		log.Info("ending connection, credentials changed")
 		conn.Close()
 	})
@@ -1308,6 +1310,7 @@ func (c *conn) cmdAuth(p *parser) {
 	mainPassword := true
 	var appPasswordID int64
 	var tlsKey string
+	var checked time.Time // When the credentials were checked, see liveLoginSet.
 
 	// For many failed auth attempts, slow down verification attempts.
 	// Dropping the connection could also work, but more so when we have a connection rate limiter.
@@ -1432,6 +1435,7 @@ func (c *conn) cmdAuth(p *parser) {
 		}
 
 		var err error
+		checked = time.Now()
 		account, la.AccountName, appPasswordID, err = store.OpenEmailAuth(c.log, username, password, false, store.ProtocolSMTP)
 		mainPassword = appPasswordID == 0
 		if err != nil && errors.Is(err, store.ErrUnknownCredentials) {
@@ -1476,6 +1480,7 @@ func (c *conn) cmdAuth(p *parser) {
 		c.xtrace(mlog.LevelTrace) // Restore.
 
 		var err error
+		checked = time.Now()
 		account, la.AccountName, appPasswordID, err = store.OpenEmailAuth(c.log, username, password, false, store.ProtocolSMTP)
 		mainPassword = appPasswordID == 0
 		if err != nil && errors.Is(err, store.ErrUnknownCredentials) {
@@ -1507,6 +1512,7 @@ func (c *conn) cmdAuth(p *parser) {
 			la.LoginAddress = username
 		}
 		var err error
+		checked = time.Now()
 		account, la.AccountName, _, err = store.OpenEmail(c.log, username, false)
 		mainPassword, tlsKey = false, c.tlsKey
 		xcheckf(err, "looking up username from tls client authentication")
@@ -1550,7 +1556,7 @@ func (c *conn) cmdAuth(p *parser) {
 		account = nil // Prevent cleanup.
 	}
 	c.username = username
-	c.liveLoginSet(true, mainPassword, appPasswordID, tlsKey)
+	c.liveLoginSet(true, checked, mainPassword, appPasswordID, tlsKey)
 
 	la.LoginAddress = c.username
 	la.AccountName = c.account.Name

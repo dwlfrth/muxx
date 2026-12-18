@@ -905,6 +905,7 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 	defer mox.Connections.Unregister(nc)
 
 	if preauthAddress != "" {
+		checked := time.Now()
 		acc, _, _, err := store.OpenEmail(c.log, preauthAddress, false)
 		if err != nil {
 			c.log.Debugx("open account for preauth address", err, slog.String("address", preauthAddress))
@@ -914,7 +915,7 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 		c.username = preauthAddress
 		c.account = acc
 		c.comm = store.RegisterComm(c.account)
-		c.liveLoginSet(false, 0, "")
+		c.liveLoginSet(checked, false, 0, "")
 	}
 
 	if c.account != nil && !c.noPreauth {
@@ -1091,6 +1092,7 @@ func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
 	shabuf := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	fp := base64.RawURLEncoding.EncodeToString(shabuf[:])
 	c.loginAttempt.TLSPubKeyFingerprint = fp
+	checked := time.Now()
 	pubKey, err := store.TLSPublicKeyGet(context.TODO(), fp)
 	if err != nil {
 		if err == bstore.ErrAbsent {
@@ -1134,7 +1136,7 @@ func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
 	c.username = pubKey.LoginAddress
 	c.comm = store.RegisterComm(c.account)
 	c.tlsKey = fp
-	c.liveLoginSet(false, 0, fp)
+	c.liveLoginSet(checked, false, 0, fp)
 	c.log.Debug("tls client authenticated with client certificate",
 		slog.String("fingerprint", fp),
 		slog.String("username", c.username),
@@ -2588,13 +2590,13 @@ func (c *conn) cmdStarttls(tag, cmd string, p *parser) {
 // liveLoginSet registers the logged-in connection, so it is closed when its
 // credentials are no longer valid, e.g. after a password change. Password is
 // whether the account password was used, appPasswordID the app password used, if
-// not 0.
-func (c *conn) liveLoginSet(password bool, appPasswordID int64, tlsKey string) {
+// not 0. Checked is when the credentials were checked, taken before the check.
+func (c *conn) liveLoginSet(checked time.Time, password bool, appPasswordID int64, tlsKey string) {
 	if c.liveRemove != nil {
 		c.liveRemove()
 	}
 	conn, log := c.conn, c.log // Not c.conn and c.log in the func: it runs in another goroutine.
-	c.liveRemove = store.LiveLoginAdd(c.account.Name, password, appPasswordID, tlsKey, "", func() {
+	c.liveRemove = store.LiveLoginAdd(c.account.Name, checked, password, appPasswordID, tlsKey, "", func() {
 		log.Info("ending connection, credentials changed")
 		conn.Close()
 	})
@@ -2622,6 +2624,7 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 	mainPassword := true
 	var appPasswordID int64
 	var tlsKey string
+	var checked time.Time // When the credentials were checked, see liveLoginSet.
 
 	c.authFailed++ // Compensated on success.
 	defer func() {
@@ -2710,6 +2713,7 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 		}
 
 		var err error
+		checked = time.Now()
 		account, c.loginAttempt.AccountName, appPasswordID, err = store.OpenEmailAuth(c.log, username, password, false, store.ProtocolIMAP)
 		mainPassword = appPasswordID == 0
 		if err != nil {
@@ -2741,6 +2745,7 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 			c.loginAttempt.LoginAddress = username
 		}
 		var err error
+		checked = time.Now()
 		account, c.loginAttempt.AccountName, _, err = store.OpenEmail(c.log, username, false)
 		mainPassword, tlsKey = false, c.tlsKey
 		xcheckf(err, "looking up username from tls client authentication")
@@ -2789,7 +2794,7 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 	if c.comm == nil {
 		c.comm = store.RegisterComm(c.account)
 	}
-	c.liveLoginSet(mainPassword, appPasswordID, tlsKey)
+	c.liveLoginSet(checked, mainPassword, appPasswordID, tlsKey)
 
 	c.setSlow(false)
 	c.loginAttempt.AccountName = c.account.Name
@@ -2843,6 +2848,7 @@ func (c *conn) cmdLogin(tag, cmd string, p *parser) {
 		}
 	}()
 
+	checked := time.Now()
 	account, accName, appPasswordID, err := store.OpenEmailAuth(c.log, username, password, true, store.ProtocolIMAP)
 	c.loginAttempt.AccountName = accName
 	if err != nil {
@@ -2899,7 +2905,7 @@ func (c *conn) cmdLogin(tag, cmd string, p *parser) {
 	if c.comm == nil {
 		c.comm = store.RegisterComm(c.account)
 	}
-	c.liveLoginSet(appPasswordID == 0, appPasswordID, "")
+	c.liveLoginSet(checked, appPasswordID == 0, appPasswordID, "")
 	c.loginAttempt.LoginAddress = c.username
 	c.loginAttempt.AccountName = c.account.Name
 	c.loginAttempt.Result = store.AuthSuccess

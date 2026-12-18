@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/mlog"
@@ -43,11 +44,11 @@ func TestLiveLogins(t *testing.T) {
 	add := func(session SessionToken) {
 		ended = &logins{}
 		e := ended
-		LiveLoginAdd("mjl", true, 0, "", "", func() { e.password = true })
-		LiveLoginAdd("mjl", false, appID, "", "", func() { e.app = true })
-		LiveLoginAdd("mjl", false, app2ID, "", "", func() { e.app2 = true })
-		LiveLoginAdd("mjl", false, 0, "", "", func() { e.cert = true })
-		LiveLoginAdd("mjl", true, 0, "", session, func() { e.stream = true }) // Stream of a password session.
+		LiveLoginAdd("mjl", time.Now(), true, 0, "", "", func() { e.password = true })
+		LiveLoginAdd("mjl", time.Now(), false, appID, "", "", func() { e.app = true })
+		LiveLoginAdd("mjl", time.Now(), false, app2ID, "", "", func() { e.app2 = true })
+		LiveLoginAdd("mjl", time.Now(), false, 0, "", "", func() { e.cert = true })
+		LiveLoginAdd("mjl", time.Now(), true, 0, "", session, func() { e.stream = true }) // Stream of a password session.
 	}
 	all := logins{true, true, true, true, true}
 	expect := func(what string, exp logins) {
@@ -112,17 +113,33 @@ func TestLiveLogins(t *testing.T) {
 
 	// Removed after a login checked it but before it registered: ended right away.
 	removedEnded := false
-	LiveLoginAdd("mjl", false, appID, "", "", func() { removedEnded = true })
+	LiveLoginAdd("mjl", time.Now(), false, appID, "", "", func() { removedEnded = true })
 	if !removedEnded {
 		t.Fatalf("login with app password removed before registering not ended")
 	}
 	removedEnded = false
-	LiveLoginAdd("mjl", false, 0, "no-such-key-fingerprint", "", func() { removedEnded = true })
+	LiveLoginAdd("mjl", time.Now(), false, 0, "no-such-key-fingerprint", "", func() { removedEnded = true })
 	if !removedEnded {
 		t.Fatalf("login with tls public key removed before registering not ended")
 	}
 	if n := liveLoginsEnd("mjl", func(*liveLogin) bool { return true }); n != 0 {
 		t.Fatalf("%d logins left registered, expected 0", n)
+	}
+
+	// Password changed while a login was being checked: the check may have passed
+	// with the old password, and the change found nothing to end, so the login ends
+	// when it registers. One checked after the change stays.
+	checked := time.Now()
+	err = acc.SetPassword(log, "testtest2")
+	tcheck(t, err, "set password")
+	changedEnded, laterEnded := false, false
+	LiveLoginAdd("mjl", checked, true, 0, "", "", func() { changedEnded = true })
+	LiveLoginAdd("mjl", time.Now(), true, 0, "", "", func() { laterEnded = true })
+	if !changedEnded || laterEnded {
+		t.Fatalf("after password change: login checked before ended %v (expected true), checked after ended %v (expected false)", changedEnded, laterEnded)
+	}
+	if n := liveLoginsEnd("mjl", func(*liveLogin) bool { return true }); n != 1 {
+		t.Fatalf("%d logins left registered, expected 1", n)
 	}
 	addApps() // For the logins below, which must not end on their own.
 

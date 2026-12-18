@@ -242,6 +242,13 @@ not real.
   run's time, for a platform none of the servers runs. Go now cross-compiles
   (muxx is pure Go). Tests run on amd64 only; the arm64 image is checked by
   running its binary.
+- 2026-12-17: behind a reverse proxy (`Forwarded`), the client's address, used
+  for rate limits and logs, is the last one in `X-Forwarded-For`, the one the
+  proxy in front of muxx adds (`webauth.ForwardedIP`). mox took the first, which
+  the client can send itself: a fresh made-up address with each login attempt
+  escaped the failed-login limit behind proxies that append, e.g. nginx with
+  `$proxy_add_x_forwarded_for`. With several proxies, the one in front of muxx
+  must set the header to the client's address.
 
 ## Authentication decisions
 
@@ -295,7 +302,10 @@ Decided 2026-12-04 for the authentication work; reopen only with a new reason.
   ID, which also gives the count of connections shown per app password), and
   a removed TLS public key only those logged in with it (they record its
   fingerprint, also through a later EXTERNAL login); a login that checked an
-  app password or key just before its removal is ended when it registers; a
+  app password or key just before its removal is ended when it registers, and
+  so is one whose check started before the event that ended all of the
+  account's logins (a password change during the check could otherwise leave
+  it open with the old password, added 2026-12-17); a
   switch to single sign-on refuses password sessions at once (sessions record `ViaOIDC`)
   and closes password connections within 30 seconds, as it is configuration
   without an event. Unlike mox, which keeps connections open when a login is
@@ -309,5 +319,10 @@ Decided 2026-12-04 for the authentication work; reopen only with a new reason.
 - OIDC for the web pages only, no OAUTHBEARER/XOAUTH2 for IMAP and submission:
   iOS Mail cannot do OAuth with a self-hosted server, so app passwords are
   needed anyway.
+- Admin rights from the identity provider's groups (`AdminGroups`) end 12 hours
+  after the login, decided 2026-12-17: an admin session keeps the groups of its
+  login, and its lifetime extends with each use, so someone removed from the
+  group at the provider stayed admin while using it. The account's own `Admin`
+  and OpenFGA are checked on each use, as before.
 - OpenFGA only decides who is admin for now, through `authz.Check`, the one
   place for permission checks, so finer permissions can be added there.
