@@ -1354,7 +1354,8 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 			# mechanism to both send outgoing messages with and without unique fromid for a
 			# given email address. With the webapi and webmail, a unique id will be generated.
 			# For submission, the id from the SMTP MAIL FROM command is used if present, and a
-			# unique id is generated otherwise. (optional)
+			# unique id is generated otherwise. Messages with a From address at a domain
+			# without catchall separator are sent without unique id. (optional)
 			FromIDLoginAddresses:
 				-
 

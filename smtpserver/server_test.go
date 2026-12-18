@@ -2436,6 +2436,35 @@ test email
 	})
 }
 
+// With From at a domain without catchall separator, a login address with unique
+// IDs sends with the plain address: the separator to add the ID with comes from
+// the From domain. It crashed before, indexing the empty separator list.
+func TestUniqueFromIDNoSeparator(t *testing.T) {
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtpfromid/mox.conf"), dns.MockResolver{})
+	defer ts.close()
+
+	ts.user = "mjl+fromid@mox.example"
+	ts.pass = password0
+	ts.submission = true
+
+	msg := strings.ReplaceAll(`From: <mjl@other.example>
+To: <remote@example.org>
+Subject: test
+
+test email
+`, "\n", "\r\n")
+
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "mjl@other.example", "remote@example.org", int64(len(msg)), strings.NewReader(msg), true, true, false)
+		ts.smtpErr(err, nil)
+	})
+	msgs, err := queue.List(ctxbg, queue.Filter{}, queue.Sort{})
+	tcheck(t, err, "list queue")
+	if len(msgs) != 1 || msgs[0].Sender().String() != "mjl@other.example" {
+		t.Fatalf("queued %d messages, expected 1 from mjl@other.example: %v", len(msgs), msgs)
+	}
+}
+
 // TestDestinationSMTPError checks delivery to a destination with an SMTPError is rejected as configured.
 func TestDestinationSMTPError(t *testing.T) {
 	resolver := dns.MockResolver{

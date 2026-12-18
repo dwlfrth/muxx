@@ -367,6 +367,17 @@ func TestAPI(t *testing.T) {
 	})
 	// todo: check delivery of 6 messages to inbox, 1 to sent
 
+	// From at a domain without catchall separator, by a login address that uses
+	// unique IDs: sent with the plain address. It crashed before, indexing the empty
+	// separator list.
+	fromIDCtx := context.WithValue(ctxbg, requestInfoCtxKey, requestInfo{log, "mjl+fromid@mox.example", acc, "", nil, &http.Request{RemoteAddr: "127.0.0.1:1234"}})
+	api.MessageSubmit(fromIDCtx, SubmitMessage{
+		From:     "mox@other.example",
+		To:       []string{"mjl@mox.example"},
+		Subject:  "test email",
+		TextBody: "hi",
+	})
+
 	api.MessageSubmit(ctx, SubmitMessage{
 		From:      "mjl-altcatchall@mox.example",
 		To:        []string{"mjl-to@mox.example", "mjl to2 <mjl+to2@mox.example>"},

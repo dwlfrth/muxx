@@ -996,7 +996,10 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 
 	loginAddr, err := smtp.ParseAddress(reqInfo.LoginAddress)
 	xcheckf(err, "parsing login address")
-	useFromID := slices.Contains(accConf.ParsedFromIDLoginAddresses, loginAddr)
+	// The From domain may have no catchall separator, while the login address's
+	// domain, the only one checked in the config, has one: then the message is sent
+	// with the plain address, without unique ID.
+	useFromID := slices.Contains(accConf.ParsedFromIDLoginAddresses, loginAddr) && len(confDom.LocalpartCatchallSeparatorsEffective) > 0
 	var localpartBase string
 	if useFromID {
 		localpartBase = strings.SplitN(string(fromPath.Localpart), confDom.LocalpartCatchallSeparatorsEffective[0], 2)[0]

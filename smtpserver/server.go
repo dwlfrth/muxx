@@ -2354,7 +2354,10 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 	accConf, _ := c.account.Conf()
 	loginAddr, err := smtp.ParseAddress(c.username)
 	xcheckf(err, "parsing login address")
-	useFromID := slices.Contains(accConf.ParsedFromIDLoginAddresses, loginAddr)
+	// The From domain may have no catchall separator, while the login address's
+	// domain, the only one checked in the config, has one: then the message is sent
+	// with the plain address, without unique ID.
+	useFromID := slices.Contains(accConf.ParsedFromIDLoginAddresses, loginAddr) && len(confDom.LocalpartCatchallSeparatorsEffective) > 0
 	var localpartBase string
 	var fromID string
 	var genFromID bool
