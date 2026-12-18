@@ -2894,8 +2894,9 @@
 			return accountAddresses.find((a) => a.Domain.ASCII === addr.Domain.ASCII && (a.User === "" || normalizeUser(a) === normalizeUser(addr)));
 		}, "addressSelf");
 		let haveFrom = false;
+		const fromExact = opts.from && opts.from.length === 1 ? accountAddresses.find((a) => a.User && equalAddress(a, opts.from[0])) : void 0;
 		const fromOptions = accountAddresses.filter((a) => a.User).map((a) => {
-			const selected = opts.from && opts.from.length === 1 && equalAddress(a, opts.from[0]) || loginAddress && equalAddress(a, loginAddress) && (!opts.from || envelopeIdentity(opts.from));
+			const selected = fromExact ? a === fromExact : loginAddress && equalAddress(a, loginAddress) && (!opts.from || envelopeIdentity(opts.from));
 			const o = dom.option(formatAddress(a), selected ? attr.selected("") : []);
 			if (selected) {
 				haveFrom = true;
@@ -3619,8 +3620,11 @@
 			const subjectPrefix = forward2 ? "Fwd:" : "Re:";
 			let subject = mi.Envelope.Subject || "";
 			subject = (RegExp("^" + subjectPrefix, "i").test(subject) ? "" : subjectPrefix + " ") + subject;
+			const rcptDom = accountAddresses.find((a) => (a.Domain.Unicode || a.Domain.ASCII) === m.RcptToDomain)?.Domain;
+			const rcptTo = rcptDom && m.RcptToLocalpart ? [{ Name: "", User: m.RcptToLocalpart, Domain: rcptDom }] : [];
+			const own = envelopeIdentity([...mi.Envelope.To || [], ...mi.Envelope.CC || [], ...rcptTo, ...mi.Envelope.From || []]);
 			const opts = {
-				from: mi.Envelope.To || void 0,
+				from: own ? [own] : void 0,
 				to: to.map((a) => formatAddress(a)),
 				cc: cc.map((a) => formatAddress(a)),
 				bcc: bcc.map((a) => formatAddress(a)),
