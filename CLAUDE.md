@@ -319,5 +319,10 @@ Decided 2026-12-04 for the authentication work; reopen only with a new reason.
 - OIDC for the web pages only, no OAUTHBEARER/XOAUTH2 for IMAP and submission:
   iOS Mail cannot do OAuth with a self-hosted server, so app passwords are
   needed anyway.
+- Admin rights from the identity provider's groups (`AdminGroups`) end 12 hours
+  after the login, decided 2026-12-17: an admin session keeps the groups of its
+  login, and its lifetime extends with each use, so someone removed from the
+  group at the provider stayed admin while using it. The account's own `Admin`
+  and OpenFGA are checked on each use, as before.
 - OpenFGA only decides who is admin for now, through `authz.Check`, the one
   place for permission checks, so finer permissions can be added there.

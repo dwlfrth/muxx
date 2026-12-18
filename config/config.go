@@ -463,7 +463,7 @@ type OIDC struct {
 	Scopes           []string `sconf:"optional" sconf-doc:"Scopes to request. Default: openid, email and profile. The provider must include the email claim, and the groups claim if AdminGroups is set, in the ID token."`
 	EmailClaim       string   `sconf:"optional" sconf-doc:"Claim with the email address that selects the account. Default: email. If the ID token has email_verified set to false, login is refused."`
 	GroupsClaim      string   `sconf:"optional" sconf-doc:"Claim with the list of groups of the user. Default: groups."`
-	AdminGroups      []string `sconf:"optional" sconf-doc:"Members of any of these groups have admin rights when logged in through the provider, in addition to accounts with Admin set and OpenFGA."`
+	AdminGroups      []string `sconf:"optional" sconf-doc:"Members of any of these groups have admin rights when logged in through the provider, in addition to accounts with Admin set and OpenFGA. The groups are those of the login, so rights from them end 12 hours after it, however much the session is used: the next login gets the provider's current groups."`
 }
 
 type SubjectPass struct {

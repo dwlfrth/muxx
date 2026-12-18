@@ -24,6 +24,10 @@ import (
 // authz), or with the admin password unless NoAdminPassword is set. Sessions are
 // stored in memory only, with lifetime 12 hour after last use, with a maximum of
 // 10 active sessions. Admin rights of an account are checked again on each use.
+// Rights from the identity provider's groups only until 12 hours after the login:
+// the groups are those of the login, and the provider's current ones come with
+// the next login. Without that limit, someone removed from the admin group at the
+// provider would stay admin while using the session.
 var Admin SessionAuth = &adminSessionAuth{
 	sessions: map[store.SessionToken]adminSession{},
 }
@@ -32,8 +36,9 @@ var Admin SessionAuth = &adminSessionAuth{
 const adminSessionLifetime = 12 * time.Hour
 
 type adminSession struct {
-	accountName string   // Or adminPasswordName.
-	groups      []string // From the identity provider, for single sign-on.
+	accountName string    // Or adminPasswordName.
+	groups      []string  // From the identity provider, for single sign-on.
+	groupsUntil time.Time // Groups count for admin rights until then.
 	// For an account: its account session, which a password change, disabled login
 	// or removed account ends, and with it this admin session.
 	accountSession store.SessionToken
@@ -132,7 +137,8 @@ func (a *adminSessionAuth) add(ctx context.Context, log mlog.Log, accountName st
 	csrfToken = store.CSRFToken(base64.RawURLEncoding.EncodeToString(csrfData[:]))
 
 	// Register session.
-	a.sessions[sessionToken] = adminSession{accountName, groups, accountSession, sessionToken, csrfToken, time.Now().Add(adminSessionLifetime)}
+	now := time.Now()
+	a.sessions[sessionToken] = adminSession{accountName, groups, now.Add(adminSessionLifetime), accountSession, sessionToken, csrfToken, now.Add(adminSessionLifetime)}
 	return sessionToken, csrfToken, nil
 }
 
@@ -157,7 +163,11 @@ func (a *adminSessionAuth) use(ctx context.Context, log mlog.Log, accountName st
 			log.Infox("admin session ended with its account session", err, slog.String("account", s.accountName))
 			allowed = false
 		} else {
-			ok, err := authz.Check(ctx, log, authz.Request{Account: s.accountName, Groups: s.groups, Action: authz.ActionAdmin})
+			groups := s.groups
+			if time.Now().After(s.groupsUntil) {
+				groups = nil
+			}
+			ok, err := authz.Check(ctx, log, authz.Request{Account: s.accountName, Groups: groups, Action: authz.ActionAdmin})
 			allowed = err == nil && ok
 		}
 	}
@@ -169,7 +179,7 @@ func (a *adminSessionAuth) use(ctx context.Context, log mlog.Log, accountName st
 	}
 	if !allowed {
 		delete(a.sessions, sessionToken)
-		return "", fmt.Errorf("session ended: no admin rights, or the account's password changed, its login was disabled or it was removed")
+		return "", fmt.Errorf("session ended: no admin rights (from the identity provider's groups: until 12 hours after login), or the account's password changed, its login was disabled or it was removed")
 	}
 	s.expires = time.Now().Add(adminSessionLifetime)
 	a.sessions[sessionToken] = s

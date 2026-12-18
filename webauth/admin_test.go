@@ -81,6 +81,43 @@ func TestAdminSessionEndsWithAccount(t *testing.T) {
 	}
 }
 
+// Admin rights from the identity provider's groups end 12 hours after the login,
+// however often the session is used: the provider's current groups come with
+// the next login. The account's own admin flag keeps working.
+func TestAdminSessionGroupsExpire(t *testing.T) {
+	log := adminTestSetup(t)
+	mox.Conf.Static.OIDC = &config.OIDC{AdminGroups: []string{"mail-admins"}}
+	defer func() { mox.Conf.Static.OIDC = nil }()
+
+	expireGroups := func(token store.SessionToken) {
+		a := Admin.(*adminSessionAuth)
+		a.Lock()
+		s := a.sessions[token]
+		s.groupsUntil = time.Now().Add(-time.Second)
+		a.sessions[token] = s
+		a.Unlock()
+	}
+
+	token, _, err := Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", []string{"mail-admins"}, true)
+	tcheck(t, err, "add admin session")
+	_, err = Admin.use(ctxbg, log, "mjl☺", token, "")
+	tcheck(t, err, "use admin session")
+	expireGroups(token)
+	if _, err := Admin.use(ctxbg, log, "mjl☺", token, ""); err == nil {
+		t.Fatalf("admin session with rights from groups valid after the groups expired")
+	}
+
+	// The next test loads the configuration again.
+	accConf, _ := mox.Conf.Account("mjl☺")
+	accConf.Admin = true
+	mox.Conf.Dynamic.Accounts["mjl☺"] = accConf
+	token, _, err = Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", []string{"mail-admins"}, true)
+	tcheck(t, err, "add admin session")
+	expireGroups(token)
+	_, err = Admin.use(ctxbg, log, "mjl☺", token, "")
+	tcheck(t, err, "use admin session of admin account after groups expired")
+}
+
 // A slow OpenFGA check for one admin session must not hold up the others.
 func TestAdminSessionCheckUnlocked(t *testing.T) {
 	log := adminTestSetup(t)

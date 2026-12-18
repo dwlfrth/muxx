@@ -208,7 +208,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		GroupsClaim:
 
 		# Members of any of these groups have admin rights when logged in through the
-		# provider, in addition to accounts with Admin set and OpenFGA. (optional)
+		# provider, in addition to accounts with Admin set and OpenFGA. The groups are
+		# those of the login, so rights from them end 12 hours after it, however much the
+		# session is used: the next login gets the provider's current groups. (optional)
 		AdminGroups:
 			-
 
