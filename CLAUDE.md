@@ -242,6 +242,13 @@ not real.
   run's time, for a platform none of the servers runs. Go now cross-compiles
   (muxx is pure Go). Tests run on amd64 only; the arm64 image is checked by
   running its binary.
+- 2026-12-17: behind a reverse proxy (`Forwarded`), the client's address, used
+  for rate limits and logs, is the last one in `X-Forwarded-For`, the one the
+  proxy in front of muxx adds (`webauth.ForwardedIP`). mox took the first, which
+  the client can send itself: a fresh made-up address with each login attempt
+  escaped the failed-login limit behind proxies that append, e.g. nginx with
+  `$proxy_add_x_forwarded_for`. With several proxies, the one in front of muxx
+  must set the header to the client's address.
 
 ## Authentication decisions
 
