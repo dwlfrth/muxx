@@ -229,6 +229,9 @@ func Handler(maxMessageSize int64, cookiePath string, isForwarded bool, accountP
 		if webauth.OIDCHandle(webauth.Accounts, "webmail", cookiePath, isForwarded, w, r) {
 			return
 		}
+		// The API reads a request into memory. Messages are submitted with their
+		// attachments in the request, base64-encoded.
+		r.Body = http.MaxBytesReader(w, r.Body, 2*maxMessageSize)
 		handle(sh, isForwarded, accountPath, w, r)
 	}
 }
@@ -328,6 +331,8 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			// Response has been written already.
 			return
 		}
+	} else {
+		webauth.LimitPreLogin(log, w, r)
 	}
 
 	if isAPI {

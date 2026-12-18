@@ -269,6 +269,23 @@ func TestAccount(t *testing.T) {
 		userAuthError(resp, "user:noAuth")
 	}
 
+	// API calls before login have a limited request body: anyone can call them, and
+	// the API reads the whole body into memory.
+	preLogin := func(body string) string {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/LoginPrep", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		handle(apiHandler, false, rr, req)
+		return rr.Body.String()
+	}
+	if resp := preLogin(`{"params":["` + strings.Repeat("a", 1024*1024) + `"]}`); !strings.Contains(resp, "request body too large") {
+		t.Fatalf("large request before login: got %q, expected request body too large", resp)
+	}
+	if resp := preLogin(`{"params":[]}`); !strings.Contains(resp, `"result"`) {
+		t.Fatalf("request before login: got %q, expected result", resp)
+	}
+
 	testHTTP("POST", "/api/Bogus", httpHeaders{}, http.StatusOK, nil, noAuth)
 	testHTTP("POST", "/api/Bogus", httpHeaders{hdrCSRFBad}, http.StatusOK, nil, noAuth)
 	testHTTP("POST", "/api/Bogus", httpHeaders{hdrSessionBad}, http.StatusOK, nil, noAuth)

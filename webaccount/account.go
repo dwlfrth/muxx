@@ -248,6 +248,8 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 			// Response has been written already.
 			return
 		}
+	} else {
+		webauth.LimitPreLogin(log, w, r)
 	}
 
 	if isAPI {

@@ -262,6 +262,12 @@ not real.
   (e.g. rspamd's controller, which trusts localhost). A server whose webhooks
   go to an application on the same machine or network lists its host there
   before upgrading: its release note says so.
+- 2026-12-18: the web interfaces' API calls before login (`LoginPrep`, `Login`,
+  `LoginOIDCEnabled`) take at most 64 KB of request body, sent within 30
+  seconds (`webauth.LimitPreLogin`), and webmail's API at most twice the
+  maximum message size: the API reads each request into memory, and one
+  unauthenticated 300 MB request took a server from 41 MB to 1.37 GB. The read
+  deadline reaches the connection through `loggingWriter.Unwrap`.
 
 ## Authentication decisions
 
