@@ -249,6 +249,11 @@ not real.
   escaped the failed-login limit behind proxies that append, e.g. nginx with
   `$proxy_add_x_forwarded_for`. With several proxies, the one in front of muxx
   must set the header to the client's address.
+- 2026-12-17: an incoming message's DKIM signatures are verified up to
+  `dkim.MaxVerify` (10), the rest ignored, as RFC 6376 allows: each costs a DNS
+  lookup and a hash of the whole body, so a message of 100 MB with hundreds of
+  signatures from a domain with a key for every selector kept a CPU busy for
+  the minute of the verification timeout, which only limits the DNS lookups.
 
 ## Authentication decisions
 

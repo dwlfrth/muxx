@@ -153,6 +153,25 @@ test
 	if len(results) != 1 || results[0].Status != StatusPass {
 		t.Fatalf("verify: unexpected results %v", results)
 	}
+
+	// Only the first MaxVerify signatures are verified: each costs a DNS lookup and
+	// a hash of the whole body, so many signatures would keep a CPU busy.
+	sigStart := strings.Index(message, "DKIM-Signature:")
+	sigEnd := strings.Index(message, "Message-ID:")
+	sig := message[sigStart:sigEnd]
+	message = message[:sigStart] + strings.Repeat(sig, MaxVerify+5) + message[sigEnd:]
+	results, err = Verify(context.Background(), pkglog.Logger, resolver, false, policyOK, strings.NewReader(message), false)
+	if err != nil {
+		t.Fatalf("dkim verify: %v", err)
+	}
+	if len(results) != MaxVerify {
+		t.Fatalf("got %d results, expected %d", len(results), MaxVerify)
+	}
+	for _, r := range results {
+		if r.Status != StatusPass {
+			t.Fatalf("verify: unexpected result %v", r)
+		}
+	}
 }
 
 func TestVerifyEd25519(t *testing.T) {
