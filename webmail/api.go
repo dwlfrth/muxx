@@ -981,11 +981,12 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 	// The From domain may have no catchall separator, while the login address's
 	// domain, the only one checked in the config, has one: then the message is sent
 	// with the plain address, without unique ID.
-	useFromID := slices.Contains(accConf.ParsedFromIDLoginAddresses, loginAddr) && len(confDom.LocalpartCatchallSeparatorsEffective) > 0
+	fromIDSep := mox.FromIDSeparator(confDom)
+	useFromID := slices.Contains(accConf.ParsedFromIDLoginAddresses, loginAddr) && fromIDSep != ""
 	fromPath := fromAddr.Address.Path()
 	var localpartBase string
 	if useFromID {
-		localpartBase = strings.SplitN(string(fromPath.Localpart), confDom.LocalpartCatchallSeparatorsEffective[0], 2)[0]
+		localpartBase = strings.SplitN(string(fromPath.Localpart), fromIDSep, 2)[0]
 	}
 	qml := make([]queue.Msg, len(recipients))
 	now := time.Now()
@@ -994,7 +995,7 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 		var fromID string
 		if useFromID {
 			fromID = xrandomID(ctx, 16)
-			fp.Localpart = smtp.Localpart(localpartBase + confDom.LocalpartCatchallSeparatorsEffective[0] + fromID)
+			fp.Localpart = smtp.Localpart(localpartBase + fromIDSep + fromID)
 		}
 
 		// Don't use per-recipient unique message prefix when multiple recipients are

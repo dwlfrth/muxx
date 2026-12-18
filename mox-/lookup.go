@@ -105,6 +105,16 @@ func matchReportingSeparators(lp, rlp smtp.Localpart, d config.Domain) bool {
 	return false
 }
 
+// FromIDSeparator returns the separator between the localpart and the unique
+// sender ID ("fromid") in SMTP MAIL FROM addresses at domain d: its first catchall
+// separator. Without one it returns "", and messages are sent without unique ID.
+func FromIDSeparator(d config.Domain) string {
+	if len(d.LocalpartCatchallSeparatorsEffective) == 0 {
+		return ""
+	}
+	return d.LocalpartCatchallSeparatorsEffective[0]
+}
+
 // CanonicalLocalpart returns the canonical localpart, removing optional catchall
 // separators, and optionally lower-casing the string.
 // The DMARC and TLS reporting addresses are treated specially, they may contain a

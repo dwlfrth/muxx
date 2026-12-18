@@ -653,8 +653,8 @@ func Incoming(ctx context.Context, log mlog.Log, acc *store.Account, messageID s
 		log.Debugx("parsing recipient domain in incoming message", err)
 	} else {
 		domconf, _ := mox.Conf.Domain(dom)
-		if len(domconf.LocalpartCatchallSeparatorsEffective) > 0 {
-			t := strings.SplitN(string(m.RcptToLocalpart), domconf.LocalpartCatchallSeparatorsEffective[0], 2)
+		if sep := mox.FromIDSeparator(domconf); sep != "" {
+			t := strings.SplitN(string(m.RcptToLocalpart), sep, 2)
 			if len(t) == 2 {
 				fromID = t[1]
 			}
