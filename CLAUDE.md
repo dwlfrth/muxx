@@ -302,7 +302,10 @@ Decided 2026-12-04 for the authentication work; reopen only with a new reason.
   ID, which also gives the count of connections shown per app password), and
   a removed TLS public key only those logged in with it (they record its
   fingerprint, also through a later EXTERNAL login); a login that checked an
-  app password or key just before its removal is ended when it registers; a
+  app password or key just before its removal is ended when it registers, and
+  so is one whose check started before the event that ended all of the
+  account's logins (a password change during the check could otherwise leave
+  it open with the old password, added 2026-12-17); a
   switch to single sign-on refuses password sessions at once (sessions record `ViaOIDC`)
   and closes password connections within 30 seconds, as it is configuration
   without an event. Unlike mox, which keeps connections open when a login is
