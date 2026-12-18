@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/textproto"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -1243,7 +1246,40 @@ func hookTransport() *http.Transport {
 	// during busy periods, we may use the few connections for many events.
 	t.IdleConnTimeout = 5 * time.Second
 	t.MaxIdleConnsPerHost = 2
+	t.DialContext = hookDial
 	return t
+}
+
+// hookDial connects for a webhook, refusing internal addresses unless the host is
+// in WebhookInternalHosts: account users set their own webhook URLs. The address
+// is checked after DNS, when connecting, so a name that resolves differently
+// later cannot get around it.
+func hookDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	d := &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(mox.Conf.Static.WebhookInternalHosts, host) {
+		d.Control = func(network, address string, c syscall.RawConn) error {
+			ap, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return err
+			}
+			if hookInternalAddr(ap.Addr()) {
+				return fmt.Errorf("webhook to internal address %s refused, see WebhookInternalHosts in the configuration", ap.Addr())
+			}
+			return nil
+		}
+	}
+	return d.DialContext(ctx, network, addr)
+}
+
+var sharedAddrSpace = netip.MustParsePrefix("100.64.0.0/10") // RFC 6598, e.g. carrier NAT and Tailscale.
+
+func hookInternalAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || sharedAddrSpace.Contains(ip)
 }
 
 func HookPost(ctx context.Context, log mlog.Log, hookID int64, attempt int, url, authz string, payload string) (code int, response string, rerr error) {

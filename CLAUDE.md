@@ -254,6 +254,14 @@ not real.
   lookup and a hash of the whole body, so a message of 100 MB with hundreds of
   signatures from a domain with a key for every selector kept a CPU busy for
   the minute of the verification timeout, which only limits the DNS lookups.
+- 2026-12-17: webhooks refuse internal addresses (loopback, private,
+  link-local, multicast, unspecified, 100.64.0.0/10), checked when connecting,
+  after DNS, unless the URL's host is in `WebhookInternalHosts`: account users
+  set their own webhook URLs, and "Test webhook" shows the start of the
+  response, so any account could read services on the server and its network
+  (e.g. rspamd's controller, which trusts localhost). A server whose webhooks
+  go to an application on the same machine or network lists its host there
+  before upgrading: its release note says so.
 
 ## Authentication decisions
 

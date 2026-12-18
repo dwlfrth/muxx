@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxvar"
 )
 
@@ -17,6 +18,9 @@ func TestHookPostDistribution(t *testing.T) {
 		header = r.Header.Clone()
 	}))
 	defer srv.Close()
+	origHosts := mox.Conf.Static.WebhookInternalHosts
+	defer func() { mox.Conf.Static.WebhookInternalHosts = origHosts }()
+	mox.Conf.Static.WebhookInternalHosts = []string{"127.0.0.1"} // Test server address.
 
 	orig := moxvar.Distribution
 	defer func() { moxvar.Distribution = orig }()

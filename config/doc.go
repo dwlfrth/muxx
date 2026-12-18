@@ -892,6 +892,18 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# (optional)
 	QuotaMessageSize: 0
 
+	# Host names or IP addresses, as in webhook URLs, that webhooks may connect to
+	# although they are internal: loopback, private, link-local, multicast,
+	# unspecified or shared (100.64.0.0/10) addresses. Webhooks to other hosts at such
+	# addresses are refused when connecting, after DNS: account users set their own
+	# webhook URLs, and could otherwise reach services on this server and its network,
+	# and read the start of their response by testing a webhook. List here e.g.
+	# localhost for an application on this server that receives webhooks. With an HTTP
+	# proxy from the environment (HTTPS_PROXY), the proxy is what webhooks connect to.
+	# (optional)
+	WebhookInternalHosts:
+		-
+
 	# Use an rspamd server (version 4.1.1 or later) for spam filtering of incoming
 	# messages, and train it as the account's junk filter is trained. Without this
 	# section, nothing changes. For setting up rspamd itself, see rspamd/README.md in
