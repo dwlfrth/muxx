@@ -19,6 +19,7 @@ import (
 	"net"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -919,6 +920,36 @@ func run(t *testing.T, server func(s xserver), client func(conn net.Conn)) {
 	if errs != nil {
 		t.Fatalf("errors: %v", errs)
 	}
+}
+
+// The client logs from two goroutines when a pipelined delivery writes while it
+// reads, e.g. when the connection breaks halfway. Its log lines then race on the
+// time of the previous line, for the delta, which the race detector reports.
+func TestLogConcurrent(t *testing.T) {
+	ctx := context.Background()
+	log := mlog.New("smtpclient", nil)
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		s.writeline("250-mox.example")
+		s.writeline("250 PIPELINING")
+	}, func(conn net.Conn) {
+		c, err := New(ctx, log.Logger, conn, TLSOpportunistic, false, localhost, zerohost, Opts{})
+		if err != nil {
+			panic(err)
+		}
+		var wg sync.WaitGroup
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 100 {
+					c.log.Debug("concurrent log line")
+				}
+			}()
+		}
+		wg.Wait()
+	})
 }
 
 func TestLimits(t *testing.T) {
