@@ -322,7 +322,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 	var loginAddress, accName string
 	var sessionToken store.SessionToken
 	// All other URLs, except the login endpoint require some authentication.
-	if r.URL.Path != "/api/LoginPrep" && r.URL.Path != "/api/Login" && r.URL.Path != "/api/LoginOIDCEnabled" {
+	if !webauth.PreLogin(log, w, r) {
 		var ok bool
 		isExport := r.URL.Path == "/export"
 		requireCSRF := isAPI || isExport
@@ -331,8 +331,6 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			// Response has been written already.
 			return
 		}
-	} else {
-		webauth.LimitPreLogin(log, w, r)
 	}
 
 	if isAPI {

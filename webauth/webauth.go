@@ -208,15 +208,22 @@ func Check(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind stri
 // PreLoginMaxBody is the maximum request body for API calls made before login.
 const PreLoginMaxBody = 64 * 1024
 
-// LimitPreLogin limits the request body, and the time to send it, of the API
-// calls made before login (LoginPrep, Login, LoginOIDCEnabled): the API reads the
-// whole body into memory, and anyone can call them.
-func LimitPreLogin(log mlog.Log, w http.ResponseWriter, r *http.Request) {
+// PreLogin reports whether the request is one of the API calls made before login
+// (LoginPrep, Login, LoginOIDCEnabled), which need no session. For those it limits
+// the request body, and the time to send it: the API reads the whole body into
+// memory, and anyone can call them.
+func PreLogin(log mlog.Log, w http.ResponseWriter, r *http.Request) bool {
+	switch r.URL.Path {
+	case "/api/LoginPrep", "/api/Login", "/api/LoginOIDCEnabled":
+	default:
+		return false
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, PreLoginMaxBody)
 	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		log.Debugx("setting read deadline for api call before login", err)
 	}
+	return true
 }
 
 func ClientIP(log mlog.Log, isForwarded bool, r *http.Request) net.IP {

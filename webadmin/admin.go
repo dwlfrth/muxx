@@ -191,15 +191,13 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 
 	// All other URLs, except the login endpoint require some authentication.
 	var sessionToken store.SessionToken
-	if r.URL.Path != "/api/LoginPrep" && r.URL.Path != "/api/Login" && r.URL.Path != "/api/LoginOIDCEnabled" {
+	if !webauth.PreLogin(log, w, r) {
 		var ok bool
 		_, sessionToken, _, ok = webauth.Check(ctx, log, webauth.Admin, "webadmin", isForwarded, w, r, isAPI, isAPI, false)
 		if !ok {
 			// Response has been written already.
 			return
 		}
-	} else {
-		webauth.LimitPreLogin(log, w, r)
 	}
 
 	if isAPI {

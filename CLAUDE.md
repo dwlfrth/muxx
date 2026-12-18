@@ -264,10 +264,11 @@ not real.
   before upgrading: its release note says so.
 - 2026-12-18: the web interfaces' API calls before login (`LoginPrep`, `Login`,
   `LoginOIDCEnabled`) take at most 64 KB of request body, sent within 30
-  seconds (`webauth.LimitPreLogin`), and webmail's API at most twice the
-  maximum message size: the API reads each request into memory, and one
-  unauthenticated 300 MB request took a server from 41 MB to 1.37 GB. The read
-  deadline reaches the connection through `loggingWriter.Unwrap`.
+  seconds (`webauth.PreLogin`, which also lists those calls), and webmail's
+  API at most twice the maximum message size: the API reads each request into
+  memory, and one unauthenticated 300 MB request took a server from 41 MB to
+  1.37 GB. The read deadline reaches the connection through
+  `loggingWriter.Unwrap`.
 
 ## Authentication decisions
 
