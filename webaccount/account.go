@@ -269,10 +269,28 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 			return
 		}
 
+		// Messages are checked against the quota one by one while importing, after the
+		// upload, which is stored twice in temporary files. An upload larger than the
+		// whole quota cannot fit and would only fill the disk.
+		acc, err := store.OpenAccount(log, accName, false)
+		if err != nil {
+			http.Error(w, "500 - internal server error - "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		quota := acc.QuotaMessageSize()
+		err = acc.Close()
+		log.Check(err, "closing account")
+		if quota > 0 {
+			r.Body = http.MaxBytesReader(w, r.Body, quota+1024*1024) // Some room for the form around the file.
+		}
+
 		f, _, err := r.FormFile("file")
 		if err != nil {
+			var maxErr *http.MaxBytesError
 			if errors.Is(err, http.ErrMissingFile) {
 				http.Error(w, "400 - bad request - missing file", http.StatusBadRequest)
+			} else if errors.As(err, &maxErr) {
+				http.Error(w, fmt.Sprintf("400 - bad request - upload larger than account quota of %d bytes", quota), http.StatusBadRequest)
 			} else {
 				http.Error(w, "500 - internal server error - "+err.Error(), http.StatusInternalServerError)
 			}
