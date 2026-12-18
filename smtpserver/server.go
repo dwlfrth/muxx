@@ -2354,16 +2354,19 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 	accConf, _ := c.account.Conf()
 	loginAddr, err := smtp.ParseAddress(c.username)
 	xcheckf(err, "parsing login address")
-	// The From domain may have no catchall separator, while the login address's
-	// domain, the only one checked in the config, has one: then the message is sent
-	// with the plain address, without unique ID.
-	useFromID := slices.Contains(accConf.ParsedFromIDLoginAddresses, loginAddr) && len(confDom.LocalpartCatchallSeparatorsEffective) > 0
+	// The unique ID goes into the SMTP MAIL FROM address, so its domain's separator is
+	// used: it can be another of the account's domains than the message From. That
+	// domain may have no catchall separator, while the login address's domain, the
+	// only one checked in the config, has one: then the message is sent with the plain
+	// address, without unique ID.
+	mailFromDom, _ := mox.Conf.Domain(c.mailFrom.IPDomain.Domain)
+	useFromID := slices.Contains(accConf.ParsedFromIDLoginAddresses, loginAddr) && len(mailFromDom.LocalpartCatchallSeparatorsEffective) > 0
 	var localpartBase string
 	var fromID string
 	var genFromID bool
 	if useFromID {
 		// With submission, user can bring their own fromid.
-		t := strings.SplitN(string(c.mailFrom.Localpart), confDom.LocalpartCatchallSeparatorsEffective[0], 2)
+		t := strings.SplitN(string(c.mailFrom.Localpart), mailFromDom.LocalpartCatchallSeparatorsEffective[0], 2)
 		localpartBase = t[0]
 		if len(t) == 2 {
 			fromID = t[1]
@@ -2394,7 +2397,7 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 			if genFromID {
 				fromID = xrandomID(16)
 			}
-			fp.Localpart = smtp.Localpart(localpartBase + confDom.LocalpartCatchallSeparatorsEffective[0] + fromID)
+			fp.Localpart = smtp.Localpart(localpartBase + mailFromDom.LocalpartCatchallSeparatorsEffective[0] + fromID)
 		}
 
 		// For multiple recipients, we don't make each message prefix unique, leaving out

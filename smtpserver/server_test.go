@@ -2463,6 +2463,27 @@ test email
 	if len(msgs) != 1 || msgs[0].Sender().String() != "mjl@other.example" {
 		t.Fatalf("queued %d messages, expected 1 from mjl@other.example: %v", len(msgs), msgs)
 	}
+
+	// The SMTP MAIL FROM address can be at another domain of the account than the
+	// message From: the unique ID follows the separator of the MAIL FROM domain, here
+	// none.
+	_, err = queue.Drop(ctxbg, pkglog, queue.Filter{})
+	tcheck(t, err, "empty queue")
+	msg = strings.ReplaceAll(`From: <mjl@mox.example>
+To: <remote@example.org>
+Subject: test
+
+test email
+`, "\n", "\r\n")
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "mjl@other.example", "remote@example.org", int64(len(msg)), strings.NewReader(msg), true, true, false)
+		ts.smtpErr(err, nil)
+	})
+	msgs, err = queue.List(ctxbg, queue.Filter{}, queue.Sort{})
+	tcheck(t, err, "list queue")
+	if len(msgs) != 1 || msgs[0].Sender().String() != "mjl@other.example" {
+		t.Fatalf("queued %d messages, expected 1 from mjl@other.example: %v", len(msgs), msgs)
+	}
 }
 
 // TestDestinationSMTPError checks delivery to a destination with an SMTPError is rejected as configured.
