@@ -1981,11 +1981,9 @@ func prepareDynamicConfig(ctx context.Context, log mlog.Log, dynamicPath string,
 	// Set ReportsOnly for domains, based on whether we have seen addresses (possibly
 	// from DMARC or TLS reporting).
 	for d, domain := range c.Domains {
-		domain.ReportsOnly = !domainHasAddress[domain.Domain.Name()]
-		// Aliases of external MX domains are for sending, which needs the domain to be found.
-		if domain.ExternalMX && len(domain.Aliases) > 0 {
-			domain.ReportsOnly = false
-		}
+		// A domain with aliases receives email for them (or, with an external MX, sends
+		// as them), which needs the domain to be found.
+		domain.ReportsOnly = !domainHasAddress[domain.Domain.Name()] && len(domain.Aliases) == 0
 		c.Domains[d] = domain
 	}
 
