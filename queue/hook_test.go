@@ -2,6 +2,7 @@ package queue
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/webapi"
 	"github.com/dwlfrth/muxx/webhook"
 )
 
@@ -163,6 +165,7 @@ func TestFromIDIncomingDelivery(t *testing.T) {
 		DSN:                true,
 	}
 
+	var senderName string // If set, the retired message was sent by this account instead of a.
 	testIncoming := func(a *store.Account, rawmsg []byte, retiredFromID string, expIn bool, expOut *webhook.Outgoing) {
 		t.Helper()
 
@@ -172,7 +175,7 @@ func TestFromIDIncomingDelivery(t *testing.T) {
 		tcheck(t, err, "clean up retired messages")
 
 		qmr := MsgRetired{
-			SenderAccount:      a.Name,
+			SenderAccount:      cmp.Or(senderName, a.Name),
 			SenderLocalpart:    "sender",
 			SenderDomainStr:    "remote.example",
 			RecipientLocalpart: "rcpt",
@@ -309,6 +312,18 @@ func TestFromIDIncomingDelivery(t *testing.T) {
 		SMTPCode:         554,
 		SMTPEnhancedCode: "5.0.0",
 	})
+
+	// A message to another account's address with the fromid of a message sent by
+	// acc is not about that message: accret gets a webhook for an incoming message,
+	// not the details of acc's message, and nothing is added to a suppression list.
+	senderName = acc.Name
+	unknowndsn := makedsn(dsn.Failed)
+	unknowndsn.Recipients[0].DiagnosticCodeSMTP = "550 5.1.1 no such user"
+	testIncoming(accret, dsncompose(unknowndsn), "unique", true, nil)
+	senderName = ""
+	nsup, err := bstore.QueryDB[webapi.Suppression](ctxbg, DB).Count()
+	tcheck(t, err, "count suppressions")
+	tcompare(t, nsup, 0)
 
 	testIncoming(acc, msgfailed, "unique", false, nil)
 	testIncoming(accret, msgfailed, "unique", false, &webhook.Outgoing{
