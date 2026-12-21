@@ -3,6 +3,7 @@ package tlsrptdb
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -15,6 +16,8 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/publicsuffix"
+	"github.com/dwlfrth/muxx/reportday"
 	"github.com/dwlfrth/muxx/tlsrpt"
 )
 
@@ -48,10 +51,35 @@ type Record struct {
 	ID         int64
 	Domain     string `bstore:"index"` // Policy domain to which the TLS report applies. Unicode.
 	FromDomain string
+	// Organizational domain of FromDomain, for the limit on reports per sender.
+	// Empty for reports added before the limit.
+	FromOrgDomain string `bstore:"index FromOrgDomain+Added"`
+	// When the report was added. Zero for reports added before the limit.
+	Added      time.Time `bstore:"default now"`
 	MailFrom   string
 	HostReport bool // Report for host TLSRPT record, as opposed to domain TLSRPT record.
 	Report     tlsrpt.Report
 }
+
+// ErrReportLimit is returned by AddReport for a report over one of the limits on
+// reports from senders.
+var ErrReportLimit = errors.New("tls report over limit")
+
+// Limits on reports from senders: anyone with a DKIM-signed domain can send
+// reports about our domains, and they are stored outside any account's quota.
+// Their size is limited by reportday.
+const (
+	// Reporters send a policy per policy domain and MX host, and a failure detail
+	// per kind of failure and sending address.
+	maxReportPolicies       = 100
+	maxReportFailureDetails = 1000
+	// Per organizational domain of the sender. Reporters send a report per day for
+	// each of our domains.
+	maxReportsPerDay = 100
+	// For all senders together, per UTC day: anyone can register domains, so the
+	// limits per sender do not bound the total.
+	maxRecordsPerDay = 1000
+)
 
 // AddReport adds a TLS report to the database.
 //
@@ -68,9 +96,35 @@ func AddReport(ctx context.Context, log mlog.Log, verifiedFromDomain dns.Domain,
 	if len(r.Policies) == 0 {
 		return fmt.Errorf("no policies in report")
 	}
+	if len(r.Policies) > maxReportPolicies {
+		return fmt.Errorf("%w: %d policies, more than %d", ErrReportLimit, len(r.Policies), maxReportPolicies)
+	}
+	var nfailures int
+	for _, p := range r.Policies {
+		nfailures += len(p.FailureDetails)
+	}
+	if nfailures > maxReportFailureDetails {
+		return fmt.Errorf("%w: %d failure details, more than %d", ErrReportLimit, nfailures, maxReportFailureDetails)
+	}
 
+	size, err := reportday.Size(r, ErrReportLimit)
+	if err != nil {
+		return err
+	}
+
+	org := publicsuffix.Lookup(ctx, log.Logger, verifiedFromDomain).Name()
 	var inserted int
 	return ReportDB.Write(ctx, func(tx *bstore.Tx) error {
+		q := bstore.QueryTx[Record](tx)
+		q.FilterNonzero(Record{FromOrgDomain: org})
+		q.FilterGreater("Added", time.Now().Add(-24*time.Hour))
+		if n, err := q.Count(); err != nil {
+			return fmt.Errorf("counting recent reports from sender: %v", err)
+		} else if n >= maxReportsPerDay {
+			return fmt.Errorf("%w: more than %d reports from %s in past day", ErrReportLimit, maxReportsPerDay, org)
+		}
+		// The whole report is stored for each of our domains in it, once.
+		stored := map[dns.Domain]bool{}
 		for _, p := range r.Policies {
 			pp := p.Policy
 
@@ -84,7 +138,10 @@ func AddReport(ctx context.Context, log mlog.Log, verifiedFromDomain dns.Domain,
 				continue
 			}
 
-			metricSession.WithLabelValues("success").Add(float64(p.Summary.TotalSuccessfulSessionCount))
+			// Counts come from the sender: a negative one would make the counter panic.
+			if n := p.Summary.TotalSuccessfulSessionCount; n > 0 {
+				metricSession.WithLabelValues("success").Add(float64(n))
+			}
 			for _, f := range p.FailureDetails {
 				var result string
 				if _, ok := knownResultTypes[f.ResultType]; ok {
@@ -92,10 +149,16 @@ func AddReport(ctx context.Context, log mlog.Log, verifiedFromDomain dns.Domain,
 				} else {
 					result = "other"
 				}
-				metricSession.WithLabelValues(result).Add(float64(f.FailedSessionCount))
+				if f.FailedSessionCount > 0 {
+					metricSession.WithLabelValues(result).Add(float64(f.FailedSessionCount))
+				}
 			}
 
-			record := Record{0, d.Name(), verifiedFromDomain.Name(), mailFrom, d == mox.Conf.Static.HostnameDomain, *r}
+			if stored[d] {
+				continue
+			}
+			stored[d] = true
+			record := Record{Domain: d.Name(), FromDomain: verifiedFromDomain.Name(), FromOrgDomain: org, MailFrom: mailFrom, HostReport: d == mox.Conf.Static.HostnameDomain, Report: *r}
 			if err := tx.Insert(&record); err != nil {
 				return fmt.Errorf("inserting report for domain: %w", err)
 			}
@@ -104,7 +167,8 @@ func AddReport(ctx context.Context, log mlog.Log, verifiedFromDomain dns.Domain,
 		if inserted == 0 {
 			return fmt.Errorf("no domains in report recognized")
 		}
-		return nil
+		// Counted once per domain the report is stored for.
+		return reportday.Add(tx, inserted, maxRecordsPerDay, int64(inserted)*size, ErrReportLimit)
 	})
 }
 
