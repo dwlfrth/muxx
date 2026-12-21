@@ -2,7 +2,9 @@ package smtp
 
 import (
 	"errors"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseLocalpart(t *testing.T) {
@@ -68,6 +70,9 @@ func TestParseAddress(t *testing.T) {
 	bad("\"\\@example.com")       // missing @domain
 	bad("\"\x01@example.com")     // control not allowed in dquote
 	bad(`""leftover@example.com`) // leftover data after close dquot
+	bad("user@")                  // missing domain
+	bad(`""@`)                    // missing domain, was the zero address without error
+	good(`""@example.com`)        // empty quoted localpart is valid ../rfc/5321
 }
 
 func TestPackLocalpart(t *testing.T) {
@@ -88,5 +93,16 @@ func TestPackLocalpart(t *testing.T) {
 		if r != e.expect {
 			t.Fatalf("PackLocalpart for %q, expect %q, got %q", e.input, e.expect, r)
 		}
+	}
+}
+
+// TestParseAddressLongQuoted checks that a long quoted localpart is parsed in
+// linear time: it was built a character at a time.
+func TestParseAddressLongQuoted(t *testing.T) {
+	s := `"` + strings.Repeat("a", 256*1024) + `"@mox.example`
+	t0 := time.Now()
+	_, err := ParseAddress(s)
+	if d := time.Since(t0); d > 2*time.Second || err == nil {
+		t.Fatalf("parsing long quoted localpart took %s, err %v, want error for length", d, err)
 	}
 }

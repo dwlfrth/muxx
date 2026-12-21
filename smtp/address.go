@@ -170,6 +170,10 @@ func ParseAddress(s string) (address Address, err error) {
 		return Address{}, fmt.Errorf("%w: expected @", ErrBadAddress)
 	}
 	rem = rem[1:]
+	// dns.ParseDomain accepts an empty string, giving an empty domain.
+	if rem == "" {
+		return Address{}, fmt.Errorf("%w: missing domain", ErrBadAddress)
+	}
 	d, err := dns.ParseDomain(rem)
 	if err != nil {
 		return Address{}, fmt.Errorf("%w: %s", ErrBadAddress, err)
@@ -292,13 +296,13 @@ func (p *parser) xlocalpart() Localpart {
 
 func (p *parser) xquotedString() string {
 	p.xtake(`"`)
-	var s string
+	var s strings.Builder
 	var esc bool
 	for {
 		c := p.xchar()
 		if esc {
 			if c >= ' ' && c < 0x7f {
-				s += string(c)
+				s.WriteRune(c)
 				esc = false
 				continue
 			}
@@ -309,11 +313,11 @@ func (p *parser) xquotedString() string {
 			continue
 		}
 		if c == '"' {
-			return s
+			return s.String()
 		}
 		// todo: should we be accepting utf8 for quoted strings?
 		if c >= ' ' && c < 0x7f && c != '\\' && c != '"' || c > 0x7f {
-			s += string(c)
+			s.WriteRune(c)
 			continue
 		}
 		p.xerrorf("invalid localpart, invalid character %c", c)
