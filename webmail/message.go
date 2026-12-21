@@ -16,7 +16,6 @@ import (
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxio"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
 	"slices"
@@ -218,12 +217,12 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 			}
 
 			if full {
-				buf, err := io.ReadAll(&moxio.LimitReader{R: p.ReaderUTF8OrBinary(), Limit: 2 * 1024 * 1024})
+				text, err := readText(p.ReaderUTF8OrBinary(), 2*1024*1024)
 				if err != nil {
 					rerr = fmt.Errorf("reading text part: %v", err)
 					return
 				}
-				pm.Texts = append(pm.Texts, string(buf))
+				pm.Texts = append(pm.Texts, text)
 				pm.TextPaths = append(pm.TextPaths, slices.Clone(path))
 			}
 
@@ -251,24 +250,24 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 				// Recognize DSNs.
 				if parentct == "MULTIPART/REPORT" && index == 1 && (mt == "MESSAGE/GLOBAL-DELIVERY-STATUS" || mt == "MESSAGE/DELIVERY-STATUS") {
 					if full {
-						buf, err := io.ReadAll(&moxio.LimitReader{R: p.ReaderUTF8OrBinary(), Limit: 1024 * 1024})
+						text, err := readText(p.ReaderUTF8OrBinary(), 1024*1024)
 						if err != nil {
 							rerr = fmt.Errorf("reading text part: %v", err)
 							return
 						}
-						pm.Texts = append(pm.Texts, string(buf))
+						pm.Texts = append(pm.Texts, text)
 						pm.TextPaths = append(pm.TextPaths, slices.Clone(path))
 					}
 					return
 				}
 				if parentct == "MULTIPART/REPORT" && index == 2 && (mt == "MESSAGE/GLOBAL-HEADERS" || mt == "TEXT/RFC822-HEADERS") {
 					if full {
-						buf, err := io.ReadAll(&moxio.LimitReader{R: p.ReaderUTF8OrBinary(), Limit: 1024 * 1024})
+						text, err := readText(p.ReaderUTF8OrBinary(), 1024*1024)
 						if err != nil {
 							rerr = fmt.Errorf("reading text part: %v", err)
 							return
 						}
-						pm.Texts = append(pm.Texts, string(buf))
+						pm.Texts = append(pm.Texts, text)
 						pm.TextPaths = append(pm.TextPaths, slices.Clone(path))
 					}
 					return
@@ -341,4 +340,17 @@ func parseListPostAddress(s string) *MessageAddress {
 		s = strings.TrimSpace(s)
 	}
 	return nil
+}
+
+// readText reads a text part to show, cut after max bytes with a note: an error
+// made a message with a longer text part impossible to open.
+func readText(r io.Reader, max int64) (string, error) {
+	buf, err := io.ReadAll(io.LimitReader(r, max+1))
+	if err != nil {
+		return "", err
+	}
+	if int64(len(buf)) > max {
+		return string(buf[:max]) + fmt.Sprintf("\n\n[Cut after %d MB: download the part to see all of it.]\n", max/(1024*1024)), nil
+	}
+	return string(buf), nil
 }

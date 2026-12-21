@@ -34,6 +34,11 @@ const formatText = (e: HTMLElement, s: string): void => {
 	if (!s) {
 		return
 	}
+	// Bidi overrides, embeddings and isolates reorder the text around them, e.g.
+	// "invoice\u202efdp.exe" is shown as "invoiceexe.pdf". They are shown as a visible
+	// character instead. The marks (\u200e, \u200f, \u061c) that right-to-left text
+	// needs cannot reverse latin text, and are kept.
+	s = s.replace(/[\u202a-\u202e\u2066-\u2069]/g, '\ufffd')
 	let ascii = true
 	for (const c of s) {
 		const cp = c.codePointAt(0) // For typescript, to check for undefined.

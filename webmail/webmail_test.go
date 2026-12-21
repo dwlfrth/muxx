@@ -733,3 +733,37 @@ func TestSanitize(t *testing.T) {
 	check(`<iframe src="data:text/html;base64,evilhtml"></iframe>`,
 		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body><iframe></iframe></body></html>`)
 }
+
+// TestInlineSanitizeHTMLTooLarge checks that an html part larger than
+// maxInlineHTML is not parsed for viewing: the parsed document takes about 9
+// times its size in memory.
+func TestInlineSanitizeHTMLTooLarge(t *testing.T) {
+	msg := func(size int) string {
+		return "Content-Type: text/html\r\n\r\n<p>" + strings.Repeat(strings.Repeat("a", 78)+"\r\n", size/80+1)
+	}
+	view := func(m string) error {
+		p, err := message.Parse(pkglog.Logger, false, strings.NewReader(m))
+		tcheck(t, err, "parsing message")
+		err = p.Walk(pkglog.Logger, nil)
+		tcheck(t, err, "walking message")
+		return inlineSanitizeHTML(pkglog, func() {}, io.Discard, &p, nil)
+	}
+	if err := view(msg(1024)); err != nil {
+		t.Fatalf("small html: %v", err)
+	}
+	if err := view(msg(maxInlineHTML)); err == nil {
+		t.Fatalf("large html: got nil error, want refusal")
+	}
+}
+
+// TestDownloadName checks that a saved file cannot be named to show another
+// extension than it has.
+func TestDownloadName(t *testing.T) {
+	for _, c := range [][2]string{
+		{"invoice\u202efdp.exe", "invoice_fdp.exe"},
+		{"a\u202ab\u202cc\u2066d\u2069.txt", "a_b_c_d_.txt"},
+		{"\u05e9\u05dc\u05d5\u05dd\u200f.pdf", "\u05e9\u05dc\u05d5\u05dd\u200f.pdf"}, // Hebrew with a mark, kept.
+	} {
+		tcompare(t, downloadName(c[0]), c[1])
+	}
+}

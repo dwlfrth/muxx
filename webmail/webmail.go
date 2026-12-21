@@ -550,7 +550,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 				xcheckf(ctx, err, "reading disposition header")
 			}
 			if name != "" {
-				name = filepath.Base(name)
+				name = downloadName(filepath.Base(name))
 			}
 			mt := strings.ToLower(ap.MediaType + "/" + ap.MediaSubType)
 			if name == "" || names[name] {
@@ -863,7 +863,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			if name == "" {
 				name = "attachment.bin"
 			}
-			cd := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+			cd := mime.FormatMediaType("attachment", map[string]string{"filename": downloadName(name)})
 			h.Set("Content-Disposition", cd)
 		}
 
@@ -874,6 +874,23 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 	}
 }
 
+// downloadName returns filename for saving, with the bidi overrides, embeddings and
+// isolates that make a name look different from what it is replaced by "_": a
+// file named "invoice\u202efdp.exe" is shown as "invoiceexe.pdf", also by file
+// managers.
+func downloadName(filename string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069' {
+			return '_'
+		}
+		return r
+	}, filename)
+}
+
+// maxInlineHTML is the maximum size of an html part shown in the webmail, and of
+// the images inlined into it.
+const maxInlineHTML = 10 * 1024 * 1024
+
 // inlineSanitizeHTML writes the part as HTML, with "cid:" URIs for html "src"
 // attributes inlined and with potentially dangerous tags removed (javascript). The
 // sanitizing is just a first layer of defense, CSP headers block execution of
@@ -882,6 +899,10 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 // CSP. On error, setHeader is not called, no output is written and the caller
 // should write an error response.
 func inlineSanitizeHTML(log mlog.Log, setHeaders func(), w io.Writer, p *message.Part, parents []*message.Part) error {
+	// The parsed document takes about 9 times the size of the html in memory.
+	if p.DecodedSize > maxInlineHTML {
+		return fmt.Errorf("html part of %d bytes is larger than %d bytes to show, download it instead", p.DecodedSize, maxInlineHTML)
+	}
 	node, err := html.Parse(p.ReaderUTF8OrBinary())
 	if err != nil {
 		return fmt.Errorf("parsing html: %v", err)
@@ -948,7 +969,7 @@ func inlineNode(p *message.Part, parents []*message.Part, node *html.Node, total
 			continue
 		}
 		*totalSize += ap.DecodedSize
-		if *totalSize >= 10*1024*1024 {
+		if *totalSize >= maxInlineHTML {
 			return fmt.Errorf("html too large")
 		}
 		var sb strings.Builder
