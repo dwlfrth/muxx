@@ -2,9 +2,9 @@ package dsn
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -12,113 +12,32 @@ import (
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/message"
-	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/smtp"
 	"slices"
 )
 
-// Parse reads a DSN message.
-//
-// A DSN is a multipart internet mail message with 2 or 3 parts: human-readable
-// text, machine-parsable text, and optional original message or headers.
-//
-// The first return value is the machine-parsed DSN message. The second value is
-// the entire MIME multipart message. Use its Parts field to access the
-// human-readable text and optional original message/headers.
-func Parse(elog *slog.Logger, r io.ReaderAt) (*Message, *message.Part, error) {
-	log := mlog.New("dsn", elog)
+// MaxDecodeSize is the largest delivery-status part Decode parses. A real one is a
+// few KB; one of 50 MB, with 728,177 recipients, took 611 MB of memory.
+const MaxDecodeSize = 64 * 1024
 
-	// DSNs can mix and match subtypes with and without utf-8. ../rfc/6533:441
-
-	part, err := message.Parse(log.Logger, false, r)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parsing message: %v", err)
-	}
-	if part.MediaType != "MULTIPART" || part.MediaSubType != "REPORT" {
-		return nil, nil, fmt.Errorf(`message has content-type %q, must have "message/report"`, strings.ToLower(part.MediaType+"/"+part.MediaSubType))
-	}
-	err = part.Walk(log.Logger, nil)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parsing message parts: %v", err)
-	}
-	nparts := len(part.Parts)
-	if nparts != 2 && nparts != 3 {
-		return nil, nil, fmt.Errorf("invalid dsn, got %d multipart parts, 2 or 3 required", nparts)
-	}
-	p0 := part.Parts[0]
-	if !(p0.MediaType == "" && p0.MediaSubType == "") && !(p0.MediaType == "TEXT" && p0.MediaSubType == "PLAIN") {
-		return nil, nil, fmt.Errorf(`invalid dsn, first part has content-type %q, must have "text/plain"`, strings.ToLower(p0.MediaType+"/"+p0.MediaSubType))
-	}
-
-	p1 := part.Parts[1]
-	var m *Message
-	if !(p1.MediaType == "MESSAGE" && (p1.MediaSubType == "DELIVERY-STATUS" || p1.MediaSubType == "GLOBAL-DELIVERY-STATUS")) {
-		return nil, nil, fmt.Errorf(`invalid dsn, second part has content-type %q, must have "message/delivery-status" or "message/global-delivery-status"`, strings.ToLower(p1.MediaType+"/"+p1.MediaSubType))
-	}
-	utf8 := p1.MediaSubType == "GLOBAL-DELIVERY-STATUS"
-	m, err = Decode(p1.Reader(), utf8)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parsing dsn delivery-status part: %v", err)
-	}
-
-	addressPath := func(a message.Address) (smtp.Path, error) {
-		d, err := dns.ParseDomain(a.Host)
-		if err != nil {
-			return smtp.Path{}, fmt.Errorf("parsing domain: %v", err)
-		}
-		lp, err := smtp.ParseLocalpart(a.User)
-		if err != nil {
-			return smtp.Path{}, fmt.Errorf("parsing localpart: %v", err)
-		}
-		return smtp.Path{Localpart: lp, IPDomain: dns.IPDomain{Domain: d}}, nil
-	}
-	if len(part.Envelope.From) == 1 {
-		m.From, err = addressPath(part.Envelope.From[0])
-		if err != nil {
-			return nil, nil, fmt.Errorf("parsing From-header: %v", err)
-		}
-	}
-	if len(part.Envelope.To) == 1 {
-		m.To, err = addressPath(part.Envelope.To[0])
-		if err != nil {
-			return nil, nil, fmt.Errorf("parsing To-header: %v", err)
-		}
-	}
-	m.Subject = part.Envelope.Subject
-	buf, err := io.ReadAll(p0.ReaderUTF8OrBinary())
-	if err != nil {
-		return nil, nil, fmt.Errorf("reading human-readable text part: %v", err)
-	}
-	m.TextBody = strings.ReplaceAll(string(buf), "\r\n", "\n")
-
-	if nparts == 2 {
-		return m, &part, nil
-	}
-
-	p2 := part.Parts[2]
-	ct := strings.ToLower(p2.MediaType + "/" + p2.MediaSubType)
-	switch ct {
-	case "text/rfc822-headers":
-	case "message/global-headers":
-	case "message/rfc822":
-	case "message/global":
-	default:
-		return nil, nil, fmt.Errorf("invalid content-type %q for optional third part with original message/headers", ct)
-	}
-
-	return m, &part, nil
-}
-
-// Decode parses the (global) delivery-status part of a DSN.
+// Decode parses the (global) delivery-status part of a DSN, of at most
+// MaxDecodeSize bytes.
 //
 // utf8 indicates if UTF-8 is allowed for this message, if used by the media
 // subtype of the message parts.
 func Decode(r io.Reader, utf8 bool) (*Message, error) {
 	m := Message{SMTPUTF8: utf8}
 
+	buf, err := io.ReadAll(io.LimitReader(r, MaxDecodeSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading delivery-status: %v", err)
+	} else if len(buf) > MaxDecodeSize {
+		return nil, fmt.Errorf("delivery-status larger than %d bytes", MaxDecodeSize)
+	}
+
 	// We are using textproto.Reader to read mime headers. It requires a header section ending in \r\n.
 	// ../rfc/3464:486
-	b := bufio.NewReader(io.MultiReader(r, strings.NewReader("\r\n")))
+	b := bufio.NewReader(io.MultiReader(bytes.NewReader(buf), strings.NewReader("\r\n")))
 	mr := textproto.NewReader(b)
 
 	// Read per-message lines.
@@ -342,6 +261,8 @@ func parseAddress(s string, utf8 bool) (smtp.Path, error) {
 				}
 				lp.WriteString(string(rune(c)))
 				esc = ""
+			} else if len(esc) >= len(`\x{10FFFF`) {
+				return smtp.Path{}, fmt.Errorf("parsing localpart with hexpoint: too long")
 			} else {
 				esc += string(c)
 			}
