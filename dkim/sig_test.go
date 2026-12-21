@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/smtp"
@@ -176,5 +177,17 @@ func TestCopiedHeadersSig(t *testing.T) {
 	}
 	if !reflect.DeepEqual(sig.CopiedHeaders, exp) {
 		t.Fatalf("copied headers, got %v, expected %v", sig.CopiedHeaders, exp)
+	}
+}
+
+// TestParseSignatureLong checks that a long signature header is parsed in linear
+// time: its values were built a character at a time.
+func TestParseSignatureLong(t *testing.T) {
+	b64 := strings.Repeat("YWFh", 64*1024)
+	hdr := "DKIM-Signature: v=1; a=rsa-sha256; d=mox.example; s=test; h=from; bh=" + b64 + "; b=" + b64 + "\r\n"
+	t0 := time.Now()
+	_, _, err := parseSignature([]byte(hdr), false)
+	if d := time.Since(t0); d > 2*time.Second {
+		t.Fatalf("parsing signature of %d bytes took %s (err %v)", len(hdr), d, err)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/mlog"
@@ -704,4 +705,34 @@ func base64Decode(s string) []byte {
 
 func base64Encode(buf []byte) string {
 	return base64.StdEncoding.EncodeToString(buf)
+}
+
+// TestDataHashRepeatedHeaders checks that a header name signed twice takes its
+// instances from the bottom up, and that many headers with the same name are
+// hashed in linear time: building the lists by prepending took 16 s for 50,000.
+func TestDataHashRepeatedHeaders(t *testing.T) {
+	hash := func(msg string, signed ...string) []byte {
+		t.Helper()
+		hdrs, _, err := parseHeaders(bufio.NewReader(strings.NewReader(msg)))
+		if err != nil {
+			t.Fatalf("parse headers: %v", err)
+		}
+		dh, err := dataHash(sha256.New(), true, &Sig{SignedHeaders: signed}, hdrs, []byte("DKIM-Signature: x"))
+		if err != nil {
+			t.Fatalf("data hash: %v", err)
+		}
+		return dh
+	}
+
+	got := hash("From: a\r\nX: 1\r\nX: 2\r\n\r\n", "from", "x", "x")
+	exp := sha256.Sum256([]byte("From: a\r\nX: 2\r\nX: 1\r\nDKIM-Signature: x"))
+	if !bytes.Equal(got, exp[:]) {
+		t.Fatalf("repeated header not hashed from the bottom up")
+	}
+
+	start := time.Now()
+	hash("From: a\r\n"+strings.Repeat("X:\r\n", 50000)+"\r\n", "from", "x")
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("hashing with 50,000 headers of one name took %v", d)
+	}
 }
