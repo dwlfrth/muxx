@@ -2209,7 +2209,7 @@ const domainAlias = async (d: string, aliasLocalpart: string) => {
 				dom.label(
 					postPublic=dom.input(attr.type('checkbox'), alias.PostPublic ? attr.checked('') : []),
 					' Public, anyone is allowed to send to the alias, instead of only members of the alias',
-					attr.title('Based on address in message From header, which is assumed to be DMARC-like verified. If this setting is disabled and a non-member sends a message to the alias, the message is rejected.'),
+					attr.title('Based on address in message From header, which must be validated (aligned SPF or DKIM, or DMARC pass). If this setting is disabled and a non-member, or a member without validated From address, sends a message to the alias, the message is rejected.'),
 				),
 				dom.label(
 					listMembers=dom.input(attr.type('checkbox'), alias.ListMembers ? attr.checked('') : []),

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mjl-/bstore"
+
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/smtpclient"
@@ -243,6 +245,28 @@ test email
 		err := client.Deliver(ctxbg, mailFrom, rcptTo, int64(len(msg)), strings.NewReader(msg), false, false, false)
 		ts.smtpErr(err, nil)
 	})
+
+	// A member's From address that is not validated (MAIL FROM at another domain, no
+	// DKIM) is not the member: it cannot post to a members-only alias, and does not
+	// keep the message from that member.
+	resolver.A["example.org."] = []string{"127.0.0.10"} // For mx check.
+	msg = strings.ReplaceAll(`From: <mjl@mox.example>
+To: <private@mox.example>
+Subject: forged
+
+test email
+`, "\n", "\r\n")
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "remote@example.org", "private@mox.example", int64(len(msg)), strings.NewReader(msg), false, false, false)
+		ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SePol7ExpnProhibited2})
+	})
+	n, err := bstore.QueryDB[store.Message](ctxbg, ts.acc.DB).FilterEqual("Expunged", false).Count()
+	tcheck(t, err, "count messages")
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "remote@example.org", "public@mox.example", int64(len(msg)), strings.NewReader(msg), false, false, false)
+		ts.smtpErr(err, nil)
+	})
+	ts.checkCount("Inbox", n+2) // For mjl@ and móx@, all messages so far are in the Inbox.
 }
 
 // Message is rejected if no member accepts it.

@@ -23,8 +23,13 @@ func checkMXRecords(ctx context.Context, resolver dns.Resolver, d dns.Domain) (b
 	if len(mx) == 0 {
 		mx = []*net.MX{{Host: d.ASCII + "."}}
 	}
+	// At most 10 hosts are looked up: the MX records are the sender's, and can name
+	// hundreds, for each MAIL FROM.
 	var lastErr error
-	for _, x := range mx {
+	for i, x := range mx {
+		if i >= 10 {
+			break
+		}
 		ips, _, err := resolver.LookupIPAddr(ctx, x.Host)
 		if len(ips) > 0 {
 			return true, nil

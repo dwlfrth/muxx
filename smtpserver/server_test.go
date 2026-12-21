@@ -23,15 +23,18 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mjl-/adns"
 	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/dkim"
 	"github.com/dwlfrth/muxx/dmarcdb"
 	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/queue"
@@ -1852,6 +1855,10 @@ func TestCatchall(t *testing.T) {
 		PTR: map[string][]string{
 			"127.0.0.10": {"other.example."},
 		},
+		// More than one recipient needs an SPF pass.
+		TXT: map[string][]string{
+			"other.example.": {"v=spf1 ip4:127.0.0.10 -all"},
+		},
 	}
 	ts := newTestServer(t, filepath.FromSlash("../testdata/smtpservercatchall/mox.conf"), resolver)
 	defer ts.close()
@@ -1885,6 +1892,24 @@ func TestCatchall(t *testing.T) {
 	n, err = bstore.QueryDB[store.Message](ctxbg, acc.DB).Count()
 	tcheck(t, err, "checking delivered messages to catchall account")
 	tcompare(t, n, 1)
+
+	// Two addresses that both go to the catchall are one place: delivered once, with
+	// the first address as recipient. Each was analyzed and stored, so one message
+	// naming made-up addresses up to the recipient limit cost that many of each.
+	ts.run(func(client *smtpclient.Client) {
+		rcpts := []string{"sales@mox.example", "support@mox.example"}
+		resps, err := client.DeliverMultiple(ctxbg, "mjl@other.example", rcpts, int64(len(submitMessage)), strings.NewReader(submitMessage), false, false, false)
+		tcheck(t, err, "deliver to two catchall addresses")
+		for i, r := range resps {
+			tcheck(t, r.Err, fmt.Sprintf("recipient %d", i))
+		}
+	})
+	n, err = bstore.QueryDB[store.Message](ctxbg, acc.DB).Count()
+	tcheck(t, err, "checking delivered messages to catchall account")
+	tcompare(t, n, 2)
+	last, err := bstore.QueryDB[store.Message](ctxbg, acc.DB).SortDesc("ID").Limit(1).Get()
+	tcheck(t, err, "get last delivered message")
+	tcompare(t, string(last.RcptToLocalpart), "sales")
 
 	testDeliver("mjl-test@mox2.example", nil)      // Second catchall separator.
 	testDeliver("mjl-test+test@mox2.example", nil) // Silly, both separators in address.
@@ -2430,7 +2455,7 @@ test email
 	// We cannot use our own fromid with multiple recipients.
 	ts.run(func(client *smtpclient.Client) {
 		mailFrom := "mjl+unique2@mox.example"
-		rcptTo := []string{"mjl@mox.example", "mjl@mox.example"}
+		rcptTo := []string{"mjl@mox.example", "remote@example.org"}
 		_, err := client.DeliverMultiple(ctxbg, mailFrom, rcptTo, int64(len(extraMsg)), strings.NewReader(extraMsg), true, true, false)
 		ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C554TransactionFailed, Secode: smtp.SeProto5TooManyRcpts3})
 	})
@@ -2536,4 +2561,350 @@ func TestDestinationMessageAuthRequiredSMTPError(t *testing.T) {
 		err := client.Deliver(ctxbg, mailFrom, rcptTo, int64(len(deliverMessage)), strings.NewReader(deliverMessage), false, false, false)
 		ts.smtpErr(err, nil)
 	})
+}
+
+// TestHeaderTooLarge checks that a message with a header larger than
+// maxHeaderSize is refused at DATA, and one just below is stored with its
+// parts: parsing the header takes many times its size in memory.
+func TestHeaderTooLarge(t *testing.T) {
+	resolver := dns.MockResolver{
+		A:   map[string][]string{"example.org.": {"127.0.0.10"}},
+		PTR: map[string][]string{},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	msg := func(size int) string {
+		var sb strings.Builder
+		sb.WriteString(deliverMessage[:strings.Index(deliverMessage, "\r\n\r\n")] + "\r\nX-Pad: x")
+		for sb.Len() < size {
+			sb.WriteString("\r\n " + strings.Repeat("a", 900))
+		}
+		return sb.String()[:size] + "\r\n\r\nbody\r\n"
+	}
+
+	ts.run(func(client *smtpclient.Client) {
+		m := msg(maxHeaderSize + 1000)
+		err := client.Deliver(ctxbg, "remote@example.org", "mjl@mox.example", int64(len(m)), strings.NewReader(m), false, true, false)
+		ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C554TransactionFailed, Secode: smtp.SeMsg6Other0})
+	})
+
+	// Submission, so the junk filter does not judge the padding.
+	ts.user = "mjl@mox.example"
+	ts.pass = password0
+	ts.submission = true
+	ts.run(func(client *smtpclient.Client) {
+		m := strings.ReplaceAll(msg(maxHeaderSize+1000), "remote@example.org", "mjl@mox.example")
+		err := client.Deliver(ctxbg, "mjl@mox.example", "mjl@mox.example", int64(len(m)), strings.NewReader(m), false, true, false)
+		ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C554TransactionFailed, Secode: smtp.SeMsg6Other0})
+	})
+	ts.run(func(client *smtpclient.Client) {
+		m := strings.ReplaceAll(msg(maxHeaderSize-1000), "remote@example.org", "mjl@mox.example")
+		err := client.Deliver(ctxbg, "mjl@mox.example", "mjl@mox.example", int64(len(m)), strings.NewReader(m), false, true, false)
+		tcheck(t, err, "submit header below limit")
+	})
+	// With the headers added on submission, it still parses with its parts.
+	msgs, err := queue.List(ctxbg, queue.Filter{}, queue.Sort{})
+	tcheck(t, err, "listing queue")
+	sort.Slice(msgs, func(i, j int) bool { return msgs[i].ID > msgs[j].ID })
+	f, err := queue.OpenMessage(ctxbg, msgs[0].ID)
+	tcheck(t, err, "open message in queue")
+	defer f.Close()
+	// EnsurePart returns an error when it falls back to a single part.
+	_, err = message.EnsurePart(pkglog.Logger, false, f, msgs[0].Size)
+	tcheck(t, err, "parsing queued message")
+}
+
+// TestDKIMUnverified checks that DKIM signatures that fail to parse do not break
+// the Authentication-Results header added to the stored message, which made it
+// too large to parse, so the message was stored as a single part.
+func TestDKIMUnverified(t *testing.T) {
+	resolver := dns.MockResolver{
+		A:   map[string][]string{"example.org.": {"127.0.0.10"}},
+		PTR: map[string][]string{"127.0.0.10": {"example.org."}},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	// deliver delivers msg and returns the stored message, after checking that it
+	// parses.
+	deliver := func(msg string) store.Message {
+		t.Helper()
+		ts.run(func(client *smtpclient.Client) {
+			err := client.Deliver(ctxbg, "remote@example.org", "mjl@mox.example", int64(len(msg)), strings.NewReader(msg), false, true, false)
+			tcheck(t, err, "deliver")
+		})
+		m, err := bstore.QueryDB[store.Message](ctxbg, ts.acc.DB).SortDesc("ID").Limit(1).Get()
+		tcheck(t, err, "get delivered message")
+		mr := ts.acc.MessageReader(m)
+		defer mr.Close()
+		p, err := message.EnsurePart(pkglog.Logger, false, mr, m.Size)
+		tcheck(t, err, "parsing stored message")
+		_, err = p.Header()
+		tcheck(t, err, "parsing stored header")
+		return m
+	}
+
+	// The parse error quotes the rest of the signature: the reason is cut short.
+	var sig strings.Builder
+	sig.WriteString("DKIM-Signature: v=1; a=rsa-sha256; d=example.org; s=s; i=\"\r\n x\"@example.org; h=from; bh=")
+	for sig.Len() < 9*1024 {
+		sig.WriteString("\r\n " + strings.Repeat("A", 70))
+	}
+	sig.WriteString("; b=AAAA\r\n")
+	m := deliver(sig.String() + deliverMessage)
+	if strings.Count(string(m.MsgPrefix), "\r") != strings.Count(string(m.MsgPrefix), "\r\n") {
+		t.Fatalf("bare CR in added headers")
+	}
+
+	// Signatures that fail to parse, which dkim.MaxVerify does not limit, are
+	// listed up to that many, and the rest counted.
+	sig1 := "DKIM-Signature: v=1; a=rsa-sha256; d=example.org; s=s; h=from; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=AAAA\r\n"
+	n := 200 * 1024 / len(sig1)
+	m = deliver(strings.Repeat(sig1, n) + deliverMessage)
+	if c := strings.Count(string(m.MsgPrefix), "dkim="); c != dkim.MaxVerify+1 {
+		t.Fatalf("got %d dkim results for %d signatures, expected %d", c, n, dkim.MaxVerify+1)
+	}
+}
+
+// TestForgedContactFrom checks that a From address the account wrote to only
+// counts as a known sender when it is validated: anyone can put that address in
+// From, which skipped the DNSBL and junk filter for any domain without a DMARC
+// reject policy.
+func TestForgedContactFrom(t *testing.T) {
+	resolver := &dns.MockResolver{
+		A: map[string][]string{
+			"attacker.example.":         {"127.0.0.10"},
+			"2.0.0.127.dnsbl.example.":  {"127.0.0.2"},
+			"10.0.0.127.dnsbl.example.": {"127.0.0.10"},
+		},
+		TXT: map[string][]string{
+			"10.0.0.127.dnsbl.example.": {"blocklisted"},
+			"attacker.example.":         {"v=spf1 ip4:127.0.0.10 -all"},
+		},
+		PTR: map[string][]string{"127.0.0.10": {"attacker.example."}},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	ts.dnsbls = []dns.Domain{{ASCII: "dnsbl.example"}}
+	defer ts.close()
+
+	sent := store.Message{Size: int64(len(deliverMessage))}
+	tinsertmsg(t, ts.acc, "Sent", &sent, deliverMessage)
+	err := ts.acc.DB.Insert(ctxbg, &store.Recipient{MessageID: sent.ID, Localpart: "friend", Domain: "example.net", OrgDomain: "example.net", Sent: time.Now()})
+	tcheck(t, err, "insert recipient")
+
+	msg := strings.ReplaceAll("From: <friend@example.net>\nTo: <mjl@mox.example>\nSubject: invoice\nMessage-Id: <forged@example.net>\n\npay here\n", "\n", "\r\n")
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "attacker@attacker.example", "mjl@mox.example", int64(len(msg)), strings.NewReader(msg), false, false, false)
+		ts.smtpErr(err, &smtpclient.Error{Permanent: false, Code: smtp.C451LocalErr, Secode: smtp.SeSys3Other0})
+	})
+	ts.checkCount("Inbox", 0)
+}
+
+// TestRepeatedRecipient checks that recipients for the same place are delivered
+// once: one message naming an address up to the recipient limit cost that many
+// analyses, and stored that many copies.
+func TestRepeatedRecipient(t *testing.T) {
+	resolver := &dns.MockResolver{
+		A:   map[string][]string{"example.org.": {"127.0.0.10"}},
+		PTR: map[string][]string{"127.0.0.10": {"example.org."}},
+		TXT: map[string][]string{"example.org.": {"v=spf1 ip4:127.0.0.10 -all"}},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	dom := mox.Conf.Dynamic.Domains["mox.example"]
+	dom.LocalpartCatchallSeparatorsEffective = []string{"+"}
+	mox.Conf.Dynamic.Domains["mox.example"] = dom
+
+	rcpts := []string{"mjl@mox.example", "mjl@mox.example", "mjl+a@mox.example", "mjl+b@mox.example", "mjl@mox.example"}
+	ts.run(func(client *smtpclient.Client) {
+		resps, err := client.DeliverMultiple(ctxbg, "remote@example.org", rcpts, int64(len(deliverMessage)), strings.NewReader(deliverMessage), false, false, false)
+		tcheck(t, err, "deliver")
+		for i, r := range resps {
+			tcheck(t, r.Err, fmt.Sprintf("recipient %d", i))
+		}
+	})
+	ts.checkCount("Inbox", 1)
+
+	// An alias with two catchall suffixes is one place too. One delivery to it stores
+	// two messages here: its members mjl@ and móx@ are both addresses of this account.
+	rcpts = []string{"public+a@mox.example", "public+b@mox.example"}
+	ts.run(func(client *smtpclient.Client) {
+		resps, err := client.DeliverMultiple(ctxbg, "remote@example.org", rcpts, int64(len(deliverMessage)), strings.NewReader(deliverMessage), false, false, false)
+		tcheck(t, err, "deliver to alias")
+		for i, r := range resps {
+			tcheck(t, r.Err, fmt.Sprintf("alias recipient %d", i))
+		}
+	})
+	ts.checkCount("Inbox", 3)
+}
+
+// TestDeliverPartialFailureDSN checks that when only some recipients fail, the
+// message is accepted and a DSN for the failed ones goes to the MAIL FROM
+// address, with a null sender. More than one recipient needs an SPF pass, so the
+// DSN does not go to a forged address.
+func TestDeliverPartialFailureDSN(t *testing.T) {
+	resolver := &dns.MockResolver{
+		A:   map[string][]string{"example.org.": {"127.0.0.10"}},
+		PTR: map[string][]string{"127.0.0.10": {"example.org."}},
+		TXT: map[string][]string{"example.org.": {"v=spf1 ip4:127.0.0.10 -all"}},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	ts.run(func(client *smtpclient.Client) {
+		rcpts := []string{"mjl@mox.example", "unknown@mox.example"}
+		_, err := client.DeliverMultiple(ctxbg, "remote@example.org", rcpts, int64(len(deliverMessage)), strings.NewReader(deliverMessage), false, false, false)
+		tcheck(t, err, "deliver")
+	})
+	ts.checkCount("Inbox", 1)
+
+	msgs, err := queue.List(ctxbg, queue.Filter{}, queue.Sort{})
+	tcheck(t, err, "listing queue")
+	tcompare(t, len(msgs), 1)
+	tcompare(t, msgs[0].Sender().IsZero(), true)
+	tcompare(t, msgs[0].Recipient().String(), "remote@example.org")
+	f, err := queue.OpenMessage(ctxbg, msgs[0].ID)
+	tcheck(t, err, "open dsn in queue")
+	defer f.Close()
+	buf, err := io.ReadAll(f)
+	tcheck(t, err, "read dsn")
+	if !strings.Contains(string(buf), "Final-Recipient: rfc822;unknown@mox.example") || strings.Contains(string(buf), "rfc822;mjl@mox.example") {
+		t.Fatalf("dsn does not list exactly the failed recipient:\n%s", buf)
+	}
+}
+
+// TestListAllowDomain checks that a ruleset's ListAllowDomain accepts a message
+// from a mailing list that its SPF passes, despite the From domain's DMARC reject
+// policy, and that a forged list address gets no such pass.
+func TestListAllowDomain(t *testing.T) {
+	resolver := &dns.MockResolver{
+		A:   map[string][]string{"lists.example.": {"127.0.0.10"}},
+		PTR: map[string][]string{"127.0.0.10": {"lists.example."}},
+		TXT: map[string][]string{
+			"lists.example.":         {"v=spf1 ip4:127.0.0.10 -all"},
+			"_dmarc.author.example.": {"v=DMARC1;p=reject"},
+		},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	addr := "mjl@mox.example"
+	acc := mox.Conf.Dynamic.Accounts[ts.acc.Name]
+	dest := acc.Destinations[addr]
+	dest.Rulesets = []config.Ruleset{{
+		SMTPMailFromRegexp:         `@lists\.example$`,
+		SMTPMailFromRegexpCompiled: regexp.MustCompile(`@lists\.example$`),
+		ListAllowDomain:            "lists.example",
+		ListAllowDNSDomain:         dns.Domain{ASCII: "lists.example"},
+		Mailbox:                    "Lists",
+	}}
+	acc.Destinations[addr] = dest
+	accDest := mox.Conf.AccountDestinationsLocked[addr]
+	accDest.Destination = dest
+	mox.Conf.AccountDestinationsLocked[addr] = accDest
+	mox.Conf.Dynamic.Accounts[ts.acc.Name] = acc
+
+	msg := strings.ReplaceAll("From: <author@author.example>\nTo: <list@lists.example>\nSubject: post\nMessage-Id: <post@author.example>\n\nlist post\n", "\n", "\r\n")
+	deliver := func() error {
+		var err error
+		ts.run(func(client *smtpclient.Client) {
+			err = client.Deliver(ctxbg, "bounce@lists.example", addr, int64(len(msg)), strings.NewReader(msg), false, false, false)
+		})
+		return err
+	}
+	tcheck(t, deliver(), "deliver from list")
+	ts.checkCount("Lists", 1)
+
+	// Same message from an IP the list's SPF does not allow: the DMARC policy applies.
+	resolver.TXT["lists.example."] = []string{"v=spf1 -all"}
+	ts.smtpErr(deliver(), &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SePol7MultiAuthFails26})
+	ts.checkCount("Lists", 1)
+
+	// Without SPF, a valid DKIM signature of the list's domain makes it the list again.
+	privKey := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)) // Fake key, don't use this for real!
+	dkimRecord := dkim.Record{Version: "DKIM1", Hashes: []string{"sha256"}, PublicKey: privKey.Public(), Key: "ed25519"}
+	dkimTxt, err := dkimRecord.Record()
+	tcheck(t, err, "dkim record")
+	resolver.TXT["testsel._domainkey.lists.example."] = []string{dkimTxt}
+	sel := config.Selector{HashEffective: "sha256", HeadersEffective: []string{"From", "To", "Subject"}, Key: privKey, Domain: dns.Domain{ASCII: "testsel"}}
+	selectors := mox.DKIMSelectors(config.DKIM{Selectors: map[string]config.Selector{"testsel": sel}, Sign: []string{"testsel"}})
+	headers, err := dkim.Sign(ctxbg, pkglog.Logger, "bounce", dns.Domain{ASCII: "lists.example"}, selectors, false, strings.NewReader(msg))
+	tcheck(t, err, "dkim sign")
+	msg = headers + msg
+	tcheck(t, deliver(), "deliver dkim-signed from list")
+	ts.checkCount("Lists", 2)
+}
+
+// TestDeliverBadFrom checks that messages without exactly one From address we
+// can parse are refused, as are messages repeating a header that may appear only
+// once: DMARC was skipped for them, while mail clients would show an address
+// from the header, e.g. the first of two From headers.
+func TestDeliverBadFrom(t *testing.T) {
+	resolver := &dns.MockResolver{
+		A:   map[string][]string{"attacker.example.": {"127.0.0.10"}},
+		PTR: map[string][]string{"127.0.0.10": {"attacker.example."}},
+		TXT: map[string][]string{
+			"attacker.example.":    {"v=spf1 ip4:127.0.0.10 -all"},
+			"_dmarc.bank.example.": {"v=DMARC1;p=reject"},
+		},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	deliver := func(hdr string, expErr *smtpclient.Error) {
+		t.Helper()
+		msg := hdr + "To: mjl@mox.example\r\nMessage-Id: <" + mox.MessageIDGen(false) + ">\r\n\r\npay\r\n"
+		ts.run(func(client *smtpclient.Client) {
+			t.Helper()
+			err := client.Deliver(ctxbg, "x@attacker.example", "mjl@mox.example", int64(len(msg)), strings.NewReader(msg), false, false, false)
+			ts.smtpErr(err, expErr)
+		})
+	}
+	badHeader := &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SeMsg6Other0}
+	for _, hdr := range []string{
+		"From: ceo@bank.example\r\nFrom: x@attacker.example\r\nSubject: pay\r\n",
+		"From: x@attacker.example\r\nFrom: ceo@bank.example\r\nSubject: pay\r\n",
+		"From : ceo@bank.example\r\nFrom: x@attacker.example\r\nSubject: pay\r\n",
+		"From:x@attacker.example\r\nSubject\t: urgent\r\nSubject: pay\r\n",
+		"From: ceo@bank.example, x@attacker.example\r\nSubject: pay\r\n",
+		"From: ceo@bank.example.\r\nSubject: pay\r\n",
+		"From: ceo@bank.example_\r\nSubject: pay\r\n",
+		"From: \"ceo\"x@bank.example\r\nSubject: pay\r\n",
+		"From: ceo @bank.example\r\nSubject: pay\r\n",
+		"Subject: pay\r\n",
+		"Subject: urgent\r\nFrom: x@attacker.example\r\nSubject: pay\r\n",
+		"Content-Type: text/html\r\nFrom: x@attacker.example\r\nContent-Type: text/plain\r\n",
+	} {
+		deliver(hdr, badHeader)
+	}
+	// The DMARC policy still applies to a single From.
+	deliver("From: ceo@bank.example\r\nSubject: pay\r\n", &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SePol7MultiAuthFails26})
+	deliver("From: x@attacker.example\r\nSubject: pay\r\n", nil)
+}
+
+// txtCountResolver counts TXT lookups, as done for SPF, DKIM and DMARC.
+type txtCountResolver struct {
+	dns.MockResolver
+	n *atomic.Int64
+}
+
+func (r txtCountResolver) LookupTXT(ctx context.Context, name string) ([]string, adns.Result, error) {
+	r.n.Add(1)
+	return r.MockResolver.LookupTXT(ctx, name)
+}
+
+// A message for unknown users only is refused before SPF and DKIM verification,
+// which cost DNS lookups and hashes of the whole message.
+func TestDeliveryUnknownBeforeVerify(t *testing.T) {
+	resolver := txtCountResolver{dns.MockResolver{A: map[string][]string{"example.org.": {"127.0.0.10"}}}, &atomic.Int64{}}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	ts.run(func(client *smtpclient.Client) {
+		err := client.Deliver(ctxbg, "remote@example.org", "unknown@mox.example", int64(len(deliverMessage)), strings.NewReader(deliverMessage), false, false, false)
+		ts.smtpErr(err, &smtpclient.Error{Permanent: true, Code: smtp.C550MailboxUnavail, Secode: smtp.SeAddr1UnknownDestMailbox1})
+	})
+	tcompare(t, resolver.n.Load(), int64(0))
 }

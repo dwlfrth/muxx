@@ -35,9 +35,10 @@ func FuzzServer(f *testing.F) {
 	mox.Context = ctxbg
 	mox.ConfigStaticPath = filepath.FromSlash("../testdata/smtpserverfuzz/mox.conf")
 	mox.MustLoadConfig(true, false)
+	// Each fuzzing worker process runs this setup: a shared data directory made all
+	// but one fail.
+	mox.Conf.Static.DataDir = f.TempDir()
 	store.Close() // May not be open, we ignore error.
-	dataDir := mox.ConfigDirPath(mox.Conf.Static.DataDir)
-	os.RemoveAll(dataDir)
 	err := store.Init(ctxbg)
 	if err != nil {
 		f.Fatalf("store init: %v", err)

@@ -381,12 +381,32 @@ type conn struct {
 type rcptAccount struct {
 	AccountName      string
 	Destination      config.Destination
-	CanonicalAddress string // Optional catchall part stripped and/or lowercased.
+	CanonicalAddress string // Optional catchall part stripped and/or lowercased, or "@domain" for a domain's catchall destination.
 }
 
 type rcptAlias struct {
 	Alias            config.Alias
 	CanonicalAddress string // Optional catchall part stripped and/or lowercased.
+}
+
+// samePlace returns whether r and o deliver to the same place: the same address,
+// or for incoming deliveries, the same account address or alias with another
+// catchall suffix or case, or two addresses that both go to a domain's catchall
+// destination. For submission, those are kept: the client chose them.
+func (r recipient) samePlace(o recipient, submission bool) bool {
+	if r.Addr.Equal(o.Addr) {
+		return true
+	}
+	if submission {
+		return false
+	}
+	switch {
+	case r.Account != nil && o.Account != nil:
+		return r.Account.AccountName == o.Account.AccountName && r.Account.CanonicalAddress == o.Account.CanonicalAddress
+	case r.Alias != nil && o.Alias != nil:
+		return r.Alias.CanonicalAddress == o.Alias.CanonicalAddress
+	}
+	return false
 }
 
 type recipient struct {
@@ -1874,11 +1894,12 @@ func (c *conn) cmdRcpt(p *parser) {
 		c.xlocalserveError(fpath.Localpart)
 	}
 
+	var rcpt recipient
 	if len(fpath.IPDomain.IP) > 0 {
 		if !c.submission {
 			xsmtpUserErrorf(smtp.C550MailboxUnavail, smtp.SeAddr1UnknownDestMailbox1, "not accepting email for ip")
 		}
-		c.recipients = append(c.recipients, recipient{fpath, nil, nil})
+		rcpt = recipient{fpath, nil, nil}
 	} else if dc, ok := mox.Conf.Domain(fpath.IPDomain.Domain); ok && dc.ExternalMX && !dc.Disabled && !Localserve {
 		// External MX domains don't receive email here, their addresses are all remote.
 		// This is not handled in LookupAddress because addresses at external MX domains are
@@ -1889,15 +1910,15 @@ func (c *conn) cmdRcpt(p *parser) {
 			xsmtpUserErrorf(smtp.C550MailboxUnavail, smtp.SeAddr1UnknownDestMailbox1, "not accepting email for domain")
 		}
 		// We'll be delivering this email.
-		c.recipients = append(c.recipients, recipient{fpath, nil, nil})
+		rcpt = recipient{fpath, nil, nil}
 	} else if accountName, alias, canonical, dest, err := mox.LookupAddress(fpath.Localpart, fpath.IPDomain.Domain, true, true, true); err == nil {
 		// note: a bare postmaster, without domain, is handled by LookupAddress. ../rfc/5321:735
 		if alias != nil {
-			c.recipients = append(c.recipients, recipient{fpath, nil, &rcptAlias{*alias, canonical}})
+			rcpt = recipient{fpath, nil, &rcptAlias{*alias, canonical}}
 		} else if dest.SMTPError != "" {
 			xsmtpServerErrorf(codes{dest.SMTPErrorCode, dest.SMTPErrorSecode}, "%s", dest.SMTPErrorMsg)
 		} else {
-			c.recipients = append(c.recipients, recipient{fpath, &rcptAccount{accountName, dest, canonical}, nil})
+			rcpt = recipient{fpath, &rcptAccount{accountName, dest, canonical}, nil}
 		}
 
 	} else if Localserve {
@@ -1907,7 +1928,7 @@ func (c *conn) cmdRcpt(p *parser) {
 		// which is typically the mox user.
 		acc, _ := mox.Conf.Account("mox")
 		dest := acc.Destinations["mox@localhost"]
-		c.recipients = append(c.recipients, recipient{fpath, &rcptAccount{"mox", dest, "mox@localhost"}, nil})
+		rcpt = recipient{fpath, &rcptAccount{"mox", dest, "mox@localhost"}, nil}
 	} else if errors.Is(err, mox.ErrDomainDisabled) {
 		c.log.Info("smtp recipient for temporarily disabled domain", slog.Any("domain", fpath.IPDomain.Domain))
 		xsmtpUserErrorf(smtp.C450MailboxUnavail, smtp.SeMailbox2Disabled1, "recipient domain temporarily disabled")
@@ -1916,7 +1937,7 @@ func (c *conn) cmdRcpt(p *parser) {
 			xsmtpUserErrorf(smtp.C550MailboxUnavail, smtp.SeAddr1UnknownDestMailbox1, "not accepting email for domain")
 		}
 		// We'll be delivering this email.
-		c.recipients = append(c.recipients, recipient{fpath, nil, nil})
+		rcpt = recipient{fpath, nil, nil}
 	} else if errors.Is(err, mox.ErrAddressNotFound) {
 		if c.submission {
 			// For submission, we're transparent about which user exists. Should be fine for the typical small-scale deploy.
@@ -1926,11 +1947,20 @@ func (c *conn) cmdRcpt(p *parser) {
 		// We pretend to accept. We don't want to let remote know the user does not exist
 		// until after DATA. Because then remote has committed to sending a message.
 		// note: not local for !c.submission is the signal this address is in error.
-		c.recipients = append(c.recipients, recipient{fpath, nil, nil})
+		rcpt = recipient{fpath, nil, nil}
 	} else {
 		c.log.Errorx("looking up account for delivery", err, slog.Any("rcptto", fpath))
 		xsmtpServerErrorf(codes{smtp.C451LocalErr, smtp.SeSys3Other0}, "error processing")
 	}
+	// A recipient for the same place as an earlier one is accepted but delivered
+	// once: each is analyzed and stored separately, so one message naming an address
+	// many times cost that many analyses, and copies.
+	if slices.ContainsFunc(c.recipients, func(r recipient) bool { return r.samePlace(rcpt, c.submission) }) {
+		c.log.Debug("recipient already on the list", slog.Any("rcptto", fpath))
+		c.xbwritecodeline(smtp.C250Completed, smtp.SeAddr1Other0, "already on the list", nil)
+		return
+	}
+	c.recipients = append(c.recipients, rcpt)
 	c.xbwritecodeline(smtp.C250Completed, smtp.SeAddr1Other0, "now on the list", nil)
 }
 
@@ -1961,6 +1991,12 @@ func (c *conn) isSMTPUTF8Required(part *message.Part) bool {
 	xcheckf(err, "checking if smtputf8 is required")
 	return smtputf8
 }
+
+// maxHeaderSize is the largest header accepted in a message. It leaves room
+// below the parser's limit for the headers added before the message is stored,
+// such as Received, Authentication-Results and DKIM-Signature: a header over
+// that limit is stored as a single part.
+const maxHeaderSize = message.MaxHeaderSize - 32*1024
 
 // ../rfc/5321:1992 ../rfc/5321:1098
 func (c *conn) cmdData(p *parser) {
@@ -2031,6 +2067,11 @@ func (c *conn) cmdData(p *parser) {
 		c.xwritecodeline(smtp.C451LocalErr, smtp.SeSys3Other0, fmt.Sprintf("error copying data to file (%s)", mox.ReceivedID(c.cid)), err)
 		io.Copy(io.Discard, dr)
 		return
+	}
+
+	// Every later step parses the header, which takes many times its size in memory.
+	if p, err := message.Parse(c.log.Logger, false, dataFile); errors.Is(err, message.ErrHeaderTooLarge) || err == nil && p.BodyOffset > maxHeaderSize {
+		xsmtpUserErrorf(smtp.C554TransactionFailed, smtp.SeMsg6Other0, "message header larger than %d bytes", maxHeaderSize)
 	}
 
 	// Basic sanity checks on messages before we send them out to the world. Just
@@ -2511,8 +2552,18 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		isDSN = part.MediaType == "MULTIPART" && part.MediaSubType == "REPORT" && strings.EqualFold(part.ContentTypeParams["report-type"], "delivery-status")
 		msgFrom, envelope, headers, err = message.From(c.log.Logger, false, dataFile, &part)
 	}
+	if err == nil {
+		if k := message.RepeatedHeader(headers); k != "" {
+			err = fmt.Errorf("header %s present more than once", k)
+		}
+	}
+	// Without exactly one From address that we can parse, DMARC cannot be evaluated,
+	// while mail clients would still show an address from the header, e.g. the first of
+	// two From headers.
 	if err != nil {
-		c.log.Infox("parsing message for From address", err)
+		c.log.Infox("parsing message header and From address", err)
+		metricDelivery.WithLabelValues("reject", "badheader").Inc()
+		xsmtpUserErrorf(smtp.C550MailboxUnavail, smtp.SeMsg6Other0, "cannot parse header or From address: %v", err)
 	}
 
 	// Basic loop detection. ../rfc/5321:4065 ../rfc/5321:1526
@@ -2554,110 +2605,8 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		},
 	})
 
-	// SPF and DKIM verification in parallel.
-	var wg sync.WaitGroup
-
-	// DKIM
-	wg.Add(1)
-	var dkimResults []dkim.Result
-	var dkimErr error
-	go func() {
-		defer func() {
-			x := recover() // Should not happen, but don't take program down if it does.
-			if x != nil {
-				c.log.Error("dkim verify panic", slog.Any("err", x))
-				debug.PrintStack()
-				metrics.PanicInc(metrics.Dkimverify)
-			}
-		}()
-		defer wg.Done()
-		// We always evaluate all signatures. We want to build up reputation for each
-		// domain in the signature.
-		const ignoreTestMode = false
-		// todo future: longer timeout? we have to read through the entire email, which can be large, possibly multiple times.
-		dkimctx, dkimcancel := context.WithTimeout(ctx, time.Minute)
-		defer dkimcancel()
-		// todo future: we could let user configure which dkim headers they require
-
-		// For localserve, fake dkim selector DNS records for hosted domains to give
-		// dkim-signatures a chance to pass for deliveries from queue.
-		resolver := c.resolver
-		if Localserve {
-			// Lookup based on message From address is an approximation.
-			if dc, ok := mox.Conf.Domain(msgFrom.Domain); ok && len(dc.DKIM.Selectors) > 0 {
-				txts := map[string][]string{}
-				for name, sel := range dc.DKIM.Selectors {
-					dkimr := dkim.Record{
-						Version:   "DKIM1",
-						Hashes:    []string{sel.HashEffective},
-						PublicKey: sel.Key.Public(),
-					}
-					if _, ok := sel.Key.(ed25519.PrivateKey); ok {
-						dkimr.Key = "ed25519"
-					} else if _, ok := sel.Key.(*rsa.PrivateKey); !ok {
-						err := fmt.Errorf("unrecognized private key for DKIM selector %q: %T", name, sel.Key)
-						xcheckf(err, "making dkim record")
-					}
-					txt, err := dkimr.Record()
-					xcheckf(err, "making DKIM DNS TXT record")
-					txts[name+"._domainkey."+msgFrom.Domain.ASCII+"."] = []string{txt}
-				}
-				resolver = dns.MockResolver{TXT: txts}
-			}
-		}
-		dkimResults, dkimErr = dkim.Verify(dkimctx, c.log.Logger, resolver, c.msgsmtputf8, dkim.DefaultPolicy, dataFile, ignoreTestMode)
-		dkimcancel()
-	}()
-
-	// SPF.
-	// ../rfc/7208:472
-	var receivedSPF spf.Received
-	var spfDomain dns.Domain
-	var spfExpl string
-	var spfAuthentic bool
-	var spfErr error
-	spfArgs := spf.Args{
-		RemoteIP:          c.remoteIP,
-		MailFromLocalpart: c.mailFrom.Localpart,
-		MailFromDomain:    c.mailFrom.IPDomain.Domain, // Can be empty.
-		HelloDomain:       c.hello,
-		LocalIP:           c.localIP,
-		LocalHostname:     c.hostname,
-	}
-	wg.Add(1)
-	go func() {
-		defer func() {
-			x := recover() // Should not happen, but don't take program down if it does.
-			if x != nil {
-				c.log.Error("spf verify panic", slog.Any("err", x))
-				debug.PrintStack()
-				metrics.PanicInc(metrics.Spfverify)
-			}
-		}()
-		defer wg.Done()
-		spfctx, spfcancel := context.WithTimeout(ctx, time.Minute)
-		defer spfcancel()
-		resolver := c.resolver
-		// For localserve, give hosted domains a chance to pass for deliveries from queue.
-		if Localserve && c.remoteIP.IsLoopback() {
-			// Lookup based on message From address is an approximation.
-			if _, ok := mox.Conf.Domain(msgFrom.Domain); ok {
-				resolver = dns.MockResolver{
-					TXT: map[string][]string{msgFrom.Domain.ASCII + ".": {"v=spf1 ip4:127.0.0.1/8 ip6:::1 ~all"}},
-				}
-			}
-		}
-		receivedSPF, spfDomain, spfExpl, spfAuthentic, spfErr = spf.Verify(spfctx, c.log.Logger, resolver, spfArgs)
-		spfcancel()
-		if spfErr != nil {
-			c.log.Infox("spf verify", spfErr)
-		}
-	}()
-
-	// Wait for DKIM and SPF validation to finish.
-	wg.Wait()
-
-	// Give immediate response if all recipients are unknown.
+	// Give immediate response if all recipients are unknown. Before SPF and DKIM:
+	// DKIM verification costs DNS lookups and hashes of the whole body.
 	nunknown := 0
 	for _, r := range c.recipients {
 		if r.Account == nil && r.Alias == nil {
@@ -2678,192 +2627,13 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		xsmtpUserErrorf(smtp.C550MailboxUnavail, smtp.SeAddr1UnknownDestMailbox1, "no such user(s)")
 	}
 
-	// Add DKIM results to Authentication-Results header.
-	authResAddDKIM := func(result, comment, reason string, props []message.AuthProp) {
-		dm := message.AuthMethod{
-			Method:  "dkim",
-			Result:  result,
-			Comment: comment,
-			Reason:  reason,
-			Props:   props,
-		}
-		authResults.Methods = append(authResults.Methods, dm)
-	}
-	if dkimErr != nil {
-		c.log.Errorx("dkim verify", dkimErr)
-		authResAddDKIM("none", "", dkimErr.Error(), nil)
-	} else if len(dkimResults) == 0 {
-		c.log.Info("no dkim-signature header", slog.Any("mailfrom", c.mailFrom))
-		authResAddDKIM("none", "", "no dkim signatures", nil)
-	}
-	for i, r := range dkimResults {
-		var domain, selector dns.Domain
-		var identity *dkim.Identity
-		var comment string
-		var props []message.AuthProp
-		if r.Sig != nil {
-			if r.Record != nil && r.Record.PublicKey != nil {
-				if pubkey, ok := r.Record.PublicKey.(*rsa.PublicKey); ok {
-					comment = fmt.Sprintf("%d bit rsa, ", pubkey.N.BitLen())
-				}
-			}
-
-			sig := base64.StdEncoding.EncodeToString(r.Sig.Signature)
-			sig = sig[:min(len(sig), 12)] // Must be at least 8 characters and unique among the signatures.
-			props = []message.AuthProp{
-				message.MakeAuthProp("header", "d", r.Sig.Domain.XName(c.msgsmtputf8), true, r.Sig.Domain.ASCIIExtra(c.msgsmtputf8)),
-				message.MakeAuthProp("header", "s", r.Sig.Selector.XName(c.msgsmtputf8), true, r.Sig.Selector.ASCIIExtra(c.msgsmtputf8)),
-				message.MakeAuthProp("header", "a", r.Sig.Algorithm(), false, ""),
-				message.MakeAuthProp("header", "b", sig, false, ""), // ../rfc/6008:147
-			}
-			domain = r.Sig.Domain
-			selector = r.Sig.Selector
-			if r.Sig.Identity != nil {
-				props = append(props, message.MakeAuthProp("header", "i", r.Sig.Identity.String(), true, ""))
-				identity = r.Sig.Identity
-			}
-			if r.RecordAuthentic {
-				comment += "with dnssec"
-			} else {
-				comment += "without dnssec"
-			}
-		}
-		var errmsg string
-		if r.Err != nil {
-			errmsg = r.Err.Error()
-		}
-		authResAddDKIM(string(r.Status), comment, errmsg, props)
-		c.log.Debugx("dkim verification result", r.Err,
-			slog.Int("index", i),
-			slog.Any("mailfrom", c.mailFrom),
-			slog.Any("status", r.Status),
-			slog.Any("domain", domain),
-			slog.Any("selector", selector),
-			slog.Any("identity", identity))
-	}
-
-	// Add SPF results to Authentication-Results header. ../rfc/7208:2141
-	var spfIdentity *dns.Domain
-	var mailFromValidation = store.ValidationUnknown
-	var ehloValidation = store.ValidationUnknown
-	switch receivedSPF.Identity {
-	case spf.ReceivedHELO:
-		if len(spfArgs.HelloDomain.IP) == 0 {
-			spfIdentity = &spfArgs.HelloDomain.Domain
-		}
-		ehloValidation = store.SPFValidation(receivedSPF.Result)
-	case spf.ReceivedMailFrom:
-		spfIdentity = &spfArgs.MailFromDomain
-		mailFromValidation = store.SPFValidation(receivedSPF.Result)
-	}
-	var props []message.AuthProp
-	if spfIdentity != nil {
-		props = []message.AuthProp{message.MakeAuthProp("smtp", string(receivedSPF.Identity), spfIdentity.XName(c.msgsmtputf8), true, spfIdentity.ASCIIExtra(c.msgsmtputf8))}
-	}
-	var spfComment string
-	if spfAuthentic {
-		spfComment = "with dnssec"
-	} else {
-		spfComment = "without dnssec"
-	}
-	authResults.Methods = append(authResults.Methods, message.AuthMethod{
-		Method:  "spf",
-		Result:  string(receivedSPF.Result),
-		Comment: spfComment,
-		Props:   props,
-	})
-	switch receivedSPF.Result {
-	case spf.StatusPass:
-		c.log.Debug("spf pass", slog.Any("ip", spfArgs.RemoteIP), slog.String("mailfromdomain", spfArgs.MailFromDomain.ASCII)) // todo: log the domain that was actually verified.
-	case spf.StatusFail:
-		if spfExpl != "" {
-			// Filter out potentially hostile text. ../rfc/7208:2529
-			for _, b := range []byte(spfExpl) {
-				if b < ' ' || b >= 0x7f {
-					spfExpl = ""
-					break
-				}
-			}
-			if spfExpl != "" {
-				if len(spfExpl) > 800 {
-					spfExpl = spfExpl[:797] + "..."
-				}
-				spfExpl = "remote claims: " + spfExpl
-			}
-		}
-		if spfExpl == "" {
-			spfExpl = fmt.Sprintf("your ip %s is not on the SPF allowlist for domain %s", spfArgs.RemoteIP, spfDomain.ASCII)
-		}
-		c.log.Info("spf fail", slog.String("explanation", spfExpl)) // todo future: get this to the client. how? in smtp session in case of a reject due to dmarc fail?
-	case spf.StatusTemperror:
-		c.log.Infox("spf temperror", spfErr)
-	case spf.StatusPermerror:
-		c.log.Infox("spf permerror", spfErr)
-	case spf.StatusNone, spf.StatusNeutral, spf.StatusSoftfail:
-	default:
-		c.log.Error("unknown spf status, treating as None/Neutral", slog.Any("status", receivedSPF.Result))
-		receivedSPF.Result = spf.StatusNone
-	}
-
-	// DMARC
-	var dmarcUse bool
-	var dmarcResult dmarc.Result
-	const applyRandomPercentage = true
-	// dmarcMethod is added to authResults when delivering to recipients: accounts can
-	// have different policy override rules.
-	var dmarcMethod message.AuthMethod
-	var msgFromValidation = store.ValidationNone
-	if msgFrom.IsZero() {
-		dmarcResult.Status = dmarc.StatusNone
-		dmarcMethod = message.AuthMethod{
-			Method: "dmarc",
-			Result: string(dmarcResult.Status),
-		}
-	} else {
-		msgFromValidation = alignment(ctx, c.log, msgFrom.Domain, dkimResults, receivedSPF.Result, spfIdentity)
-
-		// We are doing the DMARC evaluation now. But we only store it for inclusion in an
-		// aggregate report when we actually use it. We use an evaluation for each
-		// recipient, with each a potentially different result due to mailing
-		// list/forwarding configuration. If we reject a message due to being spam, we
-		// don't want to spend any resources for the sender domain, and we don't want to
-		// give the sender any more information about us, so we won't record the
-		// evaluation.
-		// todo future: also not send for first-time senders? they could be spammers getting through our filter, don't want to give them insights either. though we currently would have no reasonable way to decide if they are still reputationless at the time we are composing/sending aggregate reports.
-
-		dmarcctx, dmarccancel := context.WithTimeout(ctx, time.Minute)
-		defer dmarccancel()
-		dmarcUse, dmarcResult = dmarc.Verify(dmarcctx, c.log.Logger, c.resolver, msgFrom.Domain, dkimResults, receivedSPF.Result, spfIdentity, applyRandomPercentage)
-		dmarccancel()
-		var comment string
-		if dmarcResult.RecordAuthentic {
-			comment = "with dnssec"
-		} else {
-			comment = "without dnssec"
-		}
-		dmarcMethod = message.AuthMethod{
-			Method:  "dmarc",
-			Result:  string(dmarcResult.Status),
-			Comment: comment,
-			Props: []message.AuthProp{
-				// ../rfc/7489:1489
-				message.MakeAuthProp("header", "from", msgFrom.Domain.ASCII, true, msgFrom.Domain.ASCIIExtra(c.msgsmtputf8)),
-			},
-		}
-
-		if dmarcResult.Status == dmarc.StatusPass && msgFromValidation == store.ValidationRelaxed {
-			msgFromValidation = store.ValidationDMARC
-		}
-
-		// todo future: consider enforcing an spf (soft)fail if there is no dmarc policy or the dmarc policy is none. ../rfc/7489:1507
-	}
-	c.log.Debug("dmarc verification", slog.Any("result", dmarcResult.Status), slog.Any("domain", msgFrom.Domain))
+	auth := c.authenticate(ctx, msgFrom, dataFile, &authResults)
 
 	// Prepare for analyzing content, calculating reputation.
 	ipmasked1, ipmasked2, ipmasked3 := ipmasked(c.remoteIP)
 	var verifiedDKIMDomains []string
 	dkimSeen := map[string]bool{}
-	for _, r := range dkimResults {
+	for _, r := range auth.dkimResults {
 		// A message can have multiple signatures for the same identity. For example when
 		// signing the message multiple times with different algorithms (rsa and ed25519).
 		if r.Status != dkim.StatusPass {
@@ -2886,13 +2656,6 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 	// we may just fail the mail transaction instead (could be common for failure to
 	// deliver to a single recipient, e.g. for junk mail).
 	// ../rfc/3464:436
-	type deliverError struct {
-		rcptTo    smtp.Path
-		code      int
-		secode    string
-		userError bool
-		errmsg    string
-	}
 	var deliverErrors []deliverError
 	addError := func(rcpt recipient, code int, secode string, userError bool, errmsg string) {
 		e := deliverError{rcpt.Addr, code, secode, userError, errmsg}
@@ -2969,12 +2732,12 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 			MsgFromLocalpart:   msgFrom.Localpart,
 			MsgFromDomain:      msgFrom.Domain.Name(),
 			MsgFromOrgDomain:   publicsuffix.Lookup(ctx, log.Logger, msgFrom.Domain).Name(),
-			EHLOValidated:      ehloValidation == store.ValidationPass,
-			MailFromValidated:  mailFromValidation == store.ValidationPass,
-			MsgFromValidated:   msgFromValidation == store.ValidationStrict || msgFromValidation == store.ValidationDMARC || msgFromValidation == store.ValidationRelaxed,
-			EHLOValidation:     ehloValidation,
-			MailFromValidation: mailFromValidation,
-			MsgFromValidation:  msgFromValidation,
+			EHLOValidated:      auth.ehloValidation == store.ValidationPass,
+			MailFromValidated:  auth.mailFromValidation == store.ValidationPass,
+			MsgFromValidated:   auth.msgFromValidated,
+			EHLOValidation:     auth.ehloValidation,
+			MailFromValidation: auth.mailFromValidation,
+			MsgFromValidation:  auth.msgFromValidation,
 			DKIMDomains:        verifiedDKIMDomains,
 			DSN:                isDSN,
 			Size:               msgWriter.Size,
@@ -2995,7 +2758,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 			msgTo = envelope.To
 			msgCc = envelope.CC
 		}
-		d := delivery{c.tls, &m, dataFile, smtpRcptTo, deliverTo, destination, canonicalAddr, acc, msgTo, msgCc, msgFrom, c.dnsBLs, dmarcUse, dmarcResult, dkimResults, iprevStatus, c.smtputf8, rspamdCheck}
+		d := delivery{c.tls, &m, dataFile, smtpRcptTo, deliverTo, destination, canonicalAddr, acc, msgTo, msgCc, msgFrom, c.dnsBLs, auth.dmarcUse, auth.dmarcResult, auth.dkimResults, iprevStatus, c.smtputf8, rspamdCheck}
 
 		r := analyze(ctx, log, c.resolver, d)
 		return &r, nil
@@ -3038,9 +2801,8 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		// to them: they may be the only destination that would accept the message.
 		var a0 *analysis // Analysis we've used for accept/reject decision.
 		if rcpt.Alias != nil {
-			// Check if msgFrom address is acceptable. This doesn't take validation into
-			// consideration. If the header was forged, the message may be rejected later on.
-			if !aliasAllowedMsgFrom(rcpt.Alias.Alias, msgFrom) {
+			// Check if msgFrom address is acceptable.
+			if !aliasAllowedMsgFrom(rcpt.Alias.Alias, msgFrom, auth.msgFromValidated) {
 				addError(rcpt, smtp.C550MailboxUnavail, smtp.SePol7ExpnProhibited2, true, "not allowed to send to destination")
 				return
 			}
@@ -3089,14 +2851,14 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		if a0.dmarcOverrideReason != "" {
 			dmarcOverrides = []string{a0.dmarcOverrideReason}
 		}
-		if dmarcResult.Record != nil && !dmarcUse {
+		if auth.dmarcResult.Record != nil && !auth.dmarcUse {
 			dmarcOverrides = append(dmarcOverrides, string(dmarcrpt.PolicyOverrideSampledOut))
 		}
 
 		// Add per-recipient DMARC method to Authentication-Results. Each account can have
 		// their own override rules, e.g. based on configured mailing lists/forwards.
 		// ../rfc/7489:1486
-		rcptDMARCMethod := dmarcMethod
+		rcptDMARCMethod := auth.dmarcMethod
 		if len(dmarcOverrides) > 0 {
 			if rcptDMARCMethod.Comment != "" {
 				rcptDMARCMethod.Comment += ", "
@@ -3137,7 +2899,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 					"Delivered-To: " + la[i].d.deliverTo.XString(c.msgsmtputf8) + "\r\n" + // ../rfc/9228:274
 					"Return-Path: <" + c.mailFrom.String() + ">\r\n" + // ../rfc/5321:3300
 					rcptAuthResults.Header() +
-					receivedSPF.Header() +
+					auth.receivedSPF.Header() +
 					recvHdrFor(rcpt.Addr.String()),
 			)
 			la[i].d.m.Size += int64(len(la[i].d.m.MsgPrefix))
@@ -3150,7 +2912,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		// the analysis, we will report on rejects because of DMARC, because it could be
 		// valuable feedback about forwarded or mailing list messages.
 		// ../rfc/7489:1492
-		if !mox.Conf.Static.NoOutgoingDMARCReports && dmarcResult.Record != nil && len(dmarcResult.Record.AggregateReportAddresses) > 0 && (a0.accept && !a0.d.m.IsReject || a0.reason == reasonDMARCPolicy) {
+		if !mox.Conf.Static.NoOutgoingDMARCReports && auth.dmarcResult.Record != nil && len(auth.dmarcResult.Record.AggregateReportAddresses) > 0 && (a0.accept && !a0.d.m.IsReject || a0.reason == reasonDMARCPolicy) {
 			// Disposition holds our decision on whether to accept the message. Not what the
 			// DMARC evaluation resulted in. We can override, e.g. because of mailing lists,
 			// forwarding, or local policy.
@@ -3197,7 +2959,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 				return
 			}
 
-			r := dmarcResult.Record
+			r := auth.dmarcResult.Record
 			addresses := make([]string, len(r.AggregateReportAddresses))
 			for i, a := range r.AggregateReportAddresses {
 				addresses[i] = a.String()
@@ -3208,7 +2970,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 			}
 			eval := dmarcdb.Evaluation{
 				// Evaluated and IntervalHours set by AddEvaluation.
-				PolicyDomain: dmarcResult.Domain.Name(),
+				PolicyDomain: auth.dmarcResult.Domain.Name(),
 
 				// Optional evaluations don't cause a report to be sent, but will be included.
 				// Useful for automated inter-mailer messages, we don't want to get in a reporting
@@ -3220,7 +2982,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 				Addresses: addresses,
 
 				PolicyPublished: dmarcrpt.PolicyPublished{
-					Domain:          dmarcResult.Domain.Name(),
+					Domain:          auth.dmarcResult.Domain.Name(),
 					ADKIM:           dmarcrpt.Alignment(r.ADKIM),
 					ASPF:            dmarcrpt.Alignment(r.ASPF),
 					Policy:          dmarcrpt.Disposition(r.Policy),
@@ -3230,8 +2992,8 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 				},
 				SourceIP:        c.remoteIP.String(),
 				Disposition:     disposition,
-				AlignedDKIMPass: dmarcResult.AlignedDKIMPass,
-				AlignedSPFPass:  dmarcResult.AlignedSPFPass,
+				AlignedDKIMPass: auth.dmarcResult.AlignedDKIMPass,
+				AlignedSPFPass:  auth.dmarcResult.AlignedSPFPass,
 				EnvelopeTo:      rcpt.Addr.IPDomain.String(),
 				EnvelopeFrom:    c.mailFrom.IPDomain.String(),
 				HeaderFrom:      msgFrom.Domain.Name(),
@@ -3244,7 +3006,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 
 			// We'll include all signatures for the organizational domain, even if they weren't
 			// relevant due to strict alignment requirement.
-			for _, dkimResult := range dkimResults {
+			for _, dkimResult := range auth.dkimResults {
 				if dkimResult.Sig == nil || publicsuffix.Lookup(ctx, log.Logger, msgFrom.Domain) != publicsuffix.Lookup(ctx, log.Logger, dkimResult.Sig.Domain) {
 					continue
 				}
@@ -3256,24 +3018,24 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 				eval.DKIMResults = append(eval.DKIMResults, r)
 			}
 
-			switch receivedSPF.Identity {
+			switch auth.receivedSPF.Identity {
 			case spf.ReceivedHELO:
 				spfAuthResult := dmarcrpt.SPFAuthResult{
-					Domain: spfArgs.HelloDomain.String(), // Can be unicode and also IP.
+					Domain: auth.spfArgs.HelloDomain.String(), // Can be unicode and also IP.
 					Scope:  dmarcrpt.SPFDomainScopeHelo,
-					Result: dmarcrpt.SPFResult(receivedSPF.Result),
+					Result: dmarcrpt.SPFResult(auth.receivedSPF.Result),
 				}
 				eval.SPFResults = []dmarcrpt.SPFAuthResult{spfAuthResult}
 			case spf.ReceivedMailFrom:
 				spfAuthResult := dmarcrpt.SPFAuthResult{
-					Domain: spfArgs.MailFromDomain.Name(), // Can be unicode.
+					Domain: auth.spfArgs.MailFromDomain.Name(), // Can be unicode.
 					Scope:  dmarcrpt.SPFDomainScopeMailFrom,
-					Result: dmarcrpt.SPFResult(receivedSPF.Result),
+					Result: dmarcrpt.SPFResult(auth.receivedSPF.Result),
 				}
 				eval.SPFResults = []dmarcrpt.SPFAuthResult{spfAuthResult}
 			}
 
-			err := dmarcdb.AddEvaluation(ctx, dmarcResult.Record.AggregateReportingInterval, &eval)
+			err := dmarcdb.AddEvaluation(ctx, auth.dmarcResult.Record.AggregateReportingInterval, &eval)
 			log.Check(err, "adding dmarc evaluation to database for aggregate report")
 		}
 
@@ -3387,8 +3149,11 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 
 		delayFirstTime := true
 		if rcpt.Account != nil && a0.dmarcReport != nil {
-			// todo future: add rate limiting to prevent DoS attacks. ../rfc/7489:2570
-			if err := dmarcdb.AddReport(ctx, a0.dmarcReport, msgFrom.Domain); err != nil {
+			// Reports are limited per sender in AddReport. ../rfc/7489:2570
+			if err := dmarcdb.AddReport(ctx, a0.dmarcReport, msgFrom.Domain); errors.Is(err, dmarcdb.ErrReportLimit) {
+				// The sender chooses, an error would let anyone fill the error log.
+				log.Infox("dmarc aggregate report not stored", err)
+			} else if err != nil {
 				log.Errorx("saving dmarc aggregate report in database", err)
 			} else {
 				log.Info("dmarc aggregate report processed")
@@ -3397,8 +3162,10 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 			}
 		}
 		if rcpt.Account != nil && a0.tlsReport != nil {
-			// todo future: add rate limiting to prevent DoS attacks.
-			if err := tlsrptdb.AddReport(ctx, c.log, msgFrom.Domain, c.mailFrom.String(), a0.d.destination.HostTLSReports, a0.tlsReport); err != nil {
+			// Reports are limited per sender in AddReport.
+			if err := tlsrptdb.AddReport(ctx, c.log, msgFrom.Domain, c.mailFrom.String(), a0.d.destination.HostTLSReports, a0.tlsReport); errors.Is(err, tlsrptdb.ErrReportLimit) {
+				log.Infox("tls report not stored", err)
+			} else if err != nil {
 				log.Errorx("saving TLSRPT report in database", err)
 			} else {
 				log.Info("tlsrpt report processed")
@@ -3448,8 +3215,9 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		var ndelivered int // Number delivered to account.
 		for _, a := range la {
 			// Don't deliver to recipient that was explicitly present in SMTP transaction, or
-			// is sending the message to an alias they are member of.
-			if rcpt.Alias != nil && (regularRecipient(a.d.deliverTo) || a.d.deliverTo.Equal(msgFrom.Path())) {
+			// is sending the message to an alias they are member of. Only a validated From
+			// is the sender: a forged one would keep the message from that member.
+			if rcpt.Alias != nil && (regularRecipient(a.d.deliverTo) || auth.msgFromValidated && a.d.deliverTo.Equal(msgFrom.Path())) {
 				continue
 			}
 
@@ -3546,52 +3314,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 	}
 	// Generate one DSN for all failed recipients.
 	if len(deliverErrors) > 0 {
-		now := time.Now()
-		dsnMsg := dsn.Message{
-			SMTPUTF8:   c.msgsmtputf8,
-			From:       smtp.Path{Localpart: "postmaster", IPDomain: deliverErrors[0].rcptTo.IPDomain},
-			To:         *c.mailFrom,
-			Subject:    "mail delivery failure",
-			MessageID:  mox.MessageIDGen(false),
-			References: messageID,
-
-			// Per-message details.
-			ReportingMTA:    mox.Conf.Static.HostnameDomain.ASCII,
-			ReceivedFromMTA: smtp.Ehlo{Name: c.hello, ConnIP: c.remoteIP},
-			ArrivalDate:     now,
-		}
-
-		if len(deliverErrors) > 1 {
-			dsnMsg.TextBody = "Multiple delivery failures occurred.\n\n"
-		}
-
-		for _, e := range deliverErrors {
-			kind := "Permanent"
-			if e.code/100 == 4 {
-				kind = "Transient"
-			}
-			dsnMsg.TextBody += fmt.Sprintf("%s delivery failure to:\n\n\t%s\n\nError:\n\n\t%s\n\n", kind, e.errmsg, e.rcptTo.XString(false))
-			rcpt := dsn.Recipient{
-				FinalRecipient:  e.rcptTo,
-				Action:          dsn.Failed,
-				Status:          fmt.Sprintf("%d.%s", e.code/100, e.secode),
-				LastAttemptDate: now,
-			}
-			dsnMsg.Recipients = append(dsnMsg.Recipients, rcpt)
-		}
-
-		header, err := message.ReadHeaders(bufio.NewReader(&moxio.AtReader{R: dataFile}))
-		if err != nil {
-			c.log.Errorx("reading headers of incoming message for dsn, continuing dsn without headers", err)
-		}
-		dsnMsg.Original = header
-
-		if Localserve {
-			c.log.Error("not queueing dsn for incoming delivery due to localserve")
-		} else if err := queueDSN(context.TODO(), c.log, c, *c.mailFrom, dsnMsg, c.requireTLS != nil && *c.requireTLS); err != nil {
-			metricServerErrors.WithLabelValues("queuedsn").Inc()
-			c.log.Errorx("queuing DSN for incoming delivery, no DSN sent", err)
-		}
+		c.queueDeliveryDSN(deliverErrors, messageID, dataFile)
 	}
 
 	c.transactionGood++
@@ -3600,8 +3323,392 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 	c.xwritecodeline(smtp.C250Completed, smtp.SeMailbox2Other0, "it is done", nil)
 }
 
+// deliverError is a recipient that failed, for the DSN to the sender.
+type deliverError struct {
+	rcptTo    smtp.Path
+	code      int
+	secode    string
+	userError bool
+	errmsg    string
+}
+
+// queueDeliveryDSN queues one DSN to the MAIL FROM address for the recipients
+// that failed, when others did not.
+func (c *conn) queueDeliveryDSN(deliverErrors []deliverError, messageID string, dataFile *os.File) {
+	now := time.Now()
+	dsnMsg := dsn.Message{
+		SMTPUTF8:   c.msgsmtputf8,
+		From:       smtp.Path{Localpart: "postmaster", IPDomain: deliverErrors[0].rcptTo.IPDomain},
+		To:         *c.mailFrom,
+		Subject:    "mail delivery failure",
+		MessageID:  mox.MessageIDGen(false),
+		References: messageID,
+
+		// Per-message details.
+		ReportingMTA:    mox.Conf.Static.HostnameDomain.ASCII,
+		ReceivedFromMTA: smtp.Ehlo{Name: c.hello, ConnIP: c.remoteIP},
+		ArrivalDate:     now,
+	}
+
+	if len(deliverErrors) > 1 {
+		dsnMsg.TextBody = "Multiple delivery failures occurred.\n\n"
+	}
+
+	for _, e := range deliverErrors {
+		kind := "Permanent"
+		if e.code/100 == 4 {
+			kind = "Transient"
+		}
+		dsnMsg.TextBody += fmt.Sprintf("%s delivery failure to:\n\n\t%s\n\nError:\n\n\t%s\n\n", kind, e.rcptTo.XString(false), e.errmsg)
+		rcpt := dsn.Recipient{
+			FinalRecipient:  e.rcptTo,
+			Action:          dsn.Failed,
+			Status:          fmt.Sprintf("%d.%s", e.code/100, e.secode),
+			LastAttemptDate: now,
+		}
+		dsnMsg.Recipients = append(dsnMsg.Recipients, rcpt)
+	}
+
+	header, err := message.ReadHeaders(bufio.NewReader(&moxio.AtReader{R: dataFile}))
+	if err != nil {
+		c.log.Errorx("reading headers of incoming message for dsn, continuing dsn without headers", err)
+	}
+	dsnMsg.Original = header
+
+	if Localserve {
+		c.log.Error("not queueing dsn for incoming delivery due to localserve")
+	} else if err := queueDSN(context.TODO(), c.log, c, *c.mailFrom, dsnMsg, c.requireTLS != nil && *c.requireTLS); err != nil {
+		metricServerErrors.WithLabelValues("queuedsn").Inc()
+		c.log.Errorx("queuing DSN for incoming delivery, no DSN sent", err)
+	}
+
+}
+
+// authentication holds the SPF, DKIM and DMARC results for a message, the same
+// for each recipient.
+type authentication struct {
+	dkimResults        []dkim.Result
+	receivedSPF        spf.Received
+	spfArgs            spf.Args
+	mailFromValidation store.Validation
+	ehloValidation     store.Validation
+	msgFromValidation  store.Validation
+	msgFromValidated   bool
+	dmarcUse           bool
+	dmarcResult        dmarc.Result
+	dmarcMethod        message.AuthMethod // Added per recipient, with its overrides.
+}
+
+// authenticate verifies SPF, DKIM and DMARC for the message, and adds the SPF and
+// DKIM results to authResults.
+func (c *conn) authenticate(ctx context.Context, msgFrom smtp.Address, dataFile *os.File, authResults *message.AuthResults) authentication {
+	// SPF and DKIM verification in parallel.
+	var wg sync.WaitGroup
+
+	// DKIM
+	wg.Add(1)
+	var dkimResults []dkim.Result
+	var dkimErr error
+	go func() {
+		defer func() {
+			x := recover() // Should not happen, but don't take program down if it does.
+			if x != nil {
+				c.log.Error("dkim verify panic", slog.Any("err", x))
+				debug.PrintStack()
+				metrics.PanicInc(metrics.Dkimverify)
+			}
+		}()
+		defer wg.Done()
+		// We evaluate all signatures, up to dkim.MaxVerify, not only those of the From
+		// domain: we build up reputation for each domain in a signature.
+		const ignoreTestMode = false
+		// todo future: longer timeout? we have to read through the entire email, which can be large, possibly multiple times.
+		dkimctx, dkimcancel := context.WithTimeout(ctx, time.Minute)
+		defer dkimcancel()
+		// todo future: we could let user configure which dkim headers they require
+
+		// For localserve, fake dkim selector DNS records for hosted domains to give
+		// dkim-signatures a chance to pass for deliveries from queue.
+		resolver := c.resolver
+		if Localserve {
+			// Lookup based on message From address is an approximation.
+			if dc, ok := mox.Conf.Domain(msgFrom.Domain); ok && len(dc.DKIM.Selectors) > 0 {
+				txts := map[string][]string{}
+				for name, sel := range dc.DKIM.Selectors {
+					dkimr := dkim.Record{
+						Version:   "DKIM1",
+						Hashes:    []string{sel.HashEffective},
+						PublicKey: sel.Key.Public(),
+					}
+					if _, ok := sel.Key.(ed25519.PrivateKey); ok {
+						dkimr.Key = "ed25519"
+					} else if _, ok := sel.Key.(*rsa.PrivateKey); !ok {
+						err := fmt.Errorf("unrecognized private key for DKIM selector %q: %T", name, sel.Key)
+						xcheckf(err, "making dkim record")
+					}
+					txt, err := dkimr.Record()
+					xcheckf(err, "making DKIM DNS TXT record")
+					txts[name+"._domainkey."+msgFrom.Domain.ASCII+"."] = []string{txt}
+				}
+				resolver = dns.MockResolver{TXT: txts}
+			}
+		}
+		dkimResults, dkimErr = dkim.Verify(dkimctx, c.log.Logger, resolver, c.msgsmtputf8, dkim.DefaultPolicy, dataFile, ignoreTestMode)
+		dkimcancel()
+	}()
+
+	// SPF.
+	// ../rfc/7208:472
+	var receivedSPF spf.Received
+	var spfDomain dns.Domain
+	var spfExpl string
+	var spfAuthentic bool
+	var spfErr error
+	spfArgs := spf.Args{
+		RemoteIP:          c.remoteIP,
+		MailFromLocalpart: c.mailFrom.Localpart,
+		MailFromDomain:    c.mailFrom.IPDomain.Domain, // Can be empty.
+		HelloDomain:       c.hello,
+		LocalIP:           c.localIP,
+		LocalHostname:     c.hostname,
+	}
+	wg.Add(1)
+	go func() {
+		defer func() {
+			x := recover() // Should not happen, but don't take program down if it does.
+			if x != nil {
+				c.log.Error("spf verify panic", slog.Any("err", x))
+				debug.PrintStack()
+				metrics.PanicInc(metrics.Spfverify)
+			}
+		}()
+		defer wg.Done()
+		spfctx, spfcancel := context.WithTimeout(ctx, time.Minute)
+		defer spfcancel()
+		resolver := c.resolver
+		// For localserve, give hosted domains a chance to pass for deliveries from queue.
+		if Localserve && c.remoteIP.IsLoopback() {
+			// Lookup based on message From address is an approximation.
+			if _, ok := mox.Conf.Domain(msgFrom.Domain); ok {
+				resolver = dns.MockResolver{
+					TXT: map[string][]string{msgFrom.Domain.ASCII + ".": {"v=spf1 ip4:127.0.0.1/8 ip6:::1 ~all"}},
+				}
+			}
+		}
+		receivedSPF, spfDomain, spfExpl, spfAuthentic, spfErr = spf.Verify(spfctx, c.log.Logger, resolver, spfArgs)
+		spfcancel()
+		if spfErr != nil {
+			c.log.Infox("spf verify", spfErr)
+		}
+	}()
+
+	// Wait for DKIM and SPF validation to finish.
+	wg.Wait()
+
+	// Add DKIM results to Authentication-Results header.
+	authResAddDKIM := func(result, comment, reason string, props []message.AuthProp) {
+		// Errors can quote the signature, which the sender chooses: a long reason made a
+		// header line that the parser refuses, so the message was stored as one part.
+		if len(reason) > 100 {
+			reason = strings.ToValidUTF8(reason[:100], "") + "..."
+		}
+		dm := message.AuthMethod{
+			Method:  "dkim",
+			Result:  result,
+			Comment: comment,
+			Reason:  reason,
+			Props:   props,
+		}
+		authResults.Methods = append(authResults.Methods, dm)
+	}
+	if dkimErr != nil {
+		c.log.Errorx("dkim verify", dkimErr)
+		authResAddDKIM("none", "", dkimErr.Error(), nil)
+	} else if len(dkimResults) == 0 {
+		c.log.Info("no dkim-signature header", slog.Any("mailfrom", c.mailFrom))
+		authResAddDKIM("none", "", "no dkim signatures", nil)
+	}
+	// Signatures that fail to parse or that policy refuses cost the sender nothing and
+	// are not limited by dkim.MaxVerify: each entry made the header larger, until the
+	// stored message was too large to parse.
+	var unverified, skipped int
+	for i, r := range dkimResults {
+		if r.Status == dkim.StatusPermerror || r.Status == dkim.StatusPolicy {
+			if unverified >= dkim.MaxVerify {
+				skipped++
+				continue
+			}
+			unverified++
+		}
+		var domain, selector dns.Domain
+		var identity *dkim.Identity
+		var comment string
+		var props []message.AuthProp
+		if r.Sig != nil {
+			if r.Record != nil && r.Record.PublicKey != nil {
+				if pubkey, ok := r.Record.PublicKey.(*rsa.PublicKey); ok {
+					comment = fmt.Sprintf("%d bit rsa, ", pubkey.N.BitLen())
+				}
+			}
+
+			sig := base64.StdEncoding.EncodeToString(r.Sig.Signature)
+			sig = sig[:min(len(sig), 12)] // Must be at least 8 characters and unique among the signatures.
+			props = []message.AuthProp{
+				message.MakeAuthProp("header", "d", r.Sig.Domain.XName(c.msgsmtputf8), true, r.Sig.Domain.ASCIIExtra(c.msgsmtputf8)),
+				message.MakeAuthProp("header", "s", r.Sig.Selector.XName(c.msgsmtputf8), true, r.Sig.Selector.ASCIIExtra(c.msgsmtputf8)),
+				message.MakeAuthProp("header", "a", r.Sig.Algorithm(), false, ""),
+				message.MakeAuthProp("header", "b", sig, false, ""), // ../rfc/6008:147
+			}
+			domain = r.Sig.Domain
+			selector = r.Sig.Selector
+			if r.Sig.Identity != nil {
+				props = append(props, message.MakeAuthProp("header", "i", r.Sig.Identity.String(), true, ""))
+				identity = r.Sig.Identity
+			}
+			if r.RecordAuthentic {
+				comment += "with dnssec"
+			} else {
+				comment += "without dnssec"
+			}
+		}
+		var errmsg string
+		if r.Err != nil {
+			errmsg = r.Err.Error()
+		}
+		authResAddDKIM(string(r.Status), comment, errmsg, props)
+		c.log.Debugx("dkim verification result", r.Err,
+			slog.Int("index", i),
+			slog.Any("mailfrom", c.mailFrom),
+			slog.Any("status", r.Status),
+			slog.Any("domain", domain),
+			slog.Any("selector", selector),
+			slog.Any("identity", identity))
+	}
+	if skipped > 0 {
+		authResAddDKIM(string(dkim.StatusPermerror), "", fmt.Sprintf("%d more signatures with errors not listed", skipped), nil)
+	}
+
+	// Add SPF results to Authentication-Results header. ../rfc/7208:2141
+	var spfIdentity *dns.Domain
+	var mailFromValidation = store.ValidationUnknown
+	var ehloValidation = store.ValidationUnknown
+	switch receivedSPF.Identity {
+	case spf.ReceivedHELO:
+		if len(spfArgs.HelloDomain.IP) == 0 {
+			spfIdentity = &spfArgs.HelloDomain.Domain
+		}
+		ehloValidation = store.SPFValidation(receivedSPF.Result)
+	case spf.ReceivedMailFrom:
+		spfIdentity = &spfArgs.MailFromDomain
+		mailFromValidation = store.SPFValidation(receivedSPF.Result)
+	}
+	var props []message.AuthProp
+	if spfIdentity != nil {
+		props = []message.AuthProp{message.MakeAuthProp("smtp", string(receivedSPF.Identity), spfIdentity.XName(c.msgsmtputf8), true, spfIdentity.ASCIIExtra(c.msgsmtputf8))}
+	}
+	var spfComment string
+	if spfAuthentic {
+		spfComment = "with dnssec"
+	} else {
+		spfComment = "without dnssec"
+	}
+	authResults.Methods = append(authResults.Methods, message.AuthMethod{
+		Method:  "spf",
+		Result:  string(receivedSPF.Result),
+		Comment: spfComment,
+		Props:   props,
+	})
+	switch receivedSPF.Result {
+	case spf.StatusPass:
+		c.log.Debug("spf pass", slog.Any("ip", spfArgs.RemoteIP), slog.String("mailfromdomain", spfArgs.MailFromDomain.ASCII)) // todo: log the domain that was actually verified.
+	case spf.StatusFail:
+		if spfExpl != "" {
+			// Filter out potentially hostile text. ../rfc/7208:2529
+			for _, b := range []byte(spfExpl) {
+				if b < ' ' || b >= 0x7f {
+					spfExpl = ""
+					break
+				}
+			}
+			if spfExpl != "" {
+				if len(spfExpl) > 800 {
+					spfExpl = spfExpl[:797] + "..."
+				}
+				spfExpl = "remote claims: " + spfExpl
+			}
+		}
+		if spfExpl == "" {
+			spfExpl = fmt.Sprintf("your ip %s is not on the SPF allowlist for domain %s", spfArgs.RemoteIP, spfDomain.ASCII)
+		}
+		c.log.Info("spf fail", slog.String("explanation", spfExpl)) // todo future: get this to the client. how? in smtp session in case of a reject due to dmarc fail?
+	case spf.StatusTemperror:
+		c.log.Infox("spf temperror", spfErr)
+	case spf.StatusPermerror:
+		c.log.Infox("spf permerror", spfErr)
+	case spf.StatusNone, spf.StatusNeutral, spf.StatusSoftfail:
+	default:
+		c.log.Error("unknown spf status, treating as None/Neutral", slog.Any("status", receivedSPF.Result))
+		receivedSPF.Result = spf.StatusNone
+	}
+
+	// DMARC
+	var dmarcUse bool
+	var dmarcResult dmarc.Result
+	const applyRandomPercentage = true
+	// dmarcMethod is added to authResults when delivering to recipients: accounts can
+	// have different policy override rules.
+	var dmarcMethod message.AuthMethod
+	// msgFrom is set: messages without a From address we can parse were refused above.
+	msgFromValidation := alignment(ctx, c.log, msgFrom.Domain, dkimResults, receivedSPF.Result, spfIdentity)
+
+	// We are doing the DMARC evaluation now. But we only store it for inclusion in an
+	// aggregate report when we actually use it. We use an evaluation for each
+	// recipient, with each a potentially different result due to mailing
+	// list/forwarding configuration. If we reject a message due to being spam, we
+	// don't want to spend any resources for the sender domain, and we don't want to
+	// give the sender any more information about us, so we won't record the
+	// evaluation.
+	// todo future: also not send for first-time senders? they could be spammers getting through our filter, don't want to give them insights either. though we currently would have no reasonable way to decide if they are still reputationless at the time we are composing/sending aggregate reports.
+
+	dmarcctx, dmarccancel := context.WithTimeout(ctx, time.Minute)
+	defer dmarccancel()
+	dmarcUse, dmarcResult = dmarc.Verify(dmarcctx, c.log.Logger, c.resolver, msgFrom.Domain, dkimResults, receivedSPF.Result, spfIdentity, applyRandomPercentage)
+	dmarccancel()
+	var comment string
+	if dmarcResult.RecordAuthentic {
+		comment = "with dnssec"
+	} else {
+		comment = "without dnssec"
+	}
+	dmarcMethod = message.AuthMethod{
+		Method:  "dmarc",
+		Result:  string(dmarcResult.Status),
+		Comment: comment,
+		Props: []message.AuthProp{
+			// ../rfc/7489:1489
+			message.MakeAuthProp("header", "from", msgFrom.Domain.ASCII, true, msgFrom.Domain.ASCIIExtra(c.msgsmtputf8)),
+		},
+	}
+
+	if dmarcResult.Status == dmarc.StatusPass && msgFromValidation == store.ValidationRelaxed {
+		msgFromValidation = store.ValidationDMARC
+	}
+
+	// todo future: consider enforcing an spf (soft)fail if there is no dmarc policy or the dmarc policy is none. ../rfc/7489:1507
+	c.log.Debug("dmarc verification", slog.Any("result", dmarcResult.Status), slog.Any("domain", msgFrom.Domain))
+
+	msgFromValidated := msgFromValidation == store.ValidationStrict || msgFromValidation == store.ValidationDMARC || msgFromValidation == store.ValidationRelaxed
+
+	return authentication{dkimResults, receivedSPF, spfArgs, mailFromValidation, ehloValidation, msgFromValidation, msgFromValidated, dmarcUse, dmarcResult, dmarcMethod}
+}
+
 // Return whether msgFrom address is allowed to send a message to alias.
-func aliasAllowedMsgFrom(alias config.Alias, msgFrom smtp.Address) bool {
+// Only a validated From address counts as a member's (or the alias's own): a
+// forged member address would otherwise post to a members-only alias.
+func aliasAllowedMsgFrom(alias config.Alias, msgFrom smtp.Address, validated bool) bool {
+	if !validated && !alias.PostPublic {
+		return false
+	}
 	for _, aa := range alias.ParsedAddresses {
 		if aa.Address == msgFrom {
 			return true

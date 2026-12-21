@@ -172,7 +172,8 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 	// the last message or the message before was an accept, we accept. If
 	// the single last or last two were a reject, we reject.
 	//
-	// If there was no validation, any signal is inconclusive.
+	// If there was no validation, a positive signal is inconclusive: anyone can
+	// put any address in From, e.g. that of someone the account wrote to.
 	if m.MsgFromDomain != "" {
 		q := messageQuery(&store.Message{MsgFromLocalpart: m.MsgFromLocalpart, MsgFromDomain: m.MsgFromDomain}, 3*year, 2)
 		q.FilterEqual("MsgFromValidated", m.MsgFromValidated)
@@ -200,7 +201,7 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 		qr.FilterEqual("Localpart", m.MsgFromLocalpart)
 		qr.FilterEqual("Domain", m.MsgFromDomain)
 		qr.FilterGreaterEqual("Sent", now.Add(-3*year))
-		if xrecipientExists(qr) {
+		if m.MsgFromValidated && xrecipientExists(qr) {
 			return xfalse, true, methodMsgtoFull, "exact message-from address was earlier message recipient", nil
 		}
 
@@ -233,7 +234,7 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 				}
 				if 100*nonjunk/len(msgs) > 80 {
 					reasonText = fmt.Sprintf("positive reputation with %s based on %d messages", source, len(msgs))
-					return xfalse, true, method, reasonText, nil
+					return xfalse, m.MsgFromValidated, method, reasonText, nil
 				}
 				if nonjunk == 0 {
 					// Only conclusive with at least 3 different localparts.
@@ -278,7 +279,7 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 				source = "exact domain of message-from address"
 			}
 			qr.FilterGreaterEqual("Sent", now.Add(-2*year))
-			if xrecipientExists(qr) {
+			if m.MsgFromValidated && xrecipientExists(qr) {
 				reasonText = fmt.Sprintf("%s was recipient address", source)
 				return xfalse, true, method, reasonText, nil
 			}
@@ -358,7 +359,7 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 			return xfalse, true, methodDKIMSPF, reasonText, nil
 		}
 		if nspam > 0 && nham == 0 {
-			reasonText = fmt.Sprintf("negative dkim/spf reputation for domain(s) %s", strings.Join(hamdoms, ","))
+			reasonText = fmt.Sprintf("negative dkim/spf reputation for domain(s) %s", strings.Join(spamdoms, ","))
 			return xtrue, dkimspfmsgs > 1, methodDKIMSPF, reasonText, nil
 		}
 		reasonText = fmt.Sprintf("mixed dkim/spf reputation, positive for %s, negative for %s", strings.Join(hamdoms, ","), strings.Join(spamdoms, ","))
