@@ -94,10 +94,9 @@ type Args struct {
 	LocalIP       net.IP
 	LocalHostname dns.Domain
 
-	// Explanation string to use for failure. In case of "include", where explanation
-	// from original domain must be used.
-	// May be set for recursive calls.
-	explanation *string
+	// Evaluating an "include": its result is only used for a pass, so a failure needs
+	// no explanation. Set for recursive calls.
+	inInclude bool
 
 	// Domain to validate.
 	domain dns.Domain
@@ -248,7 +247,7 @@ func prepare(args *Args) (isHello bool, ok bool) {
 	// but ../rfc/7208:424 mentions that a MAIL FROM check can be avoided by first
 	// doing HELO.
 
-	args.explanation = nil
+	args.inInclude = false
 	args.dnsRequests = nil
 	args.voidLookups = nil
 	if args.MailFromDomain.IsZero() {
@@ -389,7 +388,7 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 			}
 			nargs := args
 			nargs.domain = dns.Domain{ASCII: strings.TrimSuffix(name, ".")}
-			nargs.explanation = &record.Explanation // ../rfc/7208:1548
+			nargs.inInclude = true
 			status, _, _, authentic, err := checkHost(ctx, log, resolver, nargs)
 			rauthentic = rauthentic && authentic
 			// ../rfc/7208:1202
@@ -546,8 +545,12 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 		case "-":
 			nargs := args
 			// ../rfc/7208:1489
-			authentic, expl := explanation(ctx, resolver, record, nargs)
-			rauthentic = rauthentic && authentic
+			var expl string
+			if !args.inInclude {
+				var authentic bool
+				authentic, expl = explanation(ctx, resolver, record, nargs)
+				rauthentic = rauthentic && authentic
+			}
 			return StatusFail, d.MechanismString(), expl, rauthentic, nil
 		case "~":
 			return StatusSoftfail, d.MechanismString(), "", rauthentic, nil
@@ -558,6 +561,13 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 	if record.Redirect != "" {
 		// We only know "redirect" for evaluating purposes, ignoring any others. ../rfc/7208:1423
 
+		// A redirect is a DNS lookup that counts toward the limit too: a record
+		// redirecting to itself recursed until the stack overflowed, which ends the
+		// process. ../rfc/7208:937
+		if err := trackLookupLimits(&args); err != nil {
+			return StatusPermerror, "", "", rauthentic, err
+		}
+
 		// ../rfc/7208:1440
 		name, authentic, err := expandDomainSpecDNS(ctx, resolver, record.Redirect, args)
 		rauthentic = rauthentic && authentic
@@ -566,7 +576,6 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 		}
 		nargs := args
 		nargs.domain = dns.Domain{ASCII: strings.TrimSuffix(name, ".")}
-		nargs.explanation = nil // ../rfc/7208:1548
 		status, mechanism, expl, authentic, err := checkHost(ctx, log, resolver, nargs)
 		rauthentic = rauthentic && authentic
 		if status == StatusNone {
@@ -682,12 +691,19 @@ func expandDomainSpec(ctx context.Context, resolver dns.Resolver, domainSpec str
 				break
 			}
 
-			// Verify finds the first dns name that resolves to the remote ip.
+			// Verify finds the first dns name that resolves to the remote ip. At most 10
+			// names are looked up, over all passes, as for the ptr mechanism: the PTR
+			// records are the sender's, and can name hundreds. ../rfc/7208:963
+			lookups := 0
 			verify := func(matchfn func(string) bool) (string, error) {
 				for _, name := range names {
 					if !matchfn(name) {
 						continue
 					}
+					if lookups >= 10 {
+						break
+					}
+					lookups++
 					ips, result, err := resolver.LookupIP(ctx, "ip", name)
 					rauthentic = rauthentic && result.Authentic
 					trackVoidLookup(err, &args)
@@ -914,16 +930,8 @@ func split(v, delim string) (r []string) {
 func explanation(ctx context.Context, resolver dns.Resolver, r *Record, args Args) (bool, string) {
 	// ../rfc/7208:1485
 
-	// If this record is the result of an "include", we have to use the explanation
-	// string of the original domain, not of this domain.
-	// ../rfc/7208:1548
-	expl := r.Explanation
-	if args.explanation != nil {
-		expl = *args.explanation
-	}
-
 	// ../rfc/7208:1491
-	if expl == "" {
+	if r.Explanation == "" {
 		return true, ""
 	}
 

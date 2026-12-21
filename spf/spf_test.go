@@ -6,12 +6,15 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/smtp"
+
+	"github.com/mjl-/adns"
 )
 
 var pkglog = mlog.New("spf", nil)
@@ -73,8 +76,11 @@ func TestExpand(t *testing.T) {
 			"10.0.0.1": {"other.example.", "sub.mx.mox.example.", "mx.mox.example."},
 			"10.0.0.2": {"other.example.", "sub.mx.mox.example.", "mx.mox.example."},
 			"10.0.0.3": {"other.example.", "sub.mx.mox.example.", "mx.mox.example."},
+			// Only the 11th name resolves: at most 10 are looked up.
+			"10.0.0.5": {"n1.example.", "n2.example.", "n3.example.", "n4.example.", "n5.example.", "n6.example.", "n7.example.", "n8.example.", "n9.example.", "n10.example.", "late.example."},
 		},
 		A: map[string][]string{
+			"late.example.":       {"10.0.0.5"},
 			"mx.mox.example.":     {"10.0.0.1"},
 			"sub.mx.mox.example.": {"10.0.0.2"},
 			"other.example.":      {"10.0.0.3"},
@@ -159,6 +165,7 @@ func TestExpand(t *testing.T) {
 	testDNS("%{p}", "10.0.0.2", "sub.mx.mox.example.")
 	testDNS("%{p}", "10.0.0.3", "other.example.")
 	testDNS("%{p}", "10.0.0.4", "unknown")
+	testDNS("%{p}", "10.0.0.5", "unknown")
 	testExpl("%{c}", "10.0.0.1", "10.10.10.10")
 	testExpl("%{r}", "10.0.0.1", "self.example")
 	orig := timeNow
@@ -519,5 +526,48 @@ func TestEvaluate(t *testing.T) {
 	status, mechanism, _, _, err := Evaluate(context.Background(), pkglog.Logger, record, resolver, args)
 	if status != StatusNeutral || mechanism != "default" || err != nil {
 		t.Fatalf("got status %q, mechanism %q, err %v, expected neutral, default, no error", status, mechanism, err)
+	}
+}
+
+// TestRedirectLoop checks that a redirect counts toward the DNS lookup limit: a
+// record redirecting to itself recursed until the stack overflowed, a fatal
+// error that ends the process.
+func TestRedirectLoop(t *testing.T) {
+	resolver := dns.MockResolver{TXT: map[string][]string{"loop.example.": {"v=spf1 redirect=loop.example"}}}
+	args := Args{RemoteIP: net.ParseIP("10.0.0.1"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "loop.example"}}
+	r, _, _, _, err := Verify(context.Background(), pkglog.Logger, resolver, args)
+	if r.Result != StatusPermerror || !errors.Is(err, ErrTooManyDNSRequests) {
+		t.Fatalf("got status %v, err %v, expected permerror with ErrTooManyDNSRequests", r.Result, err)
+	}
+}
+
+// txtCounter is a resolver that records the names of TXT lookups.
+type txtCounter struct {
+	dns.MockResolver
+	names []string
+}
+
+func (r *txtCounter) LookupTXT(ctx context.Context, name string) ([]string, adns.Result, error) {
+	r.names = append(r.names, name)
+	return r.MockResolver.LookupTXT(ctx, name)
+}
+
+// TestIncludeNoExplanation checks that a failure inside an include does not look
+// up an explanation: the include only uses a pass, so its lookups were for text
+// that was thrown away. The explanation of the domain itself is still used.
+func TestIncludeNoExplanation(t *testing.T) {
+	resolver := &txtCounter{MockResolver: dns.MockResolver{TXT: map[string][]string{
+		"example.org.":         {"v=spf1 include:inc.example.org -all exp=expl.example.org"},
+		"inc.example.org.":     {"v=spf1 -all exp=incexpl.example.org"},
+		"expl.example.org.":    {"not allowed"},
+		"incexpl.example.org.": {"included"},
+	}}}
+	args := Args{RemoteIP: net.ParseIP("10.0.0.1"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "example.org"}}
+	r, _, expl, _, err := Verify(context.Background(), pkglog.Logger, resolver, args)
+	if r.Result != StatusFail || expl != "not allowed" || err != nil {
+		t.Fatalf("got status %v, explanation %q, err %v, expected fail with explanation %q", r.Result, expl, err, "not allowed")
+	}
+	if slices.Contains(resolver.names, "incexpl.example.org.") {
+		t.Fatalf("explanation of include looked up: %v", resolver.names)
 	}
 }
