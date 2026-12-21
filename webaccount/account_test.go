@@ -338,15 +338,13 @@ func TestAccount(t *testing.T) {
 	}()
 
 	// Import mbox/maildir tgz/zip.
-	testImport := func(filename string, expect int) {
+	testImportData := func(filename string, buf []byte, expect int, expectProblem string) {
 		t.Helper()
 
 		var reqBody bytes.Buffer
 		mpw := multipart.NewWriter(&reqBody)
 		part, err := mpw.CreateFormFile("file", path.Base(filename))
 		tcheck(t, err, "creating form file")
-		buf, err := os.ReadFile(filename)
-		tcheck(t, err, "reading file")
 		_, err = part.Write(buf)
 		tcheck(t, err, "write part")
 		err = mpw.Close()
@@ -375,6 +373,7 @@ func TestAccount(t *testing.T) {
 			importers.Unregister <- &l
 		}()
 		count := 0
+		var problem string
 	loop:
 		for {
 			e := <-l.Events
@@ -385,7 +384,10 @@ func TestAccount(t *testing.T) {
 			case importCount:
 				count += x.Count
 			case importProblem:
-				t.Fatalf("unexpected problem: %q", x.Message)
+				if expectProblem == "" || !strings.Contains(x.Message, expectProblem) {
+					t.Fatalf("unexpected problem: %q", x.Message)
+				}
+				problem = x.Message
 			case importStep:
 			case importDone:
 				break loop
@@ -398,9 +400,35 @@ func TestAccount(t *testing.T) {
 		if count != expect {
 			t.Fatalf("imported %d messages, expected %d", count, expect)
 		}
+		if expectProblem != "" && problem == "" {
+			t.Fatalf("no problem reported, expected %q", expectProblem)
+		}
+	}
+	testImport := func(filename string, expect int) {
+		t.Helper()
+		buf, err := os.ReadFile(filename)
+		tcheck(t, err, "reading file")
+		testImportData(filename, buf, expect, "")
 	}
 	testImport(filepath.FromSlash("../testdata/importtest.mbox.zip"), 2)
 	testImport(filepath.FromSlash("../testdata/importtest.maildir.tgz"), 2)
+
+	// A message over the maximum message size is skipped: without a quota, nothing
+	// else limits it. Compressed, it is about 100 KB.
+	var bigZip bytes.Buffer
+	zw := zip.NewWriter(&bigZip)
+	zf, err := zw.Create("importtest.mbox")
+	tcheck(t, err, "create zip file")
+	_, err = zf.Write([]byte("From x\nSubject: big\n\n"))
+	tcheck(t, err, "write zip file")
+	line := []byte(strings.Repeat("a", 999) + "\n")
+	for range config.DefaultMaxMsgSize/len(line) + 1 {
+		_, err = zf.Write(line)
+		tcheck(t, err, "write zip file")
+	}
+	err = zw.Close()
+	tcheck(t, err, "close zip")
+	testImportData("big.zip", bigZip.Bytes(), 0, "larger than allowed")
 
 	// An upload larger than the account's quota is refused while uploading, before it
 	// fills the disk with temporary files.

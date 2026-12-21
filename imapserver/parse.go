@@ -746,6 +746,23 @@ func (p *parser) xdateTime() time.Time {
 	return time.Date(year, month, day, hours, minutes, seconds, 0, loc)
 }
 
+// xcheckAppendSize refuses a message for APPEND or REPLACE larger than
+// appendLimit: only the account quota limits them otherwise, which is off by
+// default, so a single message could fill the disk.
+func xcheckAppendSize(size int64, sync bool) {
+	if size <= appendLimit {
+		return
+	}
+	// ../rfc/7889
+	err := fmt.Errorf("message of %d bytes is larger than allowed %d", size, appendLimit)
+	var line string
+	if !sync {
+		// The client is already sending the message. ../rfc/9051:357 ../rfc/3501:347
+		line = "* BYE [ALERT] " + err.Error()
+	}
+	panic(syntaxError{line, "TOOBIG", err.Error(), err})
+}
+
 // ../rfc/9051:6655 ../rfc/7888:330 ../rfc/3501:4801
 func (p *parser) xliteralSize(lit8 bool, checkSize bool) (size int64, sync bool) {
 	// todo: enforce that we get non-binary when ~ isn't present?

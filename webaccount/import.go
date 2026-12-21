@@ -3,7 +3,6 @@ package webaccount
 import (
 	"archive/tar"
 	"archive/zip"
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -497,7 +496,11 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 		return mb
 	}
 
-	xdeliver := func(mb *store.Mailbox, m *store.Message, f *os.File, pos string) {
+	// As IMAP APPEND: without a quota, nothing else limits a message's size. Checked
+	// while copying, so a small compressed upload cannot fill the disk first.
+	const maxImportMessageSize = config.DefaultMaxMsgSize
+
+	xdeliver := func(mb *store.Mailbox, m *store.Message, f *os.File, pos string) (stored bool) {
 		defer store.CloseRemoveTempFile(log, f, "message file for import")
 		m.MailboxID = mb.ID
 		m.MailboxOrigID = mb.ID
@@ -554,7 +557,7 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 		}
 		if err := acc.MessageAdd(log, tx, mb, m, f, opts); err != nil {
 			problemf("delivering message %s: %s (continuing)", pos, err)
-			return
+			return false
 		}
 		newIDs = append(newIDs, m.ID)
 		changes = append(changes, m.ChangeAddUID(*mb))
@@ -563,6 +566,7 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			prevMailbox = mb.Name
 			sendEvent("count", importCount{mb.Name, messages[mb.Name]})
 		}
+		return true
 	}
 
 	ximportMbox := func(mailbox, filename string, r io.Reader) {
@@ -574,6 +578,7 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 
 		mr, err := store.NewMboxReader(log, store.CreateMessageTemp, filename, r)
 		ximportcheckf(err, "open mbox")
+		mr.MaxMessageSize = maxImportMessageSize
 		defer func() {
 			err := mr.Close()
 			log.Check(err, "closing mbox reader")
@@ -582,6 +587,9 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			m, mf, pos, err := mr.Next()
 			if err == io.EOF {
 				break
+			} else if errors.Is(err, store.ErrImportMessageTooLarge) {
+				problemf("message ending at %s larger than allowed %d bytes (skipping)", pos, maxImportMessageSize)
+				continue
 			} else if err != nil {
 				ximportcheckf(err, "next message in mbox file")
 			}
@@ -605,30 +613,12 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			}
 		}()
 
-		// Copy data, changing bare \n into \r\n.
-		br := bufio.NewReader(r)
-		w := bufio.NewWriter(f)
-		var size int64
-		for {
-			line, err := br.ReadBytes('\n')
-			if err != nil && err != io.EOF {
-				ximportcheckf(err, "reading message")
-			}
-			if len(line) > 0 {
-				if !bytes.HasSuffix(line, []byte("\r\n")) {
-					line = append(line[:len(line)-1], "\r\n"...)
-				}
-
-				n, err := w.Write(line)
-				ximportcheckf(err, "writing message")
-				size += int64(n)
-			}
-			if err == io.EOF {
-				break
-			}
+		size, err := store.CopyImportMessage(f, r, maxImportMessageSize)
+		if errors.Is(err, store.ErrImportMessageTooLarge) {
+			problemf("message %s larger than allowed %d bytes (skipping)", filename, maxImportMessageSize)
+			return
 		}
-		err = w.Flush()
-		ximportcheckf(err, "writing message")
+		ximportcheckf(err, "copying message")
 
 		var received time.Time
 		t := strings.SplitN(path.Base(filename), ".", 2)
@@ -676,9 +666,9 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			Keywords: slices.Sorted(maps.Keys(keywords)),
 			Size:     size,
 		}
-		xdeliver(mb, &m, f, filename)
+		stored := xdeliver(mb, &m, f, filename)
 		f = nil
-		if keepFlags.String() != "" {
+		if stored && keepFlags.String() != "" {
 			if _, ok := mailboxMissingKeywordMessages[mailbox]; !ok {
 				mailboxMissingKeywordMessages[mailbox] = map[int64]string{}
 			}

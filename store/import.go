@@ -24,8 +24,17 @@ type MsgSource interface {
 	Close() error
 }
 
+// ErrImportMessageTooLarge is returned by MboxReader.Next for a message larger
+// than its MaxMessageSize, after which the next call returns the next message,
+// and by CopyImportMessage.
+var ErrImportMessageTooLarge = errors.New("message too large")
+
 // MboxReader reads messages from an mbox file, implementing MsgSource.
 type MboxReader struct {
+	// If > 0, messages larger are skipped with ErrImportMessageTooLarge, without
+	// writing more than this to disk.
+	MaxMessageSize int64
+
 	log        mlog.Log
 	createTemp func(log mlog.Log, pattern string) (*os.File, error)
 	path       string
@@ -36,6 +45,77 @@ type MboxReader struct {
 	eof        bool
 	fromLine   string // "From "-line for this message.
 	header     bool   // Now in header section.
+	midline    bool   // Last read ended in the middle of a line longer than maxImportLine.
+}
+
+// maxImportLine is about the largest piece of a line read at once when importing
+// messages. Longer lines, e.g. an attachment encoded without line breaks, are
+// read in pieces: a compressed upload of under 1 MB can hold a line of GBs.
+const maxImportLine = 1024 * 1024
+
+// readImportLine reads a line like r.ReadBytes('\n'), but returns a line longer
+// than about maxImportLine in pieces, of which only the last ends with '\n'.
+func readImportLine(r *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		b, err := r.ReadSlice('\n')
+		line = append(line, b...)
+		if err != bufio.ErrBufferFull {
+			return line, err
+		}
+		if len(line) >= maxImportLine {
+			// Keep a CRLF together, importCRLF would otherwise add a second CR.
+			if line[len(line)-1] == '\r' {
+				if nl, _ := r.Peek(1); len(nl) == 1 && nl[0] == '\n' {
+					r.ReadByte()
+					line = append(line, '\n')
+				}
+			}
+			return line, nil
+		}
+	}
+}
+
+// importCRLF returns a line from readImportLine ending in CRLF, as messages are
+// stored, if it ends with a bare LF. A piece of a long line, or a last line
+// without line ending, is returned as is.
+func importCRLF(line []byte) []byte {
+	if bytes.HasSuffix(line, []byte("\n")) && !bytes.HasSuffix(line, []byte("\r\n")) {
+		return append(line[:len(line)-1], "\r\n"...)
+	}
+	return line
+}
+
+// CopyImportMessage copies a maildir message from r to w, changing bare \n into
+// \r\n, and returns its size. A max above 0 refuses larger messages with
+// ErrImportMessageTooLarge, before copying all of it.
+func CopyImportMessage(w io.Writer, r io.Reader, max int64) (int64, error) {
+	br := bufio.NewReader(r)
+	bw := bufio.NewWriter(w)
+	var size int64
+	for {
+		line, err := readImportLine(br)
+		if err != nil && err != io.EOF {
+			return size, fmt.Errorf("reading message: %v", err)
+		}
+		if len(line) > 0 {
+			n, werr := bw.Write(importCRLF(line))
+			size += int64(n)
+			if werr != nil {
+				return size, fmt.Errorf("writing message: %v", werr)
+			}
+			if max > 0 && size > max {
+				return size, ErrImportMessageTooLarge
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		return size, fmt.Errorf("writing message: %v", err)
+	}
+	return size, nil
 }
 
 // NewMboxReader initializes a MsgSource from which messages can be read.
@@ -67,11 +147,14 @@ func (mr *MboxReader) Next() (*Message, *os.File, string, error) {
 	if !mr.nonfirst {
 		mr.header = true
 		// First read, we're at the beginning of the file.
-		line, err := mr.r.ReadBytes('\n')
-		if err == io.EOF {
+		line, err := readImportLine(mr.r)
+		if err == io.EOF && len(line) == 0 {
 			return nil, nil, "", io.EOF
+		} else if err != nil && err != io.EOF {
+			return nil, nil, mr.Position(), fmt.Errorf("reading from mbox: %v", err)
 		}
 		mr.line++
+		mr.midline = !bytes.HasSuffix(line, []byte("\n"))
 
 		if !bytes.HasPrefix(line, from) {
 			return nil, nil, mr.Position(), fmt.Errorf(`first line does not start with "From "`)
@@ -96,18 +179,21 @@ func (mr *MboxReader) Next() (*Message, *os.File, string, error) {
 	keywords := map[string]bool{}
 	var size int64
 	for {
-		line, err := mr.r.ReadBytes('\n')
+		line, err := readImportLine(mr.r)
 		if err != nil && err != io.EOF {
 			return nil, nil, mr.Position(), fmt.Errorf("reading from mbox: %v", err)
 		}
 		if len(line) > 0 {
-			mr.line++
-			// We store data with crlf, adjust any imported messages with bare newlines. ../rfc/4155:354
-			if !bytes.HasSuffix(line, []byte("\r\n")) {
-				line = append(line[:len(line)-1], "\r\n"...)
+			// Only a piece of a line that starts a line can be a header or "From " line.
+			start := !mr.midline
+			mr.midline = !bytes.HasSuffix(line, []byte("\n"))
+			if start {
+				mr.line++
 			}
+			// We store data with crlf, adjust any imported messages with bare newlines. ../rfc/4155:354
+			line = importCRLF(line)
 
-			if mr.header {
+			if start && mr.header {
 				// See https://doc.dovecot.org/admin_manual/mailbox_formats/mbox/
 				if bytes.HasPrefix(line, []byte("Status:")) {
 					s := strings.TrimSpace(strings.SplitN(string(line), ":", 2)[1])
@@ -154,26 +240,27 @@ func (mr *MboxReader) Next() (*Message, *os.File, string, error) {
 					}
 				}
 			}
-			if bytes.Equal(line, []byte("\r\n")) {
+			if start && bytes.Equal(line, []byte("\r\n")) {
 				mr.header = false
 			}
 
 			// Next mail message starts at bare From word. ../rfc/4155:71
-			if mr.prevempty && bytes.HasPrefix(line, from) {
+			if start && mr.prevempty && bytes.HasPrefix(line, from) {
 				mr.fromLine = strings.TrimSpace(string(line))
 				mr.header = true
 				break
 			}
 			// ../rfc/4155:119
-			if bytes.HasPrefix(line, []byte(">")) && bytes.HasPrefix(bytes.TrimLeft(line, ">"), []byte("From ")) {
+			if start && bytes.HasPrefix(line, []byte(">")) && bytes.HasPrefix(bytes.TrimLeft(line, ">"), []byte("From ")) {
 				line = line[1:]
 			}
-			n, err := bf.Write(line)
-			if err != nil {
-				return nil, nil, mr.Position(), fmt.Errorf("writing message to file: %v", err)
+			if mr.MaxMessageSize <= 0 || size+int64(len(line)) <= mr.MaxMessageSize {
+				if _, err := bf.Write(line); err != nil {
+					return nil, nil, mr.Position(), fmt.Errorf("writing message to file: %v", err)
+				}
 			}
-			size += int64(n)
-			mr.prevempty = bytes.Equal(line, []byte("\r\n"))
+			size += int64(len(line))
+			mr.prevempty = start && bytes.Equal(line, []byte("\r\n"))
 		}
 		if err == io.EOF {
 			mr.eof = true
@@ -182,6 +269,9 @@ func (mr *MboxReader) Next() (*Message, *os.File, string, error) {
 	}
 	if err := bf.Flush(); err != nil {
 		return nil, nil, mr.Position(), fmt.Errorf("flush: %v", err)
+	}
+	if mr.MaxMessageSize > 0 && size > mr.MaxMessageSize {
+		return nil, nil, mr.Position(), fmt.Errorf("%w: %d bytes, more than %d", ErrImportMessageTooLarge, size, mr.MaxMessageSize)
 	}
 
 	m := &Message{Flags: flags, Keywords: slices.Sorted(maps.Keys(keywords)), Size: size}
@@ -371,32 +461,9 @@ func (mr *MaildirReader) Next() (*Message, *os.File, string, error) {
 		}
 	}()
 
-	// Copy data, changing bare \n into \r\n.
-	r := bufio.NewReader(sf)
-	w := bufio.NewWriter(f)
-	var size int64
-	for {
-		line, err := r.ReadBytes('\n')
-		if err != nil && err != io.EOF {
-			return nil, nil, p, fmt.Errorf("reading message: %v", err)
-		}
-		if len(line) > 0 {
-			if !bytes.HasSuffix(line, []byte("\r\n")) {
-				line = append(line[:len(line)-1], "\r\n"...)
-			}
-
-			if n, err := w.Write(line); err != nil {
-				return nil, nil, p, fmt.Errorf("writing message: %v", err)
-			} else {
-				size += int64(n)
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-	}
-	if err := w.Flush(); err != nil {
-		return nil, nil, p, fmt.Errorf("writing message: %v", err)
+	size, err := CopyImportMessage(f, sf, 0)
+	if err != nil {
+		return nil, nil, p, err
 	}
 
 	// Parse flags. See https://cr.yp.to/proto/maildir.html.
