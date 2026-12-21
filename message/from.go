@@ -69,3 +69,19 @@ func From(elog *slog.Logger, strict bool, r io.ReaderAt, p *Part) (raddr smtp.Ad
 	addr := smtp.NewAddress(lp, d)
 	return addr, p.Envelope, textproto.MIMEHeader(header), nil
 }
+
+// onceHeaders are the header fields a message may have at most once. ../rfc/5322:1145 ../rfc/2045
+var onceHeaders = []string{"Date", "From", "Sender", "Reply-To", "To", "Cc", "Bcc", "Message-Id", "In-Reply-To", "References", "Subject", "Content-Type", "Content-Transfer-Encoding"}
+
+// RepeatedHeader returns the first header field in h that may appear only once but
+// appears more often, or "" if none does. DKIM signs the last instance of a
+// header field (../rfc/6376:2320), and we show the first, so an instance added
+// above a signed message would be shown as if signed.
+func RepeatedHeader(h textproto.MIMEHeader) string {
+	for _, k := range onceHeaders {
+		if len(h.Values(k)) > 1 {
+			return k
+		}
+	}
+	return ""
+}

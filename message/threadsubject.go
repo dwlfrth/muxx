@@ -20,18 +20,22 @@ func ThreadSubject(subject string, allowNull bool) (threadSubject string, isResp
 	subject = strings.ToLower(subject)
 
 	// ../rfc/5256:101, Step 1.
-	var s string
+	var sb strings.Builder
+	space := false
 	for _, c := range subject {
 		if c == '\r' {
 			continue
 		} else if c == ' ' || c == '\n' || c == '\t' {
-			if !strings.HasSuffix(s, " ") {
-				s += " "
+			if !space {
+				sb.WriteByte(' ')
+				space = true
 			}
 		} else {
-			s += string(c)
+			sb.WriteRune(c)
+			space = false
 		}
 	}
+	s := sb.String()
 
 	// ../rfc/5256:107 ../rfc/5256:811, removing mailing list tag "[...]" and reply/forward "re"/"fwd" prefix.
 	removeBlob := func(s string) string {

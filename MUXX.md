@@ -60,6 +60,53 @@ packages, e.g. the web API client in `webapi`, import them from there. Inside,
 `domains.conf`, package directories such as `moxvar`, internal environment
 variables and links to mox keep their names.
 
+## Incoming mail
+
+muxx is stricter than mox with mail it receives, after reviews of every path a
+received message takes. Each limit and why it exists is under "Decisions" in
+[CLAUDE.md](CLAUDE.md). What senders and admins can notice:
+
+- **Refused at SMTP:** a message whose header is over 224 KB (554 5.6.0),
+  and with 550 5.6.0 one without exactly one From address muxx can parse,
+  or repeating a header that may appear only once (Date, From, Sender, Reply-To, To, Cc,
+  Bcc, Message-ID, In-Reply-To, References, Subject, Content-Type,
+  Content-Transfer-Encoding). A message only for unknown addresses is refused
+  before SPF and DKIM are checked.
+- **Authentication:** at most 10 DKIM signatures are verified per message.
+  SPF's `redirect=` counts toward the limit of 10 DNS lookups. Lookups of
+  names a sender's DNS lists stop after 10: SPF's `%{p}` macro, the
+  reverse-DNS check, and the MX hosts of the MAIL FROM domain. A DNS
+  temporary error cancels a DMARC reject only for an identifier aligned with
+  the From domain.
+- **Spam checks:** a From address the account wrote to, or a From domain with
+  a good history, skips the junk filter only when the From is validated
+  (aligned SPF or DKIM, or DMARC pass). Likewise, a member's address may post
+  to a members-only alias only when validated. The junk filter reads the first 1 MB of a message's
+  text, then only words it already knows, and reads a message it cannot
+  parse as raw text.
+- **Recipients:** addresses of one message that go to the same mailbox are
+  delivered once: the same address repeated, the same address with other
+  `+tag` suffixes, or addresses that all go to a domain's catchall. The copy
+  names the first of them as recipient; To and Cc still list them all.
+- **Stored messages:** a header over 256 KB, more than 1000 parts, or an
+  encoded embedded message over 20 MB decoded makes muxx store the message
+  as one part. IMAP APPEND and REPLACE take messages up to 100 MB, and the
+  web import skips larger ones. A message with the Message-ID of another
+  joins its thread only with the same subject.
+- **Reports:** DMARC and TLS reports are stored up to 10 MB each, a DMARC
+  report up to 10,000 records, a TLS report up to 100 policies and 1000
+  failure details; up to 100 a day per sending organization; and for all
+  senders together, up to 100 MB a day, and 100,000 DMARC records or 1,000
+  TLS reports a day. A report over a limit is still delivered to the mailbox.
+- **Bounces:** a DSN's delivery-status part is read up to 64 KB, and a DSN
+  matches only messages its own account sent.
+- **Webhooks** refuse internal addresses (loopback, private, link-local and
+  others), unless the URL's host is in `WebhookInternalHosts`.
+- **Webmail:** a text part is shown up to 2 MB, then cut with a note; an HTML
+  part over 10 MB is not shown, only offered for download. Bidi override
+  characters show as U+FFFD in the pages, and as `_` in downloaded file
+  names, so a file name cannot reverse its extension.
+
 ## Versions
 
 Releases are annotated git tags `muxx-YYYYMMDDHHMM`, in UTC, e.g.

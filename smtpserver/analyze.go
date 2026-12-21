@@ -2,6 +2,7 @@ package smtpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/dnsbl"
 	"github.com/dwlfrth/muxx/iprev"
+	"github.com/dwlfrth/muxx/junk"
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
@@ -365,6 +367,22 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 		}
 	}
 
+	// accepted returns an accept for mailbox, after the checks below.
+	accepted := func(reason string) analysis {
+		return analysis{
+			d:                   d,
+			accept:              true,
+			mailbox:             mailbox,
+			mailboxDestined:     mailboxDestined,
+			dmarcReport:         dmarcReport,
+			tlsReport:           tlsReport,
+			reason:              reason,
+			reasonText:          reasonText,
+			dmarcOverrideReason: dmarcOverrideReason,
+			headers:             headers,
+		}
+	}
+
 	// We may have to reject messages that don't pass a relaxed aligned SPF and/or DKIM
 	// check. Useful for services with autoresponders.
 	if d.destination.MessageAuthRequiredSMTPError != "" && !d.m.MsgFromValidated {
@@ -449,35 +467,13 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 
 	if conclusive {
 		if !*isjunk {
-			return analysis{
-				d:                   d,
-				accept:              true,
-				mailbox:             mailbox,
-				mailboxDestined:     mailboxDestined,
-				dmarcReport:         dmarcReport,
-				tlsReport:           tlsReport,
-				reason:              reason,
-				reasonText:          reasonText,
-				dmarcOverrideReason: dmarcOverrideReason,
-				headers:             headers,
-			}
+			return accepted(reason)
 		}
 		return reject(smtp.C451LocalErr, smtp.SeSys3Other0, "error processing", err, string(method))
 	} else if dmarcReport != nil || tlsReport != nil {
 		log.Info("accepting message with dmarc aggregate report or tls report without reputation")
 		addReasonText("message inconclusive reputation but with dmarc or tls report")
-		return analysis{
-			d:                   d,
-			accept:              true,
-			mailbox:             mailbox,
-			mailboxDestined:     mailboxDestined,
-			dmarcReport:         dmarcReport,
-			tlsReport:           tlsReport,
-			reason:              reasonReporting,
-			reasonText:          reasonText,
-			dmarcOverrideReason: dmarcOverrideReason,
-			headers:             headers,
-		}
+		return accepted(reasonReporting)
 	}
 	// If there was no previous message from sender or its domain, and we have an SPF
 	// (soft)fail, reject the message.
@@ -519,33 +515,41 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 		log.Infox("pass by subject token", err, slog.Bool("pass", pass))
 		if pass {
 			addReasonText("message has valid subjectpass token in subject")
-			return analysis{
-				d:                   d,
-				accept:              true,
-				mailbox:             mailbox,
-				mailboxDestined:     mailboxDestined,
-				reason:              reasonSubjectpass,
-				reasonText:          reasonText,
-				dmarcOverrideReason: dmarcOverrideReason,
-				headers:             headers,
-			}
+			return accepted(reasonSubjectpass)
 		}
 	}
 
 	reason = reasonNoBadSignals
 	accept := true
 	var junkSubjectpass bool
-	f, jf, err := d.acc.OpenJunkFilter(ctx, log)
+	// The words are read before opening the filter: other deliveries to the account
+	// wait for its database, and reading a large message takes a while.
+	words, err := d.acc.JunkFilterWords(log, store.FileMsgReader(d.m.MsgPrefix, d.dataFile), d.m.Size)
+	badContentType := errors.Is(err, message.ErrBadContentType)
+	classifyError := func(err error) analysis {
+		log.Errorx("testing for spam", err)
+		addReasonText("classify message error: %v", err)
+		return reject(smtp.C451LocalErr, smtp.SeSys3Other0, "error processing", err, reasonJunkClassifyError)
+	}
+	if err != nil && !badContentType && err != store.ErrNoJunkFilter {
+		return classifyError(err)
+	}
+	var f *junk.Filter
+	var jf *config.JunkFilter
+	if err != store.ErrNoJunkFilter {
+		f, jf, err = d.acc.OpenJunkFilter(ctx, log)
+	}
 	if err == nil {
 		defer func() {
 			err := f.Close()
 			log.Check(err, "closing junkfilter")
 		}()
-		result, err := f.ClassifyMessageReader(ctx, store.FileMsgReader(d.m.MsgPrefix, d.dataFile), d.m.Size)
+		result := junk.SureSpam
+		if !badContentType {
+			result, err = f.ClassifyWords(ctx, words)
+		}
 		if err != nil {
-			log.Errorx("testing for spam", err)
-			addReasonText("classify message error: %v", err)
-			return reject(smtp.C451LocalErr, smtp.SeSys3Other0, "error processing", err, reasonJunkClassifyError)
+			return classifyError(err)
 		}
 		// todo: if isjunk is not nil (i.e. there was inconclusive reputation), use it in the probability calculation. give reputation a score of 0.25 or .75 perhaps?
 		// todo: if there aren't enough historic messages, we should just let messages in.
@@ -692,16 +696,7 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 
 	if accept {
 		addReasonText("no known reputation and no bad signals")
-		return analysis{
-			d:                   d,
-			accept:              true,
-			mailbox:             mailbox,
-			mailboxDestined:     mailboxDestined,
-			reason:              reasonNoBadSignals,
-			reasonText:          reasonText,
-			dmarcOverrideReason: dmarcOverrideReason,
-			headers:             headers,
-		}
+		return accepted(reasonNoBadSignals)
 	}
 
 	if subjectpassKey != "" && d.dmarcResult.Status == dmarc.StatusPass && method == methodNone && (dnsblocklisted || junkSubjectpass) {

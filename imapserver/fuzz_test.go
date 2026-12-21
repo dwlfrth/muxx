@@ -62,6 +62,10 @@ func FuzzServer(f *testing.F) {
 
 	var cid int64 = 1
 
+	// Each fuzzing worker process runs this: a shared data directory made all but one
+	// fail.
+	dataDir := f.TempDir()
+
 	var fl *os.File
 	if false {
 		var err error
@@ -81,8 +85,8 @@ func FuzzServer(f *testing.F) {
 		log := mlog.New("imapserver", nil)
 		mox.ConfigStaticPath = filepath.FromSlash("../testdata/imapserverfuzz/mox.conf")
 		mox.MustLoadConfig(true, false)
+		mox.Conf.Static.DataDir = dataDir
 		store.Close() // May not be open, we ignore error.
-		dataDir := mox.ConfigDirPath(mox.Conf.Static.DataDir)
 		os.RemoveAll(dataDir)
 		err := store.Init(ctxbg)
 		if err != nil {

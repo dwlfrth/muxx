@@ -737,19 +737,22 @@ func bodyHash(h hash.Hash, canonSimple bool, body *bufio.Reader) ([]byte, error)
 
 func dataHash(h hash.Hash, canonSimple bool, sig *Sig, hdrs []header, verifySig []byte) ([]byte, error) {
 	var headers strings.Builder
-	revHdrs := map[string][]header{}
+	// Each signed header name takes the last remaining instance, from the bottom up.
+	// Appended in order and taken from the end: prepending was quadratic in the number
+	// of headers with the same name.
+	byKey := map[string][]header{}
 	for _, h := range hdrs {
-		revHdrs[h.lkey] = append([]header{h}, revHdrs[h.lkey]...)
+		byKey[h.lkey] = append(byKey[h.lkey], h)
 	}
 
 	for _, key := range sig.SignedHeaders {
 		lkey := strings.ToLower(key)
-		h := revHdrs[lkey]
+		h := byKey[lkey]
 		if len(h) == 0 {
 			continue
 		}
-		revHdrs[lkey] = h[1:]
-		s := string(h[0].raw)
+		byKey[lkey] = h[:len(h)-1]
+		s := string(h[len(h)-1].raw)
 		if canonSimple {
 			// ../rfc/6376:823
 			// Add unmodified.

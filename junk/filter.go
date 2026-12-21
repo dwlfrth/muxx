@@ -73,6 +73,7 @@ type Filter struct {
 	db                *bstore.DB // Always open on a filter.
 	bloom             *Bloom     // Only opened when writing.
 	isNew             bool       // Set for new filters until their first sync to disk. For faster writing.
+	textRead          int64      // Text read by the current ParseMessage, see maxParseText.
 }
 
 func (f *Filter) ensureBloom() error {
@@ -533,14 +534,18 @@ func (f *Filter) ClassifyMessagePath(ctx context.Context, path string) (Result, 
 }
 
 func (f *Filter) ClassifyMessageReader(ctx context.Context, mf io.ReaderAt, size int64) (Result, error) {
-	m, err := message.EnsurePart(f.log.Logger, false, mf, size)
-	if err != nil && errors.Is(err, message.ErrBadContentType) {
-		// Invalid content-type header is a sure sign of spam.
-		//f.log.Infox("parsing content", err)
-		return Result{Probability: 1, Significant: true}, nil
+	words, err := MessageWords(f.log, f.Params, f.bloomPath, mf, size)
+	if errors.Is(err, message.ErrBadContentType) {
+		return SureSpam, nil
+	} else if err != nil {
+		return Result{}, err
 	}
-	return f.ClassifyMessage(ctx, m)
+	return f.ClassifyWords(ctx, words)
 }
+
+// SureSpam is the result for a message with an invalid Content-Type header, a
+// sure sign of spam.
+var SureSpam = Result{Probability: 1, Significant: true}
 
 // ClassifyMessage parses the mail message in r and returns the spam probability
 // (between 0 and 1), along with the tokenized words found in the message, and the

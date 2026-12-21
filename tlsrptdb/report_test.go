@@ -2,6 +2,8 @@ package tlsrptdb
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +15,7 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/reportday"
 	"github.com/dwlfrth/muxx/tlsrpt"
 )
 
@@ -230,26 +233,9 @@ const reportUnknownJSON = `{
 `
 
 func TestReport(t *testing.T) {
-	mox.Context = ctxbg
-	mox.Shutdown, mox.ShutdownCancel = context.WithCancel(ctxbg)
-	mox.ConfigStaticPath = filepath.FromSlash("../testdata/tlsrpt/fake.conf")
-	mox.Conf.Static.HostnameDomain = dns.Domain{ASCII: "mail.mox.example"}
-	mox.Conf.Static.DataDir = "."
-	// Recognize as configured domain.
-	mox.Conf.Dynamic.Domains = map[string]config.Domain{
-		"test.xmox.nl":  {},
-		"test2.xmox.nl": {},
-	}
-
-	dbpath := mox.DataDirPath("tlsrpt.db")
-	os.MkdirAll(filepath.Dir(dbpath), 0770)
-	defer os.Remove(dbpath)
-	defer os.Remove(mox.DataDirPath("tlsrptresult.db"))
-
-	if err := Init(); err != nil {
-		t.Fatalf("init database: %s", err)
-	}
-	defer Close()
+	setupDB(t)
+	// Recognize as configured domain, with test.xmox.nl.
+	mox.Conf.Dynamic.Domains["test2.xmox.nl"] = config.Domain{}
 
 	files, err := os.ReadDir("../testdata/tlsreports")
 	if err != nil {
@@ -278,6 +264,16 @@ func TestReport(t *testing.T) {
 	report := reportJSON.Convert()
 	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "company-y.example"}, "tlsrpt@company-y.example", false, &report); err != nil {
 		t.Fatalf("adding report to database: %s", err)
+	}
+
+	// Counts from the sender can be negative: they must not make the metrics panic.
+	negJSON, err := tlsrpt.Parse(strings.NewReader(`{"organization-name":"Example","date-range":{"start-datetime":"2015-04-01T00:00:00Z","end-datetime":"2015-04-01T23:59:59Z"},"contact-info":"tlsrpt@negative.example","report-id":"neg","policies":[{"policy":{"policy-type":"no-policy-found","policy-domain":"test.xmox.nl"},"summary":{"total-successful-session-count":-1,"total-failure-session-count":-1},"failure-details":[{"result-type":"starttls-not-supported","failed-session-count":-1}]}]}`))
+	if err != nil {
+		t.Fatalf("parsing report with negative counts: %v", err)
+	}
+	negReport := negJSON.Convert()
+	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "negative.example"}, "tlsrpt@negative.example", false, &negReport); err != nil {
+		t.Fatalf("adding report with negative counts: %v", err)
 	}
 
 	records, err := Records(ctxbg)
@@ -331,5 +327,122 @@ func TestReport(t *testing.T) {
 	report = reportJSON.Convert()
 	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "remote.example"}, "postmaster@remote.example", false, &report); err == nil {
 		t.Errorf("adding report with all unknown domains, expected error")
+	}
+}
+
+// setupDB configures one domain, test.xmox.nl, and opens empty databases,
+// removed when the test ends.
+func setupDB(t *testing.T) {
+	mox.Context = ctxbg
+	mox.Shutdown, mox.ShutdownCancel = context.WithCancel(ctxbg)
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/tlsrpt/fake.conf")
+	mox.Conf.Static.HostnameDomain = dns.Domain{ASCII: "mail.mox.example"}
+	mox.Conf.Static.DataDir = "."
+	mox.Conf.Dynamic.Domains = map[string]config.Domain{"test.xmox.nl": {}}
+
+	dbpath := mox.DataDirPath("tlsrpt.db")
+	os.MkdirAll(filepath.Dir(dbpath), 0770)
+	os.Remove(dbpath)
+	t.Cleanup(func() {
+		Close()
+		os.Remove(dbpath)
+		os.Remove(mox.DataDirPath("tlsrptresult.db"))
+	})
+	if err := Init(); err != nil {
+		t.Fatalf("init database: %s", err)
+	}
+}
+
+// TestReportLimits checks the limits on reports from senders, which are stored
+// outside any account's quota, and that a report is stored once per domain.
+func TestReportLimits(t *testing.T) {
+	setupDB(t)
+
+	report := func(npolicies, nfailures int) *tlsrpt.Report {
+		r := &tlsrpt.Report{}
+		for range npolicies {
+			r.Policies = append(r.Policies, tlsrpt.Result{Policy: tlsrpt.ResultPolicy{Type: tlsrpt.NoPolicyFound, Domain: "test.xmox.nl"}})
+		}
+		r.Policies[0].FailureDetails = make([]tlsrpt.FailureDetails, nfailures)
+		return r
+	}
+	from := dns.Domain{ASCII: "sender.example"}
+	add := func(r *tlsrpt.Report, from dns.Domain) error {
+		return AddReport(ctxbg, pkglog, from, "tlsrpt@"+from.ASCII, false, r)
+	}
+
+	if err := add(report(maxReportPolicies+1, 0), from); !errors.Is(err, ErrReportLimit) {
+		t.Fatalf("report with too many policies: got err %v, expected ErrReportLimit", err)
+	}
+	if err := add(report(1, maxReportFailureDetails+1), from); !errors.Is(err, ErrReportLimit) {
+		t.Fatalf("report with too many failure details: got err %v, expected ErrReportLimit", err)
+	}
+	big := report(1, 0)
+	big.Policies[0].Policy.String = []string{strings.Repeat("x", reportday.MaxReportSize)}
+	if err := add(big, from); !errors.Is(err, ErrReportLimit) {
+		t.Fatalf("report over reportday.MaxReportSize: got err %v, expected ErrReportLimit", err)
+	}
+	// Three policies for one domain: stored once. A copy of the whole report per
+	// policy made a report of N policies take N times its size.
+	if err := add(report(3, 0), from); err != nil {
+		t.Fatalf("add report: %v", err)
+	}
+	if records, err := Records(ctxbg); err != nil || len(records) != 1 {
+		t.Fatalf("report with 3 policies for one domain: got %d records, err %v, expected 1", len(records), err)
+	}
+	// Subdomains count for their organizational domain.
+	for i := 1; i < maxReportsPerDay; i++ {
+		if err := add(report(1, 0), dns.Domain{ASCII: fmt.Sprintf("s%d.sender.example", i)}); err != nil {
+			t.Fatalf("report within daily limit: %v", err)
+		}
+	}
+	if err := add(report(1, 0), from); !errors.Is(err, ErrReportLimit) {
+		t.Fatalf("report over daily limit: got err %v, expected ErrReportLimit", err)
+	}
+	if err := add(report(1, 0), dns.Domain{ASCII: "other.example"}); err != nil {
+		t.Fatalf("report from other sender: %v", err)
+	}
+
+	// All senders together store at most maxRecordsPerDay reports a day, each sender
+	// within its own limits. 101 are stored above.
+	for i := maxReportsPerDay + 1; i < maxRecordsPerDay-1; i++ {
+		if err := add(report(1, 0), dns.Domain{ASCII: fmt.Sprintf("sender%d.example", i)}); err != nil {
+			t.Fatalf("report within limit for all senders: %v", err)
+		}
+	}
+	// One left: a report stored for two of our domains would pass the limit.
+	two := report(2, 0)
+	two.Policies[1].Policy.Domain = mox.Conf.Static.HostnameDomain.ASCII
+	if err := add(two, dns.Domain{ASCII: "two.example"}); !errors.Is(err, ErrReportLimit) {
+		t.Fatalf("report for two domains with one left: got err %v, expected ErrReportLimit", err)
+	}
+	if err := add(report(1, 0), dns.Domain{ASCII: "last.example"}); err != nil {
+		t.Fatalf("last report within limit for all senders: %v", err)
+	}
+	if err := add(report(1, 0), dns.Domain{ASCII: "new.example"}); !errors.Is(err, ErrReportLimit) {
+		t.Fatalf("report over limit for all senders: got err %v, expected ErrReportLimit", err)
+	}
+}
+
+// The limit per sender reads only the past day's reports of that sender: reports
+// are kept forever, and reading all of a sender's would take longer every year.
+func TestReportLimitIndex(t *testing.T) {
+	setupDB(t)
+
+	const nold = 50
+	for range nold {
+		r := Record{Domain: "test.xmox.nl", FromDomain: "sender.example", FromOrgDomain: "sender.example", Added: time.Now().Add(-48 * time.Hour)}
+		if err := ReportDB.Insert(ctxbg, &r); err != nil {
+			t.Fatalf("insert old report: %v", err)
+		}
+	}
+	before := ReportDB.Stats()
+	r := &tlsrpt.Report{Policies: []tlsrpt.Result{{Policy: tlsrpt.ResultPolicy{Type: tlsrpt.NoPolicyFound, Domain: "test.xmox.nl"}}}}
+	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "sender.example"}, "tlsrpt@sender.example", false, r); err != nil {
+		t.Fatalf("add report: %v", err)
+	}
+	after := ReportDB.Stats()
+	if n := after.Records.Get - before.Records.Get; n >= nold {
+		t.Fatalf("adding a report read %d records, expected fewer than the %d old reports", n, nold)
 	}
 }

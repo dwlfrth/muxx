@@ -233,37 +233,13 @@ func (f HookFilter) apply(q *bstore.Query[Hook]) error {
 	if len(f.IDs) > 0 {
 		q.FilterIDs(f.IDs)
 	}
-	applyTime := func(field string, s string) error {
-		orig := s
-		var less bool
-		if strings.HasPrefix(s, "<") {
-			less = true
-		} else if !strings.HasPrefix(s, ">") {
-			return fmt.Errorf(`must start with "<" for less or ">" for greater than a duration ago`)
-		}
-		s = strings.TrimSpace(s[1:])
-		var t time.Time
-		if s == "now" {
-			t = time.Now()
-		} else if d, err := time.ParseDuration(s); err != nil {
-			return fmt.Errorf("parsing duration %q: %v", orig, err)
-		} else {
-			t = time.Now().Add(d)
-		}
-		if less {
-			q.FilterLess(field, t)
-		} else {
-			q.FilterGreater(field, t)
-		}
-		return nil
-	}
 	if f.Submitted != "" {
-		if err := applyTime("Submitted", f.Submitted); err != nil {
+		if err := filterTime(q, "Submitted", f.Submitted); err != nil {
 			return fmt.Errorf("applying filter for submitted: %v", err)
 		}
 	}
 	if f.NextAttempt != "" {
-		if err := applyTime("NextAttempt", f.NextAttempt); err != nil {
+		if err := filterTime(q, "NextAttempt", f.NextAttempt); err != nil {
 			return fmt.Errorf("applying filter for next attempt: %v", err)
 		}
 	}
@@ -374,37 +350,13 @@ func (f HookRetiredFilter) apply(q *bstore.Query[HookRetired]) error {
 	if len(f.IDs) > 0 {
 		q.FilterIDs(f.IDs)
 	}
-	applyTime := func(field string, s string) error {
-		orig := s
-		var less bool
-		if strings.HasPrefix(s, "<") {
-			less = true
-		} else if !strings.HasPrefix(s, ">") {
-			return fmt.Errorf(`must start with "<" for before or ">" for after a duration`)
-		}
-		s = strings.TrimSpace(s[1:])
-		var t time.Time
-		if s == "now" {
-			t = time.Now()
-		} else if d, err := time.ParseDuration(s); err != nil {
-			return fmt.Errorf("parsing duration %q: %v", orig, err)
-		} else {
-			t = time.Now().Add(d)
-		}
-		if less {
-			q.FilterLess(field, t)
-		} else {
-			q.FilterGreater(field, t)
-		}
-		return nil
-	}
 	if f.Submitted != "" {
-		if err := applyTime("Submitted", f.Submitted); err != nil {
+		if err := filterTime(q, "Submitted", f.Submitted); err != nil {
 			return fmt.Errorf("applying filter for submitted: %v", err)
 		}
 	}
 	if f.LastActivity != "" {
-		if err := applyTime("LastActivity", f.LastActivity); err != nil {
+		if err := filterTime(q, "LastActivity", f.LastActivity); err != nil {
 			return fmt.Errorf("applying filter for last activity: %v", err)
 		}
 	}
@@ -665,7 +617,9 @@ func Incoming(ctx context.Context, log mlog.Log, acc *store.Account, messageID s
 	var subject string
 	if fromID != "" {
 		err := DB.Write(ctx, func(tx *bstore.Tx) (rerr error) {
-			mr, err := bstore.QueryTx[MsgRetired](tx).FilterNonzero(MsgRetired{FromID: fromID}).Get()
+			// Only messages this account sent: another account's would get its webhook with
+			// the details of that message, and its recipient suppressed.
+			mr, err := bstore.QueryTx[MsgRetired](tx).FilterNonzero(MsgRetired{FromID: fromID, SenderAccount: acc.Name}).Get()
 			if err == bstore.ErrAbsent {
 				log.Debug("no original message found for fromid", slog.String("fromid", fromID))
 				return nil
@@ -1260,7 +1214,8 @@ func hookDial(ctx context.Context, network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(mox.Conf.Static.WebhookInternalHosts, host) {
+	// Entries are a host, for any port, or host:port as in the URL.
+	if !slices.Contains(mox.Conf.Static.WebhookInternalHosts, host) && !slices.Contains(mox.Conf.Static.WebhookInternalHosts, addr) {
 		d.Control = func(network, address string, c syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil {

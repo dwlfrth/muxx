@@ -41,6 +41,14 @@ var (
 	// EnsurePart still returns a usable application/octet-stream part alongside them.
 	ErrMessageTooNested    = errors.New("message has too many nested parts")
 	ErrTooManyEncodedParts = errors.New("message has too many nested encoded messages")
+	// ErrTooManyParts is returned when a message has more than maxParts parts.
+	ErrTooManyParts = errors.New("message has too many parts")
+	// ErrEncodedMessageTooLarge is returned for an embedded message with a
+	// non-identity content-transfer-encoding larger than maxDecodedMessage.
+	ErrEncodedMessageTooLarge = errors.New("encoded embedded message too large")
+	// ErrHeaderTooLarge is returned for a header section of a message or part
+	// larger than MaxHeaderSize.
+	ErrHeaderTooLarge = errors.New("message header too large")
 )
 
 var (
@@ -69,6 +77,25 @@ const maxNestedParts = 50
 // messages with an identity encoding are read through an io.SectionReader
 // without a copy, so they are bounded only by maxNestedParts.
 const maxNestedDecodes = 2
+
+// Maximum decoded size of an embedded message with a non-identity
+// content-transfer-encoding, which is decoded into memory to parse it, and again
+// by each reader of it. Without a limit, one 100 MB message took 538 MB. RFC 2046
+// allows no such encoding for message/rfc822, only RFC 6532 for message/global.
+const maxDecodedMessage = 20 * 1024 * 1024
+
+// Maximum number of parts of a message, at all levels together. Each parsed
+// part is kept in memory (and stored with the message), several KB each: a
+// message of hundreds of thousands of tiny parts took GBs. Regular messages,
+// including digests of forwarded messages, have far fewer.
+const maxParts = 1000
+
+// MaxHeaderSize is the maximum size of the header section of a message, and of
+// each of its parts. Parsing a header takes many times its size in memory, and a
+// header could otherwise be as large as the whole message. Exchange Online has
+// the same limit. Regular messages, with many Received, DKIM-Signature and ARC
+// headers, stay far below it.
+const MaxHeaderSize = 256 * 1024
 
 // If set, during tests, attempts to reparse a part will cause an error, because sequentially reading parts should not lead to reparsing.
 var enforceSequential bool
@@ -111,6 +138,7 @@ type Part struct {
 	strict          bool                 // If set, valid crlf line endings are verified when reading body.
 	depth           int                  // Nesting depth, counting both multipart and embedded message parts. Not marshaled; recomputed when parsing. Used to bound nesting, see maxNestedParts.
 	decodes         int                  // Number of ancestor embedded messages with a non-identity content-transfer-encoding, i.e. requiring a decoded in-memory copy. See maxNestedDecodes.
+	parts           *int                 // Number of parts parsed so far in the whole message, shared by all its parts, see maxParts. Not marshaled.
 }
 
 // todo: have all Content* fields in Part?
@@ -221,12 +249,25 @@ func (p *Part) SetMessageReaderAt() error {
 		p.Message.SetReaderAt(io.NewSectionReader(p.r, p.BodyOffset, p.EndOffset-p.BodyOffset))
 		return nil
 	}
-	buf, err := io.ReadAll(p.Reader())
+	buf, err := readDecodedMessage(p.Reader())
 	if err != nil {
 		return err
 	}
 	p.Message.SetReaderAt(bytes.NewReader(buf))
 	return nil
+}
+
+// readDecodedMessage reads an encoded embedded message into memory, up to
+// maxDecodedMessage.
+func readDecodedMessage(r io.Reader) ([]byte, error) {
+	buf, err := io.ReadAll(io.LimitReader(r, maxDecodedMessage+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(buf) > maxDecodedMessage {
+		return nil, ErrEncodedMessageTooLarge
+	}
+	return buf, nil
 }
 
 // messageEncoded reports whether the body has a non-identity
@@ -267,7 +308,7 @@ func (p *Part) Walk(elog *slog.Logger, parent *Part) error {
 					return ErrTooManyEncodedParts
 				}
 				decodes++
-				buf, err := io.ReadAll(p.Reader())
+				buf, err := readDecodedMessage(p.Reader())
 				if err != nil {
 					return err
 				}
@@ -283,10 +324,14 @@ func (p *Part) Walk(elog *slog.Logger, parent *Part) error {
 				size = p.EndOffset - p.BodyOffset
 				r = io.NewSectionReader(p.r, p.BodyOffset, size)
 			}
+			if err := p.countPart(); err != nil {
+				return err
+			}
 			mp, err := newPart(log, p.strict, r, 0, nil, p.depth+1, decodes)
 			if err != nil {
 				return fmt.Errorf("parsing embedded message: %w", err)
 			}
+			mp.parts = p.parts
 			if err := mp.Walk(log.Logger, nil); err != nil {
 				// If this is a DSN and we are not in pedantic mode, accept unexpected end of
 				// message. This is quite common because MTA's sometimes just truncate the original
@@ -341,6 +386,10 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 		strict:         strict,
 		depth:          depth,
 		decodes:        decodes,
+		parts:          new(int),
+	}
+	if parent != nil {
+		p.parts = parent.parts
 	}
 
 	// Bound nesting depth, counting both multipart and embedded message parts.
@@ -367,6 +416,8 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 	p.BodyOffset = b.offset
 	hb := &bytes.Buffer{}
 	for {
+		// A CRLF right after a piece of a long line ends that line, not the header.
+		midline := b.midline
 		line, _, err := b.ReadLine(true)
 		if err == io.EOF {
 			// No body is valid.
@@ -376,7 +427,10 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 			return p, fmt.Errorf("reading header line: %w", err)
 		}
 		hb.Write(line)
-		if len(line) == 2 {
+		if hb.Len() > MaxHeaderSize {
+			return p, ErrHeaderTooLarge
+		}
+		if len(line) == 2 && !midline {
 			break // crlf
 		}
 	}
@@ -477,7 +531,7 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 			// Line only needs boundary prefix, not exact match. ../rfc/2046:1103
 			// Well, for compatibility, we require whitespace after the boundary. Because some
 			// software use the same boundary but with text appended for sub parts.
-			if match, finish := checkBound(line, p.bound); match {
+			if match, finish := checkBound(line, p.bound); match && !b.midline {
 				if finish {
 					return p, errFirstBoundCloses
 				}
@@ -490,6 +544,18 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 	}
 
 	return p, nil
+}
+
+// countPart counts a part about to be parsed against maxParts.
+func (p *Part) countPart() error {
+	if p.parts == nil {
+		p.parts = new(int) // Part read from the database.
+	}
+	*p.parts++
+	if *p.parts > maxParts {
+		return ErrTooManyParts
+	}
+	return nil
 }
 
 // Header returns the parsed header of this part.
@@ -532,9 +598,12 @@ func parseHeader(r io.Reader) (textproto.MIMEHeader, error) {
 	// We read the header and add the optional \r\n header/body separator. If the \r\n
 	// is missing, parsing with Go <1.21 results in an EOF error.
 	// todo: directly parse from reader r when Go 1.20 is no longer supported.
-	buf, err := io.ReadAll(r)
+	buf, err := io.ReadAll(io.LimitReader(r, MaxHeaderSize+1))
 	if err != nil {
 		return zero, err
+	}
+	if len(buf) > MaxHeaderSize {
+		return zero, ErrHeaderTooLarge
 	}
 	if bytes.HasSuffix(buf, []byte("\r\n")) && !bytes.HasSuffix(buf, []byte("\r\n\r\n")) {
 		buf = append(buf, "\r\n"...)
@@ -549,7 +618,19 @@ func parseHeader(r io.Reader) (textproto.MIMEHeader, error) {
 		}
 		return zero, err
 	}
-	return textproto.MIMEHeader(msg.Header), nil
+	h := textproto.MIMEHeader(msg.Header)
+	// net/mail keeps "From :" under key "From ", while the obsolete syntax makes it a
+	// From field (../rfc/5322:1993), as DKIM reads it: a second From hidden that way
+	// would get past the checks for repeated headers. Values of such a field follow
+	// those of the same field without whitespace.
+	for k, l := range h {
+		if t := strings.TrimRight(k, " \t"); t != k {
+			ck := textproto.CanonicalMIMEHeaderKey(t)
+			h[ck] = append(h[ck], l...)
+			delete(h, k)
+		}
+	}
+	return h, nil
 }
 
 var wordDecoder = mime.WordDecoder{
@@ -670,7 +751,7 @@ func (p *Part) ParseNextPart(elog *slog.Logger) (*Part, error) {
 				if err != nil {
 					break
 				}
-				if match, _ := checkBound(line, p.parent.bound); match {
+				if match, _ := checkBound(line, p.parent.bound); match && !b.midline {
 					break
 				}
 				b.ReadLine(false)
@@ -683,6 +764,9 @@ func (p *Part) ParseNextPart(elog *slog.Logger) (*Part, error) {
 		return nil, io.EOF
 	} else if !crlf {
 		return nil, fmt.Errorf("non-finishing bound without crlf: %w", errUnexpectedEOF)
+	}
+	if err := p.countPart(); err != nil {
+		return nil, err
 	}
 	boundOffset := p.nextBoundOffset
 	p.lastBoundOffset = boundOffset
@@ -937,12 +1021,16 @@ type bufAt struct {
 	buf     []byte // Buffered data.
 	nbuf    int    // Valid bytes in buf.
 	scratch []byte
+	// The last line read was a piece of a line longer than maxLineLength, so the
+	// next one continues it and cannot be a boundary.
+	midline bool
 }
 
 // Messages should not have lines longer than 78+2 bytes, and must not have
-// lines longer than 998+2 bytes. But in practice they have longer lines. We
-// have a higher limit, but for when parsing with strict we check for the 1000
-// bytes limit.
+// lines longer than 998+2 bytes. But in practice they have longer lines. Strict
+// parsing refuses lines over 1000 bytes. Otherwise, lines are read in pieces of
+// up to maxLineLength: refusing them made the message a single part, hiding its
+// text from the junk filter and showing it as an attachment.
 // ../rfc/5321:3512
 const maxLineLength = 8 * 1024
 
@@ -1008,17 +1096,18 @@ func (b *bufAt) line(consume, requirecrlf bool) (buf []byte, crlf bool, err erro
 			}
 			continue
 		}
-		b.scratch = b.scratch[:i+1]
-		copy(b.scratch, b.buf[:i+1])
-		if consume {
-			copy(b.buf, b.buf[i+1:])
-			b.offset += int64(i + 1)
-			b.nbuf -= i + 1
-		}
-		return b.scratch, true, nil
+		return b.take(i+1, consume, false), true, nil
 	}
 	if b.nbuf >= b.maxLineLength() {
-		return nil, false, errLineTooLong
+		if b.strict || Pedantic {
+			return nil, false, errLineTooLong
+		}
+		// A piece of a long line. A CR at its end stays for the next piece, with its LF.
+		n := b.nbuf
+		if b.buf[n-1] == '\r' {
+			n--
+		}
+		return b.take(n, consume, true), false, nil
 	}
 	if requirecrlf {
 		return nil, false, errUnexpectedEOF
@@ -1030,6 +1119,19 @@ func (b *bufAt) line(consume, requirecrlf bool) (buf []byte, crlf bool, err erro
 		b.nbuf = 0
 	}
 	return b.scratch, false, nil
+}
+
+// take returns the first n buffered bytes, consuming them if consume is set.
+func (b *bufAt) take(n int, consume, midline bool) []byte {
+	b.scratch = b.scratch[:n]
+	copy(b.scratch, b.buf[:n])
+	if consume {
+		copy(b.buf, b.buf[n:b.nbuf])
+		b.offset += int64(n)
+		b.nbuf -= n
+		b.midline = midline
+	}
+	return b.scratch
 }
 
 // PeekByte returns the next unread byte, or an error.
@@ -1079,7 +1181,7 @@ func (r *offsetReader) Read(buf []byte) (int, error) {
 			r.linelength++
 			if c == '\n' {
 				r.linelength = 0
-			} else if r.linelength > max && err == nil {
+			} else if r.linelength > max && err == nil && (r.strict || Pedantic) {
 				err = errLineTooLong
 			}
 		}
@@ -1132,7 +1234,7 @@ func (b *boundReader) Read(buf []byte) (count int, rerr error) {
 
 		// Look at next line. If it is a boundary, we are done and won't serve the crlf from the last line.
 		line, _, err := b.b.PeekLine(false)
-		if match, _ := checkBound(line, b.p.parent.bound); match {
+		if match, _ := checkBound(line, b.p.parent.bound); match && !b.b.midline {
 			b.p.EndOffset = b.b.offset - int64(len(b.crlf))
 			if b.p.parent.lastBoundOffset == b.p.BoundaryOffset {
 				b.p.parent.nextBoundOffset = b.b.offset
@@ -1157,14 +1259,18 @@ func (b *boundReader) Read(buf []byte) (count int, rerr error) {
 		if len(buf) == 0 {
 			break
 		}
-		line, _, err = b.b.ReadLine(true)
+		var hascrlf bool
+		line, hascrlf, err = b.b.ReadLine(true)
 		if err != nil {
 			// Could be an unexpected end of the part.
 			return 0, err
 		}
-		b.crlf = crlf // crlf will be read next time, but not if a boundary follows.
-		n := len(line) - 2
-		line = line[:n]
+		b.crlf = nil
+		if hascrlf {
+			b.crlf = crlf // crlf will be read next time, but not if a boundary follows.
+			line = line[:len(line)-2]
+		}
+		n := len(line)
 		if n > len(buf) {
 			n = len(buf)
 		}

@@ -4708,6 +4708,20 @@
 					]
 				},
 				{
+					"Name": "FromOrgDomain",
+					"Docs": "Organizational domain of FromDomain, for the limit on reports per sender. Empty for reports added before the limit.",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "Added",
+					"Docs": "When the report was added. Zero for reports added before the limit.",
+					"Typewords": [
+						"timestamp"
+					]
+				},
+				{
 					"Name": "MailFrom",
 					"Docs": "",
 					"Typewords": [
@@ -4996,6 +5010,20 @@
 					"Docs": "Domain in From-header.",
 					"Typewords": [
 						"string"
+					]
+				},
+				{
+					"Name": "FromOrgDomain",
+					"Docs": "Organizational domain of FromDomain, for the limit on reports per sender. Empty for reports added before the limit.",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "Added",
+					"Docs": "When the report was added. Zero for reports added before the limit.",
+					"Typewords": [
+						"timestamp"
 					]
 				},
 				{

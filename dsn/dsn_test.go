@@ -32,14 +32,21 @@ func xparseIPDomain(s string) dns.IPDomain {
 
 func tparseMessage(t *testing.T, data []byte, nparts int) (*Message, *message.Part) {
 	t.Helper()
-	m, p, err := Parse(pkglog.Logger, bytes.NewReader(data))
+	p, err := message.Parse(pkglog.Logger, false, bytes.NewReader(data))
+	if err == nil {
+		err = p.Walk(pkglog.Logger, nil)
+	}
 	if err != nil {
 		t.Fatalf("parsing dsn: %v", err)
 	}
 	if len(p.Parts) != nparts {
 		t.Fatalf("got %d parts, expected %d", len(p.Parts), nparts)
 	}
-	return m, p
+	m, err := Decode(p.Parts[1].Reader(), p.Parts[1].MediaSubType == "GLOBAL-DELIVERY-STATUS")
+	if err != nil {
+		t.Fatalf("decoding delivery-status part: %v", err)
+	}
+	return m, &p
 }
 
 func tcheckType(t *testing.T, p *message.Part, mt, mst, cte string) {
@@ -191,4 +198,18 @@ func TestDSN(t *testing.T) {
 	tcheckType(t, &part.Parts[0], "text", "plain", "8bit")
 	tcheckType(t, &part.Parts[1], "message", "global-delivery-status", "8bit")
 	tcompare(t, pmsg.Recipients[0].FinalRecipient, m.Recipients[0].FinalRecipient)
+}
+
+// TestDecodeTooLarge checks that a delivery-status part over MaxDecodeSize is
+// refused: each recipient block was parsed and kept, 611 MB for one of 50 MB.
+func TestDecodeTooLarge(t *testing.T) {
+	rcpt := "Final-Recipient: rfc822;a@example.org\r\nAction: failed\r\nStatus: 5.1.1\r\n"
+	small := "Reporting-MTA: dns;example.org\r\n\r\n" + rcpt
+	if _, err := Decode(strings.NewReader(small), false); err != nil {
+		t.Fatalf("decoding small dsn: %v", err)
+	}
+	large := small + strings.Repeat("\r\n"+rcpt, MaxDecodeSize/len(rcpt))
+	if _, err := Decode(strings.NewReader(large), false); err == nil {
+		t.Fatalf("decoding dsn of %d bytes, expected error", len(large))
+	}
 }

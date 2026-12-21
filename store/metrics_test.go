@@ -23,7 +23,7 @@ func parseLimitCount(t *testing.T, label string) float64 {
 	return m.GetCounter().GetValue()
 }
 
-// TestRecordParseLimit checks that recordParseLimit counts the two nesting-limit
+// TestRecordParseLimit checks that recordParseLimit counts the parse-limit
 // errors (including when wrapped) under the right label, and ignores unrelated
 // parse errors.
 func TestRecordParseLimit(t *testing.T) {
@@ -40,6 +40,18 @@ func TestRecordParseLimit(t *testing.T) {
 	}
 	if got := parseLimitCount(t, "encoding"); got != e0+1 {
 		t.Fatalf("encoding counter: got %v, want %v", got, e0+1)
+	}
+
+	for label, err := range map[string]error{
+		"parts":       message.ErrTooManyParts,
+		"header":      message.ErrHeaderTooLarge,
+		"encodedsize": message.ErrEncodedMessageTooLarge,
+	} {
+		c0 := parseLimitCount(t, label)
+		recordParseLimit(fmt.Errorf("parsing: %w", err))
+		if got := parseLimitCount(t, label); got != c0+1 {
+			t.Fatalf("%s counter: got %v, want %v", label, got, c0+1)
+		}
 	}
 }
 

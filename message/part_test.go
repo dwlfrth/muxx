@@ -277,6 +277,61 @@ func TestLongLine(t *testing.T) {
 	tfail(t, err, errLineTooLong)
 }
 
+// TestLongLineNonStrict checks that lines longer than maxLineLength are read in
+// pieces when not strict, and that text at the start of a piece is not taken
+// for a boundary.
+func TestLongLineNonStrict(t *testing.T) {
+	// The first line puts its CR at the end of a piece. The second has the boundary
+	// at the start of its second piece.
+	long1 := strings.Repeat("a", maxLineLength-1) + "\r\n"
+	long2 := strings.Repeat("b", maxLineLength) + "--x\r\n" + strings.Repeat("c", 3*maxLineLength)
+	body := long1 + long2
+
+	check := func(name string, p Part, expBody string) {
+		t.Helper()
+		buf, err := io.ReadAll(p.Reader())
+		tcheck(t, err, name)
+		if string(buf) != expBody {
+			t.Fatalf("%s: got %d bytes, expected %d", name, len(buf), len(expBody))
+		}
+	}
+
+	multi := "Content-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Type: text/plain\r\n\r\n" + body + "\r\n--x\r\nContent-Type: text/html\r\n\r\n<b>spam</b>\r\n--x--\r\n"
+	p, err := EnsurePart(pkglog.Logger, false, strings.NewReader(multi), int64(len(multi)))
+	tcheck(t, err, "parse multipart")
+	if len(p.Parts) != 2 || p.Parts[1].MediaSubType != "HTML" {
+		t.Fatalf("multipart: got %d parts, expected text and html", len(p.Parts))
+	}
+	check("first part", p.Parts[0], body)
+	check("second part", p.Parts[1], "<b>spam</b>")
+
+	single := "Content-Type: text/plain\r\n\r\n" + body
+	p, err = EnsurePart(pkglog.Logger, false, strings.NewReader(single), int64(len(single)))
+	tcheck(t, err, "parse single part")
+	if p.MediaType != "TEXT" {
+		t.Fatalf("single part: got %s/%s, expected text/plain", p.MediaType, p.MediaSubType)
+	}
+	check("single part", p, body)
+
+	_, err = EnsurePart(pkglog.Logger, true, strings.NewReader(multi), int64(len(multi)))
+	tfail(t, err, errLineTooLong)
+
+	// A header line ending exactly at the end of a piece, with or without its CR in
+	// it, leaves a bare CRLF that must not end the header: the header fields after
+	// it, which mail clients show, would be hidden.
+	for _, n := range []int{maxLineLength - 1, maxLineLength, 2 * maxLineLength} {
+		pad := "X-Pad: " + strings.Repeat("a", n-len("X-Pad: "))
+		msg := "From: a@a.example\r\n" + pad + "\r\nFrom: b@b.example\r\nContent-Type: text/html\r\n\r\n<b>x</b>\r\n"
+		p, err := EnsurePart(pkglog.Logger, false, strings.NewReader(msg), int64(len(msg)))
+		tcheck(t, err, "parse long header line")
+		h, err := p.Header()
+		tcheck(t, err, "header")
+		if froms := h.Values("From"); len(froms) != 2 || p.MediaSubType != "HTML" {
+			t.Fatalf("header line of %d bytes: got From %q and %s/%s, expected both From and text/html", n, froms, p.MediaType, p.MediaSubType)
+		}
+	}
+}
+
 func TestBareCrLf(t *testing.T) {
 	parse := func(strict bool, s string) error {
 		p, err := Parse(pkglog.Logger, strict, strings.NewReader(s))

@@ -21,6 +21,7 @@
 		if (!s) {
 			return;
 		}
+		s = s.replace(/[\u202a-\u202e\u2066-\u2069]/g, "\uFFFD");
 		let ascii = true;
 		for (const c of s) {
 			const cp = c.codePointAt(0);

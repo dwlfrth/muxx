@@ -898,10 +898,12 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# unspecified or shared (100.64.0.0/10) addresses. Webhooks to other hosts at such
 	# addresses are refused when connecting, after DNS: account users set their own
 	# webhook URLs, and could otherwise reach services on this server and its network,
-	# and read the start of their response by testing a webhook. List here e.g.
-	# localhost for an application on this server that receives webhooks. With an HTTP
-	# proxy from the environment (HTTPS_PROXY), the proxy is what webhooks connect to.
-	# (optional)
+	# and read the start of their response by testing a webhook. A host listed without
+	# port is open on every port to the webhooks of every account, e.g. localhost
+	# would also open services such as rspamd's controller: list host and port, e.g.
+	# localhost:8080, for an application on this server that receives webhooks. With
+	# an HTTP proxy from the environment (HTTPS_PROXY), the proxy is what webhooks
+	# connect to. (optional)
 	WebhookInternalHosts:
 		-
 
@@ -1311,13 +1313,16 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 					# Expanded addresses to deliver to. These must currently be of addresses of local
 					# accounts. To prevent duplicate messages, a member address that is also an
 					# explicit recipient in the SMTP transaction will only have the message delivered
-					# once. If the address in the message From header is a member, that member also
-					# won't receive the message.
+					# once. If the address in the message From header is a member, and it is validated
+					# (aligned SPF or DKIM, or DMARC pass), that member also won't receive the
+					# message.
 					Addresses:
 						-
 
 					# If true, anyone can send messages to the list. Otherwise only members, based on
-					# message From address, which is assumed to be DMARC-like-verified. (optional)
+					# message From address, which must be validated (aligned SPF or DKIM, or DMARC
+					# pass): a message with a member's address that is not validated is rejected. The
+					# same holds for the alias address itself as From, with AllowMsgFrom. (optional)
 					PostPublic: false
 
 					# If true, members can see addresses of members. (optional)
@@ -1433,7 +1438,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 							SMTPMailFromRegexp:
 
 							# Matches if this regular expression matches (a substring of) the single address
-							# in the message From header. (optional)
+							# in the message From header. The From address is not validated: anyone can send a
+							# message with any From address, so match on VerifiedDomain too if the ruleset
+							# should only apply to that sender, e.g. with AcceptRejectsToMailbox. (optional)
 							MsgFromRegexp:
 
 							# Matches if this domain matches an SPF- and/or DKIM-verified (sub)domain.

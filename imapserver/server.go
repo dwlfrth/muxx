@@ -132,6 +132,9 @@ func limitersInit() {
 var badClientDelay = time.Second // Before reads and after 1-byte writes for probably spammers.
 var authFailDelay = time.Second  // After authentication failure.
 
+// appendLimit is the largest message APPEND and REPLACE accept, as SMTP by default.
+const appendLimit = config.DefaultMaxMsgSize
+
 // Capabilities (extensions) the server supports. Connections will add a few more,
 // e.g. STARTTLS, LOGINDISABLED, AUTH=PLAIN. Accounts may disable some
 // capabilities, to work around compatibility issues.
@@ -141,42 +144,42 @@ var authFailDelay = time.Second  // After authentication failure.
 // instead opting to do the bare SCRAM variant without indicating the server claims
 // to support the PLUS variant (skipping the server downgrade detection check).
 var serverCapabilitiesList = []string{
-	"IMAP4rev2",                       // ../rfc/9051
-	"IMAP4rev1",                       // ../rfc/3501
-	"ENABLE",                          // ../rfc/5161
-	"LITERAL+",                        // ../rfc/7888
-	"IDLE",                            // ../rfc/2177
-	"SASL-IR",                         // ../rfc/4959
-	"BINARY",                          // ../rfc/3516
-	"UNSELECT",                        // ../rfc/3691
-	"UIDPLUS",                         // ../rfc/4315
-	"ESEARCH",                         // ../rfc/4731
-	"SEARCHRES",                       // ../rfc/5182
-	"MOVE",                            // ../rfc/6851
-	"UTF8=ACCEPT",                     // ../rfc/6855
-	"LIST-EXTENDED",                   // ../rfc/5258
-	"SPECIAL-USE",                     // ../rfc/6154
-	"CREATE-SPECIAL-USE",              //
-	"LIST-STATUS",                     // ../rfc/5819
-	"ID",                              // ../rfc/2971
-	"APPENDLIMIT=9223372036854775807", // ../rfc/7889:129, we support the max possible size, 1<<63 - 1
-	"CONDSTORE",                       // ../rfc/7162:411
-	"QRESYNC",                         // ../rfc/7162:1323
-	"STATUS=SIZE",                     // ../rfc/8438 ../rfc/9051:8024
-	"QUOTA",                           // ../rfc/9208:111
-	"QUOTA=RES-STORAGE",               //
-	"METADATA",                        // ../rfc/5464
-	"SAVEDATE",                        // ../rfc/8514
-	"WITHIN",                          // ../rfc/5032
-	"NAMESPACE",                       // ../rfc/2342
-	"LIST-METADATA",                   // ../rfc/9590
-	"MULTIAPPEND",                     // ../rfc/3502
-	"REPLACE",                         // ../rfc/8508
-	"PREVIEW",                         // ../rfc/8970:114
-	"INPROGRESS",                      // ../rfc/9585:101
-	"MULTISEARCH",                     // ../rfc/7377:187
-	"NOTIFY",                          // ../rfc/5465:195
-	"UIDONLY",                         // ../rfc/9586:127
+	"IMAP4rev2",                              // ../rfc/9051
+	"IMAP4rev1",                              // ../rfc/3501
+	"ENABLE",                                 // ../rfc/5161
+	"LITERAL+",                               // ../rfc/7888
+	"IDLE",                                   // ../rfc/2177
+	"SASL-IR",                                // ../rfc/4959
+	"BINARY",                                 // ../rfc/3516
+	"UNSELECT",                               // ../rfc/3691
+	"UIDPLUS",                                // ../rfc/4315
+	"ESEARCH",                                // ../rfc/4731
+	"SEARCHRES",                              // ../rfc/5182
+	"MOVE",                                   // ../rfc/6851
+	"UTF8=ACCEPT",                            // ../rfc/6855
+	"LIST-EXTENDED",                          // ../rfc/5258
+	"SPECIAL-USE",                            // ../rfc/6154
+	"CREATE-SPECIAL-USE",                     //
+	"LIST-STATUS",                            // ../rfc/5819
+	"ID",                                     // ../rfc/2971
+	"APPENDLIMIT=" + fmt.Sprint(appendLimit), // ../rfc/7889:129
+	"CONDSTORE",                              // ../rfc/7162:411
+	"QRESYNC",                                // ../rfc/7162:1323
+	"STATUS=SIZE",                            // ../rfc/8438 ../rfc/9051:8024
+	"QUOTA",                                  // ../rfc/9208:111
+	"QUOTA=RES-STORAGE",                      //
+	"METADATA",                               // ../rfc/5464
+	"SAVEDATE",                               // ../rfc/8514
+	"WITHIN",                                 // ../rfc/5032
+	"NAMESPACE",                              // ../rfc/2342
+	"LIST-METADATA",                          // ../rfc/9590
+	"MULTIAPPEND",                            // ../rfc/3502
+	"REPLACE",                                // ../rfc/8508
+	"PREVIEW",                                // ../rfc/8970:114
+	"INPROGRESS",                             // ../rfc/9585:101
+	"MULTISEARCH",                            // ../rfc/7377:187
+	"NOTIFY",                                 // ../rfc/5465:195
+	"UIDONLY",                                // ../rfc/9586:127
 	// "COMPRESS=DEFLATE", // ../rfc/4978, disabled for interoperability issues: The flate reader (inflate) still blocks on partial flushes, preventing progress.
 }
 var serverCapabilities = strings.Join(serverCapabilitiesList, " ")
@@ -3798,7 +3801,7 @@ func (c *conn) xstatusLine(tx *bstore.Tx, mb store.Mailbox, attrs []string) stri
 			status = append(status, A, "0")
 		case "APPENDLIMIT":
 			// ../rfc/7889:255
-			status = append(status, A, "NIL")
+			status = append(status, A, fmt.Sprint(appendLimit))
 		case "HIGHESTMODSEQ":
 			// ../rfc/7162:366
 			status = append(status, A, fmt.Sprintf("%d", mb.ModSeq.Client()))
@@ -3930,6 +3933,7 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 		// Always allow literal8, for binary extension. ../rfc/4466:486
 		// For utf8, we already consumed the required ~ above.
 		size, synclit := p.xliteralSize(!utf8, false)
+		xcheckAppendSize(size, synclit)
 
 		if !quotaUnlimited && !overQuota {
 			quotaAvail -= size

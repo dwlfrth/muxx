@@ -349,5 +349,5 @@ func parseSignature(buf []byte, smtputf8 bool) (sig *Sig, verifySig []byte, err 
 		xerrorf("%w: identity domain %q not under domain %q", errSigIdentityDomain, ds.Identity.Domain.ASCII, ds.Domain.ASCII)
 	}
 
-	return ds, []byte(p.tracked), nil
+	return ds, []byte(p.tracked.String()), nil
 }

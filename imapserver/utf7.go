@@ -29,13 +29,15 @@ var (
 func utf7decode(s string) (string, error) {
 	var r strings.Builder
 	var shifted bool
-	var b string
+	var b strings.Builder
 	lastunshift := -2
 
 	for i, c := range s {
 		if !shifted {
 			if c == '&' {
-				if lastunshift == i-1 {
+				// Two encoded runs must be one, but "&-" is a literal "&", also right after an
+				// encoded run, as utf7encode writes it.
+				if lastunshift == i-1 && !strings.HasPrefix(s[i+1:], "-") {
 					return "", errUTF7SuperfluousShift
 				}
 				shifted = true
@@ -46,21 +48,21 @@ func utf7decode(s string) (string, error) {
 		}
 
 		if c != '-' {
-			b += string(c)
+			b.WriteRune(c)
 			continue
 		}
 
 		shifted = false
-		lastunshift = i
-		if b == "" {
+		if b.Len() == 0 {
 			r.WriteString("&")
 			continue
 		}
-		buf, err := utf7encoding.DecodeString(b)
+		lastunshift = i
+		buf, err := utf7encoding.DecodeString(b.String())
 		if err != nil {
-			return "", fmt.Errorf("%w: %q: %v", errUTF7Base64, b, err)
+			return "", fmt.Errorf("%w: %q: %v", errUTF7Base64, b.String(), err)
 		}
-		b = ""
+		b.Reset()
 
 		if len(buf)%2 != 0 {
 			return "", errUTF7OddSized
@@ -108,10 +110,10 @@ func utf7decode(s string) (string, error) {
 
 func utf7encode(s string) string {
 	var r strings.Builder
-	var code string
+	var code []rune
 
 	flushcode := func() {
-		if code == "" {
+		if len(code) == 0 {
 			return
 		}
 		var b bytes.Buffer
@@ -128,7 +130,7 @@ func utf7encode(s string) string {
 			}
 		}
 		r.WriteString("&" + utf7encoding.EncodeToString(b.Bytes()) + "-")
-		code = ""
+		code = code[:0]
 	}
 
 	for _, c := range s {
@@ -139,7 +141,7 @@ func utf7encode(s string) string {
 			flushcode()
 			r.WriteString(string(c))
 		} else {
-			code += string(c)
+			code = append(code, c)
 		}
 	}
 	flushcode()

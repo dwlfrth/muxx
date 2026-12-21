@@ -259,6 +259,31 @@ func TestVerify(t *testing.T) {
 		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
 	)
 
+	// Reject if spf temperror for a domain not aligned with the From domain: the
+	// sender controls its DNS.
+	test("reject.example",
+		[]dkim.Result{},
+		spf.StatusTemperror,
+		&dns.Domain{ASCII: "attacker.example"},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+	)
+
+	// Reject if dkim temperror for a signature not aligned with the From domain.
+	test("reject.example",
+		[]dkim.Result{
+			{
+				Status: dkim.StatusTemperror,
+				Sig: &dkim.Sig{ // Just the minimum fields needed.
+					Domain: dns.Domain{ASCII: "attacker.example"},
+				},
+				Record: &dkim.Record{},
+			},
+		},
+		spf.StatusNone,
+		nil,
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+	)
+
 	// No reject if spf temperror but still dkim pass.
 	test("reject.example",
 		[]dkim.Result{

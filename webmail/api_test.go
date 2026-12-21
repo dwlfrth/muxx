@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,6 +271,14 @@ func TestAPI(t *testing.T) {
 	api.ParsedMessage(ctx, testbox1Alt.ID)
 	tneedError(t, func() { api.ParsedMessage(ctx, 0) })
 	tneedError(t, func() { api.ParsedMessage(ctx, testmsgs[len(testmsgs)-1].ID+1) })
+	// A text part over the 2 MB shown is cut, with a note: an error made the message
+	// impossible to open.
+	inboxLong := &testmsg{"Inbox", store.Flags{}, nil, Message{From: "mjl <mjl@mox.example>", To: "mox <mox@other.example>", Subject: "log", Part: Part{Type: "text/plain", Content: strings.Repeat("line of log output\r\n", 150000)}}, zerom, 0}
+	tdeliver(t, acc, inboxLong)
+	if pmLong := api.ParsedMessage(ctx, inboxLong.ID); len(pmLong.Texts) != 1 || !strings.HasSuffix(pmLong.Texts[0], "[Cut after 2 MB: download the part to see all of it.]\n") {
+		t.Fatalf("long text part not cut with note")
+	}
+
 	pm := api.ParsedMessage(ctx, inboxText.ID)
 	tcompare(t, pm.ViewMode, store.ModeText)
 

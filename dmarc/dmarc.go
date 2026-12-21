@@ -268,13 +268,6 @@ func Verify(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, msgFr
 		result.Reject = record.Policy != PolicyNone
 	}
 
-	// ../rfc/7489:1338
-	result.Status = StatusFail
-	if spfResult == spf.StatusTemperror {
-		result.Status = StatusTemperror
-		result.Reject = false
-	}
-
 	// Below we can do a bunch of publicsuffix lookups. Cache the results, mostly to
 	// reduce log pollution.
 	pubsuffixes := map[dns.Domain]dns.Domain{}
@@ -286,21 +279,33 @@ func Verify(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, msgFr
 		pubsuffixes[name] = r
 		return r
 	}
+	// ../rfc/7489:1319 ../rfc/7489:544
+	spfAligned := spfIdentity != nil && (*spfIdentity == msgFrom || result.Record.ASPF == "r" && pubsuffix(msgFrom) == pubsuffix(*spfIdentity))
 
-	// ../rfc/7489:1319
-	// ../rfc/7489:544
-	if spfResult == spf.StatusPass && spfIdentity != nil && (*spfIdentity == msgFrom || result.Record.ASPF == "r" && pubsuffix(msgFrom) == pubsuffix(*spfIdentity)) {
+	// A temporary error only prevents a reject for an identifier that could have
+	// passed, one aligned with the From domain: a sender could otherwise get around
+	// any p=reject by making the DNS of its own domain fail. ../rfc/7489:1338
+	result.Status = StatusFail
+	if spfResult == spf.StatusTemperror && spfAligned {
+		result.Status = StatusTemperror
+		result.Reject = false
+	}
+
+	if spfResult == spf.StatusPass && spfAligned {
 		result.AlignedSPFPass = true
 	}
 
 	for _, dkimResult := range dkimResults {
+		// ../rfc/7489:511
+		dkimAligned := dkimResult.Sig != nil && (dkimResult.Sig.Domain == msgFrom || result.Record.ADKIM == "r" && pubsuffix(msgFrom) == pubsuffix(dkimResult.Sig.Domain))
 		if dkimResult.Status == dkim.StatusTemperror {
-			result.Reject = false
-			result.Status = StatusTemperror
+			if dkimAligned {
+				result.Reject = false
+				result.Status = StatusTemperror
+			}
 			continue
 		}
-		// ../rfc/7489:511
-		if dkimResult.Status == dkim.StatusPass && dkimResult.Sig != nil && (dkimResult.Sig.Domain == msgFrom || result.Record.ADKIM == "r" && pubsuffix(msgFrom) == pubsuffix(dkimResult.Sig.Domain)) {
+		if dkimResult.Status == dkim.StatusPass && dkimAligned {
 			// ../rfc/7489:535
 			result.AlignedDKIMPass = true
 			break

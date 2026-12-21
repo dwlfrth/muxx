@@ -133,3 +133,19 @@ func testAppend(t *testing.T, uidonly bool) {
 	tclimit.response("no")
 	tclimit.xcodeWord("OVERQUOTA")
 }
+
+// TestAppendTooBig checks that APPEND and REPLACE refuse messages over
+// appendLimit: only the account quota, off by default, limited them before.
+func TestAppendTooBig(t *testing.T) {
+	tc := start(t, false)
+	defer tc.close()
+	tc.login("mjl@mox.example", password0)
+	tc.client.Select("inbox")
+
+	// Synchronizing literal: refused before the client sends it, the connection stays.
+	tc.transactf("bad", "append inbox {%d}", appendLimit+1)
+	tc.xcodeWord("TOOBIG")
+	tc.transactf("bad", "replace 1 inbox {%d}", appendLimit+1)
+	tc.xcodeWord("TOOBIG")
+	tc.transactf("ok", "append inbox {1+}\r\nx")
+}

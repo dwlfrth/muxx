@@ -31,9 +31,16 @@ func TestUTF7(t *testing.T) {
 	check("&Jjo-test&Jjo-", "☺test☺", nil)
 	check("&Jjo-test", "☺test", nil)
 	check("&-", "&", nil)
-	check("&Jjo", "", errUTF7UnfinishedShift)     // missing closing -
-	check("&Jjo-&-", "", errUTF7SuperfluousShift) // shift just after unshift not allowed, should have been a single shift.
-	check("&AGE-", "", errUTF7UnneededShift)      // Just 'a', does not need utf7.
+	check("&Jjo", "", errUTF7UnfinishedShift) // missing closing -
+	// "&-" is a literal "&", also right after an encoded run: "&" must not be encoded,
+	// so this is the only way to write "☺&". Refusing it made such mailboxes
+	// unusable for clients without UTF-8. ../rfc/3501:1057
+	check("&Jjo-&-", "☺&", nil)
+	check("&AOk-&-x", "é&x", nil)
+	check("&ZeVnLA-&-&ip4-", "日本&語", nil)
+	check("a&-&AOk-", "a&é", nil)
+	check("&Jjo-&Jjo-", "", errUTF7SuperfluousShift) // Two encoded runs must be one.
+	check("&AGE-", "", errUTF7UnneededShift)         // Just 'a', does not need utf7.
 	check("&☺-", "", errUTF7Base64)
 	check("&YQ-", "", errUTF7OddSized) // Just a single byte 'a'
 	check("&2AHcNw-", "𐐷", nil)

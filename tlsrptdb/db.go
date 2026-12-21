@@ -12,10 +12,11 @@ import (
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxvar"
+	"github.com/dwlfrth/muxx/reportday"
 )
 
 var (
-	ReportDBTypes = []any{Record{}}
+	ReportDBTypes = []any{Record{}, reportday.ReportDay{}}
 	ReportDB      *bstore.DB
 
 	// Accessed directly by tlsrptsend.

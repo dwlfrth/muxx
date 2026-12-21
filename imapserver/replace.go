@@ -63,6 +63,7 @@ func (c *conn) cmdxReplace(isUID bool, tag, cmd string, p *parser) {
 	// Always allow literal8, for binary extension. ../rfc/4466:486
 	// For utf8, we already consumed the required ~ above.
 	size, synclit := p.xliteralSize(!utf8, false)
+	xcheckAppendSize(size, synclit)
 
 	// Check the request, including old message in database, whether the message fits
 	// in quota. If a non-nil func is returned, an error was found. Calling the

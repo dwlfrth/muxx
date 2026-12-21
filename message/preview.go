@@ -315,16 +315,17 @@ func previewHTML(r io.Reader) (string, error) {
 				return true
 			}
 			// Collapse all kinds of weird whitespace-like characters into a space, except for newline and ignoring carriage return.
-			var s string
+			var sb strings.Builder
 			for _, c := range n.Data {
 				if c == '\r' {
 					continue
 				} else if c == '\t' {
-					s += " "
+					sb.WriteByte(' ')
 				} else {
-					s += string(c)
+					sb.WriteRune(c)
 				}
 			}
+			s := sb.String()
 			s = regexpSpace.ReplaceAllString(s, " ")
 			s = regexpNewline.ReplaceAllString(s, "\n")
 			s = regexpZeroWidth.ReplaceAllString(s, "")

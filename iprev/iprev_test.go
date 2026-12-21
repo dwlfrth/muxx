@@ -13,12 +13,14 @@ import (
 func TestIPRev(t *testing.T) {
 	resolver := dns.MockResolver{
 		PTR: map[string][]string{
-			"10.0.0.1":    {"basic.example."},
-			"10.0.0.4":    {"absent.example.", "b.example."},
-			"10.0.0.5":    {"other.example.", "c.example."},
-			"10.0.0.6":    {"temperror.example.", "d.example."},
-			"10.0.0.7":    {"temperror.example.", "temperror2.example."},
-			"10.0.0.8":    {"other.example."},
+			"10.0.0.1": {"basic.example."},
+			"10.0.0.4": {"absent.example.", "b.example."},
+			"10.0.0.5": {"other.example.", "c.example."},
+			"10.0.0.6": {"temperror.example.", "d.example."},
+			"10.0.0.7": {"temperror.example.", "temperror2.example."},
+			"10.0.0.8": {"other.example."},
+			// Only the 11th name resolves: at most 10 are looked up.
+			"10.0.0.9":    {"other.example.", "other.example.", "other.example.", "other.example.", "other.example.", "other.example.", "other.example.", "other.example.", "other.example.", "other.example.", "late.example."},
 			"2001:db8::1": {"basic6.example."},
 		},
 		A: map[string][]string{
@@ -27,6 +29,7 @@ func TestIPRev(t *testing.T) {
 			"c.example.":          {"10.0.0.5"},
 			"d.example.":          {"10.0.0.6"},
 			"other.example.":      {"10.9.9.9"},
+			"late.example.":       {"10.0.0.9"},
 			"temperror.example.":  {"10.0.0.99"},
 			"temperror2.example.": {"10.0.0.99"},
 		},
@@ -68,6 +71,7 @@ func TestIPRev(t *testing.T) {
 	test("10.0.0.6", StatusPass, "d.example.", "temperror.example.,d.example.", false, nil)
 	test("10.0.0.7", StatusTemperror, "", "temperror.example.,temperror2.example.", false, ErrDNS)
 	test("10.0.0.8", StatusFail, "", "other.example.", false, nil)
+	test("10.0.0.9", StatusFail, "", strings.Repeat("other.example.,", 10)+"late.example.", false, nil)
 	test("2001:db8::1", StatusPass, "basic6.example.", "basic6.example.", false, nil)
 	test("2001:db8::2", StatusPermerror, "", "", false, ErrNoRecord)
 	test("2001:db8::3", StatusTemperror, "", "", false, ErrDNS)

@@ -25,8 +25,8 @@ var _ error = parseErr("")
 
 type parser struct {
 	s        string
-	o        int    // Offset into s.
-	tracked  string // All data consumed, except when "drop" is true. To be set by caller when parsing the value for "b=".
+	o        int             // Offset into s.
+	tracked  strings.Builder // All data consumed, except when "drop" is true. To be set by caller when parsing the value for "b=".
 	drop     bool
 	smtputf8 bool // If set, allow characters > 0x7f.
 }
@@ -41,7 +41,7 @@ func (p *parser) xerrorf(format string, args ...any) {
 
 func (p *parser) track(s string) {
 	if !p.drop {
-		p.tracked += s
+		p.tracked.WriteString(s)
 	}
 }
 
@@ -57,7 +57,7 @@ func (p *parser) xtaken(n int) string {
 }
 
 func (p *parser) xtakefn(ignoreFWS bool, fn func(c rune, i int) bool) string {
-	var r string
+	var r strings.Builder
 	for i, c := range p.s[p.o:] {
 		if !fn(c, i) {
 			switch c {
@@ -65,12 +65,12 @@ func (p *parser) xtakefn(ignoreFWS bool, fn func(c rune, i int) bool) string {
 				continue
 			}
 			p.xtaken(i)
-			return r
+			return r.String()
 		}
-		r += string(c)
+		r.WriteRune(c)
 	}
 	p.xtaken(len(p.s) - p.o)
-	return r
+	return r.String()
 }
 
 func (p *parser) empty() bool {
@@ -84,7 +84,7 @@ func (p *parser) xnonempty() {
 }
 
 func (p *parser) xtakefn1(ignoreFWS bool, fn func(c rune, i int) bool) string {
-	var r string
+	var r strings.Builder
 	p.xnonempty()
 	for i, c := range p.s[p.o:] {
 		if !fn(c, i) {
@@ -96,9 +96,9 @@ func (p *parser) xtakefn1(ignoreFWS bool, fn func(c rune, i int) bool) string {
 				p.xerrorf("expected at least 1 char")
 			}
 			p.xtaken(i)
-			return r
+			return r.String()
 		}
-		r += string(c)
+		r.WriteRune(c)
 	}
 	return p.xtaken(len(p.s) - p.o)
 }
@@ -164,10 +164,10 @@ func (p *parser) xalgorithm() (string, string) {
 // ../rfc/6376:1021
 // ../rfc/6376:1076
 func (p *parser) xbase64() []byte {
-	s := ""
+	var s strings.Builder
 	p.xtakefn(false, func(c rune, i int) bool {
 		if isalphadigit(c) || c == '+' || c == '/' || c == '=' {
-			s += string(c)
+			s.WriteRune(c)
 			return true
 		}
 		if c == ' ' || c == '\t' {
@@ -182,7 +182,7 @@ func (p *parser) xbase64() []byte {
 		}
 		return false
 	})
-	buf, err := base64.StdEncoding.DecodeString(s)
+	buf, err := base64.StdEncoding.DecodeString(s.String())
 	if err != nil {
 		p.xerrorf("decoding base64: %v", err)
 	}
@@ -287,13 +287,13 @@ func (p *parser) xlocalpart() smtp.Localpart {
 
 func (p *parser) xquotedString() string {
 	p.xtake(`"`)
-	var s string
+	var s strings.Builder
 	var esc bool
 	for {
 		c := p.xchar()
 		if esc {
 			if c >= ' ' && c < 0x7f {
-				s += string(c)
+				s.WriteRune(c)
 				esc = false
 				continue
 			}
@@ -304,10 +304,10 @@ func (p *parser) xquotedString() string {
 			continue
 		}
 		if c == '"' {
-			return s
+			return s.String()
 		}
 		if c >= ' ' && c < 0x7f && c != '\\' && c != '"' || (c > 0x7f && p.smtputf8) {
-			s += string(c)
+			s.WriteRune(c)
 			continue
 		}
 		p.xerrorf("invalid localpart, invalid character %c", c)

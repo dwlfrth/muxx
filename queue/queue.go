@@ -425,44 +425,45 @@ type Filter struct {
 	Transport   *string
 }
 
+// filterTime filters q on field being before ("<") or after (">") a time
+// relative to now: "now" or a duration, negative for the past.
+func filterTime[T any](q *bstore.Query[T], field, s string) error {
+	orig := s
+	before := strings.HasPrefix(s, "<")
+	if !before && !strings.HasPrefix(s, ">") {
+		return fmt.Errorf(`must start with "<" for before or ">" for after a duration`)
+	}
+	s = strings.TrimSpace(s[1:])
+	t := time.Now()
+	if s != "now" {
+		d, err := time.ParseDuration(s)
+		if err != nil {
+			return fmt.Errorf("parsing duration %q: %v", orig, err)
+		}
+		t = t.Add(d)
+	}
+	if before {
+		q.FilterLess(field, t)
+	} else {
+		q.FilterGreater(field, t)
+	}
+	return nil
+}
+
 func (f Filter) apply(q *bstore.Query[Msg]) error {
 	if len(f.IDs) > 0 {
 		q.FilterIDs(f.IDs)
-	}
-	applyTime := func(field string, s string) error {
-		orig := s
-		var before bool
-		if strings.HasPrefix(s, "<") {
-			before = true
-		} else if !strings.HasPrefix(s, ">") {
-			return fmt.Errorf(`must start with "<" for before or ">" for after a duration`)
-		}
-		s = strings.TrimSpace(s[1:])
-		var t time.Time
-		if s == "now" {
-			t = time.Now()
-		} else if d, err := time.ParseDuration(s); err != nil {
-			return fmt.Errorf("parsing duration %q: %v", orig, err)
-		} else {
-			t = time.Now().Add(d)
-		}
-		if before {
-			q.FilterLess(field, t)
-		} else {
-			q.FilterGreater(field, t)
-		}
-		return nil
 	}
 	if f.Hold != nil {
 		q.FilterEqual("Hold", *f.Hold)
 	}
 	if f.Submitted != "" {
-		if err := applyTime("Queued", f.Submitted); err != nil {
+		if err := filterTime(q, "Queued", f.Submitted); err != nil {
 			return fmt.Errorf("applying filter for submitted: %v", err)
 		}
 	}
 	if f.NextAttempt != "" {
-		if err := applyTime("NextAttempt", f.NextAttempt); err != nil {
+		if err := filterTime(q, "NextAttempt", f.NextAttempt); err != nil {
 			return fmt.Errorf("applying filter for next attempt: %v", err)
 		}
 	}
@@ -979,37 +980,13 @@ func (f RetiredFilter) apply(q *bstore.Query[MsgRetired]) error {
 	if len(f.IDs) > 0 {
 		q.FilterIDs(f.IDs)
 	}
-	applyTime := func(field string, s string) error {
-		orig := s
-		var before bool
-		if strings.HasPrefix(s, "<") {
-			before = true
-		} else if !strings.HasPrefix(s, ">") {
-			return fmt.Errorf(`must start with "<" for before or ">" for after a duration`)
-		}
-		s = strings.TrimSpace(s[1:])
-		var t time.Time
-		if s == "now" {
-			t = time.Now()
-		} else if d, err := time.ParseDuration(s); err != nil {
-			return fmt.Errorf("parsing duration %q: %v", orig, err)
-		} else {
-			t = time.Now().Add(d)
-		}
-		if before {
-			q.FilterLess(field, t)
-		} else {
-			q.FilterGreater(field, t)
-		}
-		return nil
-	}
 	if f.Submitted != "" {
-		if err := applyTime("Queued", f.Submitted); err != nil {
+		if err := filterTime(q, "Queued", f.Submitted); err != nil {
 			return fmt.Errorf("applying filter for submitted: %v", err)
 		}
 	}
 	if f.LastActivity != "" {
-		if err := applyTime("LastActivity", f.LastActivity); err != nil {
+		if err := filterTime(q, "LastActivity", f.LastActivity); err != nil {
 			return fmt.Errorf("applying filter for last activity: %v", err)
 		}
 	}

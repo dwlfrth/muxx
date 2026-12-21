@@ -231,8 +231,13 @@ func TestReputation(t *testing.T) {
 		message(true, 1, "host.othersite.example", "", "a@remote.example", "mjl@local.example", store.ValidationStrict, []string{"remote.example"}, true, true, "10.0.0.1"), // other localpart
 		message(true, 1, "host.othersite.example", "", "a@remote.example", "mjl@local.example", store.ValidationStrict, []string{"remote.example"}, true, true, "10.0.0.1"), // other localpart
 	}
-	m = message(false, 0, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.10.0.1")
+	m = message(false, 0, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationStrict, []string{}, false, false, "10.10.0.1")
 	check(m, msgs, xfalse, true, methodMsgtoFull)
+
+	// Same, but the From address is not validated: anyone can put it in From, so
+	// having sent to it says nothing, and the domain's validated spam decides.
+	m = message(false, 0, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.10.0.1")
+	check(m, msgs, xtrue, true, methodMsgfromDomain)
 
 	// Other messages in same domain, inconclusive.
 	msgs = []store.Message{
