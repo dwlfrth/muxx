@@ -523,3 +523,43 @@ func TestRemove(t *testing.T) {
 	tcheck(t, err, "checking for account removals")
 	tcompare(t, exists, false)
 }
+
+// TestJunkFilterWords checks that a message's words are read without the junk
+// filter's database, which other deliveries to the account wait for.
+func TestJunkFilterWords(t *testing.T) {
+	log := mlog.New("store", nil)
+	os.RemoveAll("../testdata/store/data")
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/store/mox.conf")
+	mox.MustLoadConfig(true, false)
+	err := Init(ctxbg)
+	tcheck(t, err, "init")
+	defer func() {
+		err := Close()
+		tcheck(t, err, "close")
+	}()
+	defer Switchboard()()
+	acc, err := OpenAccount(log, "mjl", false)
+	tcheck(t, err, "open account")
+	defer func() {
+		err = acc.Close()
+		tcheck(t, err, "closing account")
+		acc.WaitClosed()
+	}()
+
+	// Another delivery holds the database.
+	jf, _, err := acc.OpenJunkFilter(ctxbg, log)
+	tcheck(t, err, "open junk filter")
+	defer jf.Close()
+
+	msg := "Subject: hello\r\n\r\nquarterly meeting agenda\r\n"
+	t0 := time.Now()
+	words, err := acc.JunkFilterWords(log, strings.NewReader(msg), int64(len(msg)))
+	tcheck(t, err, "junk filter words")
+	// The account's filter uses pairs of words.
+	if _, ok := words["quarterly meeting"]; !ok {
+		t.Fatalf("words %v, expected quarterly meeting", words)
+	}
+	if d := time.Since(t0); d > time.Second {
+		t.Fatalf("reading words took %v, waiting for the database", d)
+	}
+}

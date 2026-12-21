@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -38,16 +39,33 @@ func (a *Account) OpenJunkFilter(ctx context.Context, log mlog.Log) (*junk.Filte
 		return nil, jf, ErrNoJunkFilter
 	}
 
-	basePath := mox.DataDirPath("accounts")
-	dbPath := filepath.Join(basePath, a.Name, "junkfilter.db")
-	bloomPath := filepath.Join(basePath, a.Name, "junkfilter.bloom")
-
+	dbPath, bloomPath := a.junkFilterPaths()
 	if _, xerr := os.Stat(dbPath); xerr != nil && os.IsNotExist(xerr) {
 		f, err := junk.NewFilter(ctx, log, jf.Params, dbPath, bloomPath)
 		return f, jf, err
 	}
 	f, err := junk.OpenFilter(ctx, log, jf.Params, dbPath, bloomPath, false)
 	return f, jf, err
+}
+
+func (a *Account) junkFilterPaths() (dbPath, bloomPath string) {
+	basePath := filepath.Join(mox.DataDirPath("accounts"), a.Name)
+	return filepath.Join(basePath, "junkfilter.db"), filepath.Join(basePath, "junkfilter.bloom")
+}
+
+// JunkFilterWords returns the words of the message in r that the account's junk
+// filter classifies by, without opening the filter's database: see
+// junk.MessageWords. ErrNoJunkFilter is returned if the account has none.
+func (a *Account) JunkFilterWords(log mlog.Log, r io.ReaderAt, size int64) (map[string]struct{}, error) {
+	conf, ok := a.Conf()
+	if !ok {
+		return nil, ErrAccountUnknown
+	}
+	if conf.JunkFilter == nil {
+		return nil, ErrNoJunkFilter
+	}
+	_, bloomPath := a.junkFilterPaths()
+	return junk.MessageWords(log, conf.JunkFilter.Params, bloomPath, r, size)
 }
 
 func (a *Account) ensureJunkFilter(ctx context.Context, log mlog.Log, jfOpt *junk.Filter) (jf *junk.Filter, opened bool, err error) {

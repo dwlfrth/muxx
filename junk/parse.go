@@ -7,8 +7,10 @@ package junk
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"net/textproto"
 	"os"
 	"strings"
 	"unicode"
@@ -18,6 +20,7 @@ import (
 	"go.etcd.io/bbolt"
 
 	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/mlog"
 )
 
 func (f *Filter) tokenizeMail(path string) (bool, map[string]struct{}, error) {
@@ -38,8 +41,50 @@ func (f *Filter) tokenizeMail(path string) (bool, map[string]struct{}, error) {
 	return true, words, err
 }
 
+// maxParseText is how much text of a message ParseMessage keeps all words of,
+// for all its parts together. Each distinct word is kept in memory: the whole of
+// a 100 MB message of distinct words took 1.6 GB. Past it, only words the filter
+// already knows are kept: they are all it classifies by, so text at the start
+// cannot hide the rest, and they are limited by what it was trained on.
+const maxParseText = 1024 * 1024
+
+// textBudget reads from r until the filter's budget of text is used.
+type textBudget struct {
+	r io.Reader
+	f *Filter
+}
+
+func (t textBudget) Read(buf []byte) (int, error) {
+	left := maxParseText - t.f.textRead
+	if left <= 0 {
+		return 0, io.EOF
+	}
+	if int64(len(buf)) > left {
+		buf = buf[:left]
+	}
+	n, err := t.r.Read(buf)
+	t.f.textRead += int64(n)
+	return n, err
+}
+
+// MessageWords returns the words of the message in r, as ParseMessage. It does not
+// need the filter's database, so a large message can be read before opening it,
+// without keeping others waiting for it. bloomPath is the filter's file of known
+// words. A message with an invalid Content-Type returns message.ErrBadContentType.
+func MessageWords(log mlog.Log, params Params, bloomPath string, r io.ReaderAt, size int64) (map[string]struct{}, error) {
+	m, err := message.EnsurePart(log.Logger, false, r, size)
+	if errors.Is(err, message.ErrBadContentType) {
+		return nil, err
+	}
+	f := &Filter{Params: params, log: log, bloomPath: bloomPath}
+	return f.ParseMessage(m)
+}
+
 // ParseMessage reads a mail and returns a map with words.
 func (f *Filter) ParseMessage(p message.Part) (map[string]struct{}, error) {
+	// Reset first: a filter is reused for many messages, and header words count
+	// as read within the budget.
+	f.textRead = 0
 	metaWords := map[string]struct{}{}
 	textWords := map[string]struct{}{}
 	htmlWords := map[string]struct{}{}
@@ -74,7 +119,7 @@ func (f *Filter) ParseMessage(p message.Part) (map[string]struct{}, error) {
 		}
 	}
 
-	if err := f.mailParse(p, metaWords, textWords, htmlWords); err != nil {
+	if err := f.mailParse(p, hdrs, metaWords, textWords, htmlWords); err != nil {
 		return nil, fmt.Errorf("parsing message: %w", err)
 	}
 
@@ -89,32 +134,65 @@ func (f *Filter) ParseMessage(p message.Part) (map[string]struct{}, error) {
 }
 
 // mailParse looks through the mail for the first text and html parts, and tokenizes their words.
-func (f *Filter) mailParse(p message.Part, metaWords, textWords, htmlWords map[string]struct{}) error {
+// hdrs is the header of p, for the top-level part only.
+func (f *Filter) mailParse(p message.Part, hdrs textproto.MIMEHeader, metaWords, textWords, htmlWords map[string]struct{}) error {
+	if f.textRead >= maxParseText && !f.knownWords() {
+		return nil
+	}
 	ct := p.MediaType + "/" + p.MediaSubType
 
 	if ct == "TEXT/HTML" {
-		err := f.tokenizeHTML(p.ReaderUTF8OrBinary(), metaWords, htmlWords)
-		// log.Printf("html parsed, words %v", htmlWords)
-		return err
+		return f.tokenizePart(p.ReaderUTF8OrBinary(), true, metaWords, htmlWords)
 	}
-	if ct == "" || strings.HasPrefix(ct, "TEXT/") {
-		err := f.tokenizeText(p.ReaderUTF8OrBinary(), textWords)
-		// log.Printf("text parsed, words %v", textWords)
-		return err
+	// Without Content-Type, a part is text/plain (RFC 2045, section 5.2).
+	if ct == "/" || strings.HasPrefix(ct, "TEXT/") {
+		return f.tokenizePart(p.ReaderUTF8OrBinary(), false, metaWords, textWords)
+	}
+	// A message that could not be parsed is a single application/octet-stream part.
+	// Its body is read as text, so a message made to fail parsing does not hide its
+	// words.
+	if ct == "APPLICATION/OCTET-STREAM" && hdrs != nil {
+		hct := strings.ToLower(strings.TrimSpace(hdrs.Get("Content-Type")))
+		if hct == "" || strings.HasPrefix(hct, "text/") || strings.HasPrefix(hct, "multipart/") || strings.HasPrefix(hct, "message/") {
+			return f.tokenizePart(p.RawReader(), false, metaWords, textWords)
+		}
 	}
 	if p.Message != nil {
 		// Nested message, happens for forwarding.
 		if err := p.SetMessageReaderAt(); err != nil {
 			return fmt.Errorf("setting reader on nested message: %w", err)
 		}
-		return f.mailParse(*p.Message, metaWords, textWords, htmlWords)
+		return f.mailParse(*p.Message, nil, metaWords, textWords, htmlWords)
 	}
 	for _, sp := range p.Parts {
-		if err := f.mailParse(sp, metaWords, textWords, htmlWords); err != nil {
+		if err := f.mailParse(sp, nil, metaWords, textWords, htmlWords); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// tokenizePart adds the words of the text in r: all words until the budget is
+// used, known words after it. After the budget, HTML is read as text: the HTML
+// tokenizer holds a whole text token in memory.
+func (f *Filter) tokenizePart(r io.Reader, isHTML bool, metaWords, words map[string]struct{}) error {
+	var err error
+	if isHTML {
+		err = f.tokenizeHTML(textBudget{r, f}, metaWords, words)
+	} else {
+		err = f.tokenizeText(textBudget{r, f}, words)
+	}
+	if err != nil || f.textRead < maxParseText || !f.knownWords() {
+		return err
+	}
+	return f.tokenizeText(r, words)
+}
+
+// knownWords loads the bloom filter of known words, for reading past the budget.
+// Without one, nothing is read past the budget. It is read without lock: a
+// training writing it at the same time only adds bits.
+func (f *Filter) knownWords() bool {
+	return f.bloomPath != "" && f.ensureBloom() == nil
 }
 
 func looksRandom(s string) bool {
@@ -171,6 +249,9 @@ func (f *Filter) tokenizeText(r io.Reader, words map[string]struct{}) error {
 
 	wordAdd := func(s string) {
 		if len(s) > bbolt.MaxKeySize {
+			return
+		}
+		if f.textRead >= maxParseText && (f.bloom == nil || !f.bloom.Has(s)) {
 			return
 		}
 		words[s] = struct{}{}
@@ -238,7 +319,8 @@ func (f *Filter) tokenizeText(r io.Reader, words map[string]struct{}) error {
 		}
 		if !unicode.IsLetter(c) && !unicode.IsDigit(c) && (c != '\'' || b.Len() > 0 && peekLetter()) {
 			add()
-		} else {
+		} else if b.Len() <= bbolt.MaxKeySize {
+			// Longer words are not kept, see wordAdd.
 			b.WriteRune(unicode.ToLower(c))
 		}
 	}
