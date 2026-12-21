@@ -29,4 +29,10 @@ func TestFrom(t *testing.T) {
 	check("From: attacker@evil.example\nFrom: ceo@bank.example\n", "", errFromHeaders)
 	check("From: ceo@bank.example\nFrom: attacker@evil.example\n", "", errFromHeaders)
 	check("From: mjl@mox.example\nFrom: mjl@mox.example\n", "", errFromHeaders)
+
+	// Whitespace before the colon is still a From header in the obsolete syntax.
+	// ../rfc/5322:1993
+	check("From : ceo@bank.example\nFrom: attacker@evil.example\n", "", errFromHeaders)
+	check("From\t: ceo@bank.example\nFrom: attacker@evil.example\n", "", errFromHeaders)
+	check("from : mjl@mox.example\n", "mjl@mox.example", nil)
 }
