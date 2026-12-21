@@ -269,6 +269,188 @@ not real.
   memory, and one unauthenticated 300 MB request took a server from 41 MB to
   1.37 GB. The read deadline reaches the connection through
   `loggingWriter.Unwrap`.
+- 2026-12-19: limits on what an incoming message costs, after a sweep of every
+  path a received message takes found 10 to 136 times its size in memory, and
+  minutes of CPU:
+  - The message parser (`message/part.go`) refuses headers over 256 KB
+    (`MaxHeaderSize`, Exchange Online's limit), more than 1000 parts, and
+    encoded embedded messages over 20 MB decoded. Such a message is stored
+    as a single part, and counted in `mox_store_parse_limit_hit_total`.
+  - SMTP refuses at DATA a message whose header is over 224 KB, for delivery and
+    submission alike. That leaves room for the headers muxx adds before
+    storing.
+  - The junk filter reads the first 1 MB of a message's text, for all its parts
+    together. Qualified 2026-12-20: past it, only words the filter already
+    knows are kept, as 1 MB of padding before the spam hid it (see below).
+  - The webmail does not render HTML parts over 10 MB; they can still be
+    downloaded.
+  - Values that were built one character at a time are now built in linear
+    time. Before, a 1 MB run of text in an HTML part took 40 s to preview.
+  Messages stored before these limits keep their parsed structure:
+  `MessageParseVersion` is not bumped, since that would reparse every message
+  of every account.
+- 2026-12-20: limits from a security audit of the same paths, the whole
+  codebase:
+  - IMAP APPEND and REPLACE take messages up to 100 MB, the SMTP default
+    (`appendLimit`, advertised as `APPENDLIMIT`), and the web import skips
+    larger messages while copying them: only the account quota limited them,
+    which is off by default. The import reads a line longer than 1 MB in
+    pieces (`store.CopyImportMessage`, and the mbox reader): it read each
+    line whole, and a zip of under 1 MB holding one line of 512 MB took
+    1.67 GB. Refusing such lines
+    instead made a whole import fail on one attachment encoded without line
+    breaks.
+  - DMARC reports are stored up to 10,000 records each and 100 per day per
+    sending organizational domain (`dmarcdb.AddReport`): anyone whose domain
+    passes DMARC can send them, and they are stored outside any quota. Their
+    metric labels only take known values, others count as `other`: one report
+    added 120,000 metric series.
+  - TLS reports with negative counts no longer make the metrics panic, which
+    dropped the connection and kept the message from being delivered. They are
+    stored up to 100 policies and 1000 failure details each, once per domain
+    they name (a copy per policy made a report of N policies take N times its
+    20 MB), and 100 per day per sending organizational domain.
+  - A report over a limit is logged at info, not as an error, as the sender
+    chooses it, and delivered to the mailbox unread.
+  - The DKIM error reason in Authentication-Results is cut at 100 bytes, and
+    quoted values there lose control characters: the error quotes the rest of
+    the sender's signature, a 9 KB one made a header line too long to parse,
+    and the stored message became a single part.
+  - Delivery refuses a message without exactly one From address muxx can parse,
+    and one repeating a header that may appear only once (Date, From, Sender,
+    Reply-To, To, Cc, Bcc, Message-ID, In-Reply-To, References, Subject,
+    Content-Type, Content-Transfer-Encoding), with 550 5.6.0, as submission
+    already did for From and as Gmail does. DMARC was skipped for them, while
+    clients still showed an address: two From headers, or `ceo@bank.example.`
+    with a trailing dot, delivered a forged sender of a `p=reject` domain to
+    the Inbox. And DKIM signs the last instance of a header while muxx shows
+    the first, so a Subject added above a signed message was shown as signed.
+  - `WebhookInternalHosts` also takes `host:port`: a host alone is open on every
+    port to every account's webhooks.
+  - Ways to hide a message's words from muxx's own junk filter (without rspamd,
+    or while it is unreachable), each measured turning spam at 1.000 into 0.500,
+    an accept: 1 MB of unknown words before the text clients show, now read past
+    by keeping only known words, which costs about 3 s of CPU per 95 MB message;
+    a message muxx cannot parse (a line over 8 KB, a missing closing boundary,
+    over 1000 parts), now read as raw text; and no Content-Type, now read as
+    `text/plain`. The parser reads lines over 8 KB in pieces, except when
+    strict, instead of storing the message as a single attachment.
+  - The junk filter reads a message's words before opening its database:
+    deliveries to an account wait for it at most 5 seconds, and 28 large
+    messages from one address made 1 to 6 of 20 ordinary ones get a temporary
+    error.
+  - The web pages show bidi overrides, embeddings and isolates (U+202A–U+202E,
+    U+2066–U+2069) in text as U+FFFD (`formatText` in `lib.ts`), and downloads
+    and the attachments zip name files with `_` for them: an attachment named
+    `invoice` U+202E `fdp.exe` was shown as `invoiceexe.pdf`. The marks
+    (U+200E, U+200F, U+061C), which right-to-left text needs, are kept: they
+    cannot reverse Latin text. Message bodies in the text views show U+FFFD
+    for them too; stored messages are unchanged.
+  Left as is: anyone with a domain can send DMARC and TLS reports about our
+  domains, as the RFCs intend; the webmail's HTML sanitizer lets some things
+  through (`href=" javascript:"`, `srcdoc`), which the sandbox and CSP of
+  every message view block; no limit on all connections together or on a
+  connection's lifetime (30 per address, 90 per /26 or /48, 270 per /21 or /32;
+  about 76 KB each); and a temporary error for one of several recipients
+  becomes a delivery failure notice to the sender, not a retry, as the
+  alternative is duplicates.
+- 2026-12-20: from a second audit of every path an incoming message takes:
+  - A header line ending exactly where the parser cuts a long line into
+    pieces (8191 or 8192 bytes, or a multiple of 8192) no longer ends the
+    header: muxx saw one From and no Content-Type where clients saw a second
+    From, which got around the refusal of repeated headers.
+  - Reports are stored up to a limit per UTC day for all senders together:
+    100,000 DMARC records and 1,000 TLS reports (`reportday`, shared by
+    both; a TLS report counts once per domain it is stored for). They are
+    kept forever and anyone can register domains, so the limits per sender
+    did not bound the total. A flood can keep that day's legitimate reports
+    out of the database; they are still delivered to the mailbox.
+  - An incoming DSN matches only messages its account sent: another account's
+    address with the same FromID got that account's webhook with the message's
+    details, and suppressed its recipient.
+  - A message for unknown users only is refused before SPF and DKIM, which
+    cost DNS lookups and hashes of the whole body.
+  - Aliases take only a validated From (aligned SPF or DKIM, or DMARC pass) as
+    a member's: a forged member address posted to members-only aliases, and
+    kept the message from that member.
+  - A message with the Message-ID of an existing one joins its thread only
+    with the same subject, as for references: anyone could add a message to a
+    thread, marked read if the thread was muted.
+  Left as is: a faked DSN from someone who knows a bounce address can
+  suppress that recipient, as with any bounce address scheme; a sender whose
+  domain passes SPF can learn which addresses exist from per-recipient
+  errors; and each message to a bounce address adds a result to the sent
+  message's record, which the delivery rate limits bound.
+- 2026-12-20: from a third audit of the same paths, by fuzzing, differential
+  parsing and failure injection:
+  - A DNS temporary error only keeps DMARC from rejecting for an identifier
+    aligned with the From domain (`dmarc.Verify`): a MAIL FROM or DKIM
+    signature at the sender's own domain, whose DNS it made fail, turned off
+    `p=reject` for any From domain. From mox.
+  - A header name with whitespace before the colon (`From : x`) counts as
+    that header, as in RFC 5322's obsolete syntax and in DKIM: it was kept
+    under another name, so a second From hidden that way got past the
+    refusal of repeated headers.
+  - Authentication-Results lists at most `dkim.MaxVerify` DKIM signatures
+    that failed to parse or that policy refused, and counts the rest: each
+    cost the sender nothing, and 1,700 of them made the stored header too
+    large to parse.
+  Left as is: display names that look like an address, and lookalike
+  domains, which DMARC evaluates as the domains they are.
+- 2026-12-21: reviews cover all the code on the paths a change or topic
+  touches, whether it came from mox or not: since the fork, mox's code is
+  muxx's to fix. The reviews up to this date looked at muxx's changes and the
+  code they called, which left mox's code on the same paths unreviewed.
+- 2026-12-21: from the first such review, of incoming mail, all from mox:
+  - A From address the account wrote to, or a From domain with a good
+    history, makes a message a known sender only when the From is validated
+    (aligned SPF or DKIM, or DMARC pass), as with rspamd: anyone can put such
+    an address in From, which skipped the DNSBLs and the junk filter for any
+    domain without a DMARC reject policy. Mail from such senders that does
+    not validate now goes through the junk filter like a new sender's.
+  - Recipients of one incoming message that go to the same place are
+    delivered once: the same address, the same account address or alias
+    with another catchall suffix, or addresses that all go to a domain's
+    catchall destination (for submission, only the same address). A
+    message could name an address up to 1,000 times, or 1,000 made-up
+    addresses at a catchall domain, each analyzed and stored: 50 times a
+    4 MB message took 9.6 s and stored 50 copies. The copy names the first
+    of them as recipient (`Delivered-To`, the Received `for`, the webhook's
+    `RcptTo`); To and Cc still list them all.
+  - SPF's `redirect=` counts toward the limit of 10 DNS lookups, as RFC 7208
+    says: a record redirecting to itself recursed until the stack overflowed,
+    a fatal error that ended the process, for any sender at the second RCPT
+    TO or after DATA.
+  - DKIM hashes a message's headers in linear time: the lists of headers by
+    name were built by prepending, and 50,000 headers with one name, within
+    the header limit, took 16.5 s per signature, for up to 10 signatures.
+  - An incoming DSN's delivery-status part is parsed up to 64 KB
+    (`dsn.MaxDecodeSize`): every recipient block was parsed and kept, 611 MB
+    for one of 50 MB, inside a write to the queue database.
+  - Lookups of names the sender's DNS lists stop after 10: the addresses of
+    PTR names for SPF's `%{p}` macro, as for the `ptr` mechanism, for the
+    reverse-DNS check of each message (`iprev`), and the MX hosts of the
+    MAIL FROM domain. A domain whose first 10 MX hosts have no address is
+    refused as not accepting mail.
+  - SPF looks up no explanation for a failure inside an `include`: the
+    include uses only a pass, so the lookups were for text thrown away.
+  - The hidden `readmessages` command is removed: a performance test from
+    mox that nothing used, whose reading loop copied the thread upgrade's in
+    `store/threads.go`.
+  - DMARC and TLS reports are stored up to 10 MB each, as JSON, and 100 MB
+    per UTC day for all senders together (`reportday`). The limits counted
+    reports and records only: one report with a 15 MB field, a few KB
+    compressed in the mail, took 45 MB of database, 4.5 GB a day per
+    sender. A DMARC report of the 10,000 records allowed is about 5 MB.
+  - The webmail shows a text part up to 2 MB, and a bounce's delivery-status
+    parts up to 1 MB, then cuts them with a note: past the limit, the message
+    could not be opened at all.
+  - Left as is: a ruleset's `MsgFromRegexp` matches the From address without
+    validation, as in mox; its description now says so. Requiring validation
+    would quietly stop matching for existing rulesets. A forged From only
+    picks the mailbox, or with `AcceptRejectsToMailbox` turns a refusal into
+    delivery there; the options that skip spam checks need a validated
+    domain.
 
 ## Authentication decisions
 
