@@ -39,7 +39,7 @@ func testStatus(t *testing.T, uidonly bool) {
 			imapclient.StatusDeleted:     0,
 			imapclient.StatusSize:        0,
 			imapclient.StatusRecent:      0,
-			imapclient.StatusAppendLimit: 0,
+			imapclient.StatusAppendLimit: appendLimit,
 		},
 	})
 
@@ -56,7 +56,7 @@ func testStatus(t *testing.T, uidonly bool) {
 			imapclient.StatusDeleted:     0,
 			imapclient.StatusSize:        4,
 			imapclient.StatusRecent:      0,
-			imapclient.StatusAppendLimit: 0,
+			imapclient.StatusAppendLimit: appendLimit,
 		},
 	})
 
@@ -72,7 +72,7 @@ func testStatus(t *testing.T, uidonly bool) {
 			imapclient.StatusDeleted:     1,
 			imapclient.StatusSize:        4,
 			imapclient.StatusRecent:      0,
-			imapclient.StatusAppendLimit: 0,
+			imapclient.StatusAppendLimit: appendLimit,
 		},
 	})
 

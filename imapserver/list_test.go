@@ -117,7 +117,7 @@ func testListExtended(t *testing.T, uidonly bool) {
 			imapclient.StatusDeleted:     0,
 			imapclient.StatusSize:        0,
 			imapclient.StatusRecent:      0,
-			imapclient.StatusAppendLimit: 0,
+			imapclient.StatusAppendLimit: appendLimit,
 		}
 		return imapclient.UntaggedStatus{Mailbox: name, Attrs: attrs}
 	}
