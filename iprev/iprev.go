@@ -69,7 +69,12 @@ func Lookup(ctx context.Context, resolver dns.Resolver, ip net.IP) (rstatus Stat
 
 	var lastErr error
 	authentic = result.Authentic
-	for _, rname := range revNames {
+	for i, rname := range revNames {
+		// At most 10 names are looked up: the PTR records are the sender's, and can name
+		// hundreds, for each message.
+		if i >= 10 {
+			break
+		}
 		ips, result, err := dns.WithPackage(resolver, "iprev").LookupIP(ctx, "ip", rname)
 		authentic = authentic && result.Authentic
 		if slices.ContainsFunc(ips, ip.Equal) {
