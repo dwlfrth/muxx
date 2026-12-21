@@ -28,9 +28,14 @@ import (
 // to this message.
 func assignThread(log mlog.Log, tx *bstore.Tx, m *Message, part *message.Part) error {
 	if m.MessageID != "" {
-		// Match against existing different message with same Message-ID.
+		// Match against existing different message with same Message-ID. With the same
+		// subject too, as for references: anyone can send a message with the Message-ID
+		// of another, it would join that thread, and be marked read if it is muted.
 		q := bstore.QueryTx[Message](tx)
 		q.FilterNonzero(Message{MessageID: m.MessageID})
+		if !m.DSN {
+			q.FilterEqual("SubjectBase", m.SubjectBase)
+		}
 		q.FilterEqual("Expunged", false)
 		q.FilterNotEqual("ID", m.ID)
 		q.FilterNotEqual("ThreadID", int64(0))
@@ -277,6 +282,9 @@ func (a *Account) AssignThreads(ctx context.Context, log mlog.Log, txOpt *bstore
 			// its threadid, or it may end up in pending and we resolve it when we need to.
 			q := bstore.QueryTx[Message](tx)
 			q.FilterNonzero(Message{MessageID: m.MessageID})
+			if !m.DSN {
+				q.FilterEqual("SubjectBase", m.SubjectBase) // As in assignThread.
+			}
 			q.FilterEqual("Expunged", false)
 			q.FilterLess("ID", m.ID)
 			q.SortAsc("ID")

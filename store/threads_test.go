@@ -118,6 +118,11 @@ func TestThreadingUpgrade(t *testing.T) {
 
 	j0 := deliver(now, "Message-ID: <j0@localhost>\nReferences: <>\nSubject: empty id in references\n\ntest\n", 0)
 
+	// Same Message-ID as an existing message but another subject: anyone can send
+	// it, it does not join that thread.
+	k0 := deliver(now, "Message-ID: <k0@localhost>\nSubject: original\n\ntest\n", 0)
+	k1 := deliver(now, "Message-ID: <k0@localhost>\nSubject: injected\n\ntest\n", 0)
+
 	dbpath := acc.DBPath
 	err = acc.Close()
 	tcheck(t, err, "close account")
@@ -213,4 +218,6 @@ func TestThreadingUpgrade(t *testing.T) {
 	check(i3.ID, i1.ID, []int64{i0.ID, i1.ID}, true)
 
 	check(j0.ID, j0.ID, nil, false)
+	check(k0.ID, k0.ID, nil, false)
+	check(k1.ID, k1.ID, nil, false)
 }
