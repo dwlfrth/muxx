@@ -224,7 +224,9 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 		}()
 	}
 
-	deliverctx, delivercancel := context.WithTimeout(context.Background(), time.Duration(60+size/(1024*1024))*time.Second)
+	// As for direct delivery. smtpclient closes the connection at the deadline, so it
+	// must allow a large message over a slow link.
+	deliverctx, delivercancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer delivercancel()
 	rcpts := make([]string, len(msgs))
 	for i, m := range msgs {

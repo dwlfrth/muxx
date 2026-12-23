@@ -254,6 +254,8 @@ type Opts struct {
 // returned on which eventually Close must be called. Otherwise an error is
 // returned and the caller is responsible for closing the connection.
 //
+// If ctx is done before the session is set up, the connection is closed.
+//
 // Connecting to the correct host for delivery can be done using the Gather
 // functions, and with Dial. The queue managing outgoing messages typically decides
 // which host to deliver to, taking multiple MX records with preferences, other DNS
@@ -335,13 +337,42 @@ func New(ctx context.Context, elog *slog.Logger, conn net.Conn, tlsMode TLSMode,
 	c.r = bufio.NewReader(c.tr)
 	// We use a single write timeout of 30 seconds.
 	// todo future: use different timeouts ../rfc/5321:3610
-	c.tw = moxio.NewTraceWriter(c.log, "LC: ", timeoutWriter{c.conn, 30 * time.Second, c.log})
+	c.tw = moxio.NewTraceWriter(c.log, "LC: ", timeoutWriter{c.conn, writeTimeout, c.log})
 	c.w = bufio.NewWriter(c.tw)
 
-	if err := c.hello(ctx, tlsMode, ehloHostname, opts.Auth); err != nil {
-		return nil, err
+	stop := closeOnDone(ctx, conn)
+	err := c.hello(ctx, tlsMode, ehloHostname, opts.Auth)
+	if !stop() && err == nil {
+		err = c.botchf(0, "", "", nil, "connection closed") // withCtxErr adds why.
+	}
+	if err != nil {
+		return nil, withCtxErr(ctx, err)
 	}
 	return c, nil
+}
+
+// closeOnDone closes conn when ctx is done, until stop is called. Reads and
+// writes only have a deadline each, so a server sending a line every 29 seconds
+// would otherwise keep a call going beyond its context.
+func closeOnDone(ctx context.Context, conn net.Conn) (stop func() bool) {
+	return context.AfterFunc(ctx, func() { conn.Close() })
+}
+
+// withCtxErr adds ctx's error to err if ctx is done, as the error is then likely
+// from the connection closed by closeOnDone.
+func withCtxErr(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() == nil {
+		return err
+	}
+	if cerr, ok := err.(Error); ok {
+		if cerr.Err == nil {
+			cerr.Err = ctx.Err()
+		} else {
+			cerr.Err = fmt.Errorf("%w: %w", ctx.Err(), cerr.Err)
+		}
+		return cerr
+	}
+	return fmt.Errorf("%w: %w", ctx.Err(), err)
 }
 
 // reportedError wraps an error while indicating it was already tracked for TLS
@@ -473,6 +504,9 @@ func (c *Client) xerrorf(permanent bool, code int, secode, firstLine string, mor
 	panic(c.errorf(permanent, code, secode, firstLine, moreLines, format, args...))
 }
 
+// writeTimeout is the deadline for each write, a variable for tests.
+var writeTimeout = 30 * time.Second
+
 // timeoutWriter passes each Write on to conn after setting a write deadline on conn based on
 // timeout.
 type timeoutWriter struct {
@@ -569,6 +603,10 @@ func (c *Client) read() (code int, secode, firstLine string, moreLines []string,
 	return
 }
 
+// maxResponseLines is the most lines a response may have. EHLO responses, the
+// longest in practice, have about 15.
+const maxResponseLines = 100
+
 // read response, possibly multiline.
 // if ecodes, extended codes are parsed.
 func (c *Client) readecode(ecodes bool) (code int, secode, lastText, firstLine string, moreLines, moreTexts []string, rerr error) {
@@ -582,6 +620,11 @@ func (c *Client) readecode(ecodes bool) (code int, secode, lastText, firstLine s
 			moreLines = append(moreLines, line)
 			if text != "" {
 				moreTexts = append(moreTexts, text)
+			}
+			if len(moreLines) >= maxResponseLines {
+				// The remote server chooses how many lines it sends: all were kept.
+				err := c.botchf(0, "", firstLine, moreLines, "%w: response with more than %d lines", ErrProtocol, maxResponseLines)
+				return 0, "", "", "", nil, nil, err
 			}
 		}
 		if err != nil {
@@ -835,7 +878,9 @@ func (c *Client) hello(ctx context.Context, tlsMode TLSMode, ehloHostname dns.Do
 		c.firstReadAfterHandshake = true
 		cancel()
 		c.tr = moxio.NewTraceReader(c.log, "RS: ", c.conn)
-		c.tw = moxio.NewTraceWriter(c.log, "LC: ", c.conn) // No need to wrap in timeoutWriter, it would just set the timeout on the underlying connection, which is still active.
+		// A new timeoutWriter: the deadline set on the connection under TLS would
+		// otherwise stay as last set, failing every write 30 seconds after STARTTLS.
+		c.tw = moxio.NewTraceWriter(c.log, "LC: ", timeoutWriter{c.conn, writeTimeout, c.log})
 		c.r = bufio.NewReader(c.tr)
 		c.w = bufio.NewWriter(c.tw)
 
@@ -1142,7 +1187,13 @@ var errNoRecipients = errors.New("no recipients accepted in transaction")
 // another transaction can be attempted immediately after instead of marking the
 // delivery attempt as failed. Also code "552" must be treated like temporary error
 // code "452" for historic reasons.
+//
+// If ctx is done before the delivery is, the connection is closed and the client
+// can no longer be used.
 func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []string, msgSize int64, msg io.Reader, req8bitmime, reqSMTPUTF8, requireTLS bool) (rcptResps []Response, rerr error) {
+	defer func() {
+		rerr = withCtxErr(ctx, rerr)
+	}()
 	defer c.recover(&rerr)
 
 	if len(rcptTo) == 0 {
@@ -1151,7 +1202,9 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 
 	if c.origConn == nil {
 		return nil, ErrClosed
-	} else if c.botched {
+	}
+	defer closeOnDone(ctx, c.origConn)()
+	if c.botched {
 		return nil, ErrBotched
 	} else if c.needRset {
 		if err := c.Reset(); err != nil {

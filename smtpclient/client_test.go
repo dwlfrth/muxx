@@ -1000,3 +1000,120 @@ func fakeCert(t *testing.T, expired bool) tls.Certificate {
 	}
 	return c
 }
+
+// Writes after STARTTLS each get their own deadline, not the one last set before
+// TLS, which failed every write 30 seconds after STARTTLS.
+func TestWriteTimeoutAfterSTARTTLS(t *testing.T) {
+	defer func(d time.Duration) { writeTimeout = d }(writeTimeout)
+	writeTimeout = 200 * time.Millisecond
+
+	ctx := context.Background()
+	log := mlog.New("smtpclient", nil)
+	cert := fakeCert(t, false)
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		s.writeline("250-mox.example")
+		s.writeline("250 STARTTLS")
+		s.readline("STARTTLS")
+		s.writeline("220 go")
+		tlsConn := tls.Server(s.conn, &tls.Config{Certificates: []tls.Certificate{cert}})
+		s = xserver{tlsConn, bufio.NewReader(tlsConn)}
+		s.readline("EHLO")
+		time.Sleep(3 * writeTimeout) // Past the deadline set before TLS.
+		s.writeline("250 mox.example")
+		s.readline("MAIL FROM:")
+		s.writeline("250 ok")
+		s.readline("RCPT TO:")
+		s.writeline("250 ok")
+		s.readline("DATA")
+		s.writeline("354 go")
+		s.readline(".")
+		s.writeline("250 ok")
+	}, func(conn net.Conn) {
+		c, err := New(ctx, log.Logger, conn, TLSOpportunistic, false, localhost, zerohost, Opts{})
+		if err != nil {
+			panic(err)
+		}
+		err = c.Deliver(ctx, "postmaster@other.example", "mjl@mox.example", 0, strings.NewReader(""), false, false, false)
+		if err != nil {
+			panic(fmt.Errorf("deliver: %v", err))
+		}
+	})
+}
+
+// A response may have at most maxResponseLines lines, the remote server chooses
+// how many it sends.
+func TestResponseLines(t *testing.T) {
+	ctx := context.Background()
+	log := mlog.New("smtpclient", nil)
+	for _, n := range []int{maxResponseLines - 1, maxResponseLines} {
+		run(t, func(s xserver) {
+			s.writeline("220 mox.example")
+			s.readline("EHLO")
+			for range n {
+				if _, err := fmt.Fprintf(s.conn, "250-x\r\n"); err != nil {
+					return // Client closed the connection.
+				}
+			}
+			s.writeline("250 mox.example")
+		}, func(conn net.Conn) {
+			_, err := New(ctx, log.Logger, conn, TLSSkip, false, localhost, zerohost, Opts{})
+			if n < maxResponseLines && err != nil {
+				panic(fmt.Errorf("%d lines: %v", n+1, err))
+			} else if n == maxResponseLines && !errors.Is(err, ErrProtocol) {
+				panic(fmt.Errorf("%d lines: got %v, expected ErrProtocol", n+1, err))
+			}
+		})
+	}
+}
+
+// The context bounds a call: reads and writes only have a deadline each, so a
+// server sending a line just before each deadline kept a call going.
+func TestContextDeadline(t *testing.T) {
+	log := mlog.New("smtpclient", nil)
+	trickle := func(s xserver) {
+		for range 20 {
+			if _, err := fmt.Fprintf(s.conn, "250-slow\r\n"); err != nil {
+				return // Client closed the connection.
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		s.writeline("250 ok")
+	}
+	check := func(what string, start time.Time, err error) {
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
+			panic(fmt.Errorf("%s: got %v after %v, expected deadline error within a second", what, err, time.Since(start)))
+		}
+	}
+
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		trickle(s)
+	}, func(conn net.Conn) {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := New(ctx, log.Logger, conn, TLSSkip, false, localhost, zerohost, Opts{})
+		check("new", start, err)
+	})
+
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		s.writeline("250 mox.example")
+		s.readline("MAIL FROM:")
+		trickle(s)
+	}, func(conn net.Conn) {
+		c, err := New(context.Background(), log.Logger, conn, TLSSkip, false, localhost, zerohost, Opts{})
+		if err != nil {
+			panic(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err = c.Deliver(ctx, "postmaster@other.example", "mjl@mox.example", 0, strings.NewReader(""), false, false, false)
+		check("deliver", start, err)
+	})
+}

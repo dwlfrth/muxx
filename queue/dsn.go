@@ -58,6 +58,23 @@ func failMsgsDB(qlog mlog.Log, msgs []*Msg, dialedIPs map[string][]net.IP, backo
 
 // todo: perhaps put some of the params in a delivery struct so we don't pass all the params all the time?
 
+// dsnSMTPTextMax is the most of the remote server's response a DSN quotes, which
+// the remote server chooses.
+const dsnSMTPTextMax = 4 * 1024
+
+// cutSMTPLines returns the lines up to dsnSMTPTextMax bytes, with "..." for any
+// cut.
+func cutSMTPLines(lines []string) []string {
+	n := 0
+	for i, l := range lines {
+		n += len(l)
+		if n > dsnSMTPTextMax {
+			return append(lines[:i:i], "...")
+		}
+	}
+	return lines
+}
+
 // failMsgsTx processes a failure to deliver msgs. If the error is permanent, a DSN
 // is delivered to the sender account.
 // Caller must call kick() after commiting the transaction for any (re)scheduling
@@ -78,7 +95,7 @@ func failMsgsTx(qlog mlog.Log, tx *bstore.Tx, msgs []*Msg, dialedIPs map[string]
 	var event webhook.OutgoingEvent
 	if errors.As(err, &cerr) {
 		if cerr.Line != "" {
-			smtpLines = append([]string{cerr.Line}, cerr.MoreLines...)
+			smtpLines = cutSMTPLines(append([]string{cerr.Line}, cerr.MoreLines...))
 		}
 		permanent = cerr.Permanent
 		code = cerr.Code
