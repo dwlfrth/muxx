@@ -461,9 +461,11 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ct == "multipart/form-data" {
+		// Files are written to temporary files before the message size is checked.
+		r.Body = http.MaxBytesReader(w, r.Body, 2*s.maxMsgSize)
 		err = r.ParseMultipartForm(200 * 1024)
 	} else {
-		err = r.ParseForm()
+		err = r.ParseForm() // At most 10 MB, Go's limit without a MaxBytesReader.
 	}
 	if err != nil {
 		writeError(webapi.Error{Code: "protocol", Message: "parsing form: " + err.Error()})
@@ -564,14 +566,6 @@ func xdbwrite(ctx context.Context, acc *store.Account, fn func(tx *bstore.Tx)) {
 	xcheckf(err, "transaction")
 }
 
-func xdbread(ctx context.Context, acc *store.Account, fn func(tx *bstore.Tx)) {
-	err := acc.DB.Read(ctx, func(tx *bstore.Tx) error {
-		fn(tx)
-		return nil
-	})
-	xcheckf(err, "transaction")
-}
-
 func xcheckcontrol(s string) {
 	for _, c := range s {
 		if c < 0x20 {
@@ -651,19 +645,6 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 	if len(recipients) == 0 {
 		return resp, webapi.Error{Code: "noRecipients", Message: "no recipients"}
 	}
-
-	// Check outgoing message rate limit.
-	xdbread(ctx, acc, func(tx *bstore.Tx) {
-		msglimit, rcptlimit, err := acc.SendLimitReached(tx, recipients)
-		if msglimit >= 0 {
-			metricSubmission.WithLabelValues("messagelimiterror").Inc()
-			panic(webapi.Error{Code: "messageLimitReached", Message: "outgoing message rate limit reached"})
-		} else if rcptlimit >= 0 {
-			metricSubmission.WithLabelValues("recipientlimiterror").Inc()
-			panic(webapi.Error{Code: "recipientLimitReached", Message: "outgoing new recipient rate limit reached"})
-		}
-		xcheckf(err, "checking send limit")
-	})
 
 	// If we have a non-ascii localpart, we will be sending with smtputf8. We'll go
 	// full utf-8 then.
@@ -1039,6 +1020,21 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 		}
 		qml[i] = qm
 	}
+	// Check and record the outgoing message rate limit.
+	var msglimit, rcptlimit int
+	xdbwrite(ctx, acc, func(tx *bstore.Tx) {
+		var err error
+		msglimit, rcptlimit, err = acc.SendLimitAdd(tx, recipients)
+		xcheckf(err, "checking send limit")
+	})
+	if msglimit >= 0 {
+		metricSubmission.WithLabelValues("messagelimiterror").Inc()
+		panic(webapi.Error{Code: "messageLimitReached", Message: "outgoing message rate limit reached"})
+	} else if rcptlimit >= 0 {
+		metricSubmission.WithLabelValues("recipientlimiterror").Inc()
+		panic(webapi.Error{Code: "recipientLimitReached", Message: "outgoing new recipient rate limit reached"})
+	}
+
 	err = queue.Add(ctx, log, acc.Name, dataFile, qml...)
 	if err != nil {
 		metricSubmission.WithLabelValues("queueerror").Inc()

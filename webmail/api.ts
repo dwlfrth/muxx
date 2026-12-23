@@ -324,7 +324,7 @@ export interface Mailbox {
 // the recipient (domain).
 export interface RecipientSecurity {
 	STARTTLS: SecurityResult  // Whether recipient domain supports (opportunistic) STARTTLS, as seen during most recent delivery attempt. Will be "unknown" if no delivery to the domain has been attempted yet.
-	MTASTS: SecurityResult  // Whether we have a stored enforced MTA-STS policy, or domain has MTA-STS DNS record.
+	MTASTS: SecurityResult  // Whether we have a stored enforced MTA-STS policy, stored when delivering to the domain. Will be "unknown" if the domain has an MTA-STS DNS record but no delivery has fetched its policy yet.
 	DNSSEC: SecurityResult  // Whether MX lookup response was DNSSEC-signed.
 	DANE: SecurityResult  // Whether first delivery destination has DANE records.
 	RequireTLS: SecurityResult  // Whether recipient domain is known to implement the REQUIRETLS SMTP extension. Will be "unknown" if no delivery to the domain has been attempted yet.

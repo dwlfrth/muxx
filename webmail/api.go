@@ -689,23 +689,6 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 		xcheckuserf(ctx, errors.New("no recipients"), "composing message")
 	}
 
-	// Check outgoing message rate limit.
-	xdbread(ctx, acc, func(tx *bstore.Tx) {
-		rcpts := make([]smtp.Path, len(recipients))
-		for i, r := range recipients {
-			rcpts[i] = smtp.Path{Localpart: r.Localpart, IPDomain: dns.IPDomain{Domain: r.Domain}}
-		}
-		msglimit, rcptlimit, err := acc.SendLimitReached(tx, rcpts)
-		if msglimit >= 0 {
-			metricSubmission.WithLabelValues("messagelimiterror").Inc()
-			xcheckuserf(ctx, errors.New("message limit reached"), "checking outgoing rate")
-		} else if rcptlimit >= 0 {
-			metricSubmission.WithLabelValues("recipientlimiterror").Inc()
-			xcheckuserf(ctx, errors.New("recipient limit reached"), "checking outgoing rate")
-		}
-		xcheckf(ctx, err, "checking send limit")
-	})
-
 	// We only use smtputf8 if we have to, with a utf-8 localpart. For IDNA, we use ASCII domains.
 	smtputf8 := false
 	for _, a := range recipients {
@@ -1026,6 +1009,25 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 		// no qm.Extra from webmail
 		qml[i] = qm
 	}
+	// Check and record the outgoing message rate limit.
+	var msglimit, rcptlimit int
+	xdbwrite(ctx, acc, func(tx *bstore.Tx) {
+		rcpts := make([]smtp.Path, len(recipients))
+		for i, r := range recipients {
+			rcpts[i] = smtp.Path{Localpart: r.Localpart, IPDomain: dns.IPDomain{Domain: r.Domain}}
+		}
+		var err error
+		msglimit, rcptlimit, err = acc.SendLimitAdd(tx, rcpts)
+		xcheckf(ctx, err, "checking send limit")
+	})
+	if msglimit >= 0 {
+		metricSubmission.WithLabelValues("messagelimiterror").Inc()
+		xcheckuserf(ctx, errors.New("message limit reached"), "checking outgoing rate")
+	} else if rcptlimit >= 0 {
+		metricSubmission.WithLabelValues("recipientlimiterror").Inc()
+		xcheckuserf(ctx, errors.New("recipient limit reached"), "checking outgoing rate")
+	}
+
 	err = queue.Add(ctx, log, reqInfo.Account.Name, dataFile, qml...)
 	if err != nil {
 		metricSubmission.WithLabelValues("queueerror").Inc()
@@ -1668,8 +1670,9 @@ type RecipientSecurity struct {
 	// attempted yet.
 	STARTTLS SecurityResult
 
-	// Whether we have a stored enforced MTA-STS policy, or domain has MTA-STS DNS
-	// record.
+	// Whether we have a stored enforced MTA-STS policy, stored when delivering to
+	// the domain. Will be "unknown" if the domain has an MTA-STS DNS record but no
+	// delivery has fetched its policy yet.
 	MTASTS SecurityResult
 
 	// Whether MX lookup response was DNSSEC-signed.
@@ -1733,12 +1736,19 @@ func recipientSecurity(ctx context.Context, log mlog.Log, resolver dns.Resolver,
 		defer logPanic(ctx)
 		defer wg.Done()
 
-		policy, _, _, err := mtastsdb.Get(ctx, log.Logger, resolver, addr.Domain)
-		if policy != nil && policy.Mode == mtasts.ModeEnforce {
+		// The policy only as deliveries stored it, and the DNS record: fetching the
+		// policy for each address typed stored one for each domain, kept 180 days
+		// and refreshed daily.
+		pr, err := mtastsdb.Cached(ctx, addr.Domain)
+		if err != nil {
+			rs.MTASTS = SecurityResultError
+		} else if pr != nil && !pr.Backoff && pr.Mode == mtasts.ModeEnforce {
 			rs.MTASTS = SecurityResultYes
-		} else if err == nil {
+		} else if pr != nil {
 			rs.MTASTS = SecurityResultNo
-		} else {
+		} else if _, _, err := mtasts.LookupRecord(ctx, log.Logger, resolver, addr.Domain); errors.Is(err, mtasts.ErrNoRecord) {
+			rs.MTASTS = SecurityResultNo
+		} else if err != nil {
 			rs.MTASTS = SecurityResultError
 		}
 	}()

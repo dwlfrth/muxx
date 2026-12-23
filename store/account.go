@@ -3662,6 +3662,23 @@ func (a *Account) SendLimitReached(tx *bstore.Tx, recipients []smtp.Path) (msgli
 	return -1, -1, nil
 }
 
+// SendLimitAdd checks the limits as SendLimitReached does and, if neither is
+// reached, records the recipients as sent. Call it just before queueing, in a
+// write transaction: checking in one transaction and recording in another let
+// concurrent submissions all pass the check.
+func (a *Account) SendLimitAdd(tx *bstore.Tx, recipients []smtp.Path) (msglimit, rcptlimit int, rerr error) {
+	msglimit, rcptlimit, rerr = a.SendLimitReached(tx, recipients)
+	if rerr != nil || msglimit >= 0 || rcptlimit >= 0 {
+		return
+	}
+	for _, r := range recipients {
+		if err := tx.Insert(&Outgoing{Recipient: r.XString(true)}); err != nil {
+			return -1, -1, fmt.Errorf("adding outgoing message: %v", err)
+		}
+	}
+	return -1, -1, nil
+}
+
 var ErrMailboxExpunged = errors.New("mailbox was deleted")
 
 // MailboxID gets a mailbox by ID.

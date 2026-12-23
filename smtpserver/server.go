@@ -2319,25 +2319,6 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 		msgPrefix = append(msgPrefix, "Date: "+time.Now().Format(message.RFC5322Z)+"\r\n"...)
 	}
 
-	// Check outgoing message rate limit.
-	err = c.account.DB.Read(ctx, func(tx *bstore.Tx) error {
-		rcpts := make([]smtp.Path, len(c.recipients))
-		for i, r := range c.recipients {
-			rcpts[i] = r.Addr
-		}
-		msglimit, rcptlimit, err := c.account.SendLimitReached(tx, rcpts)
-		xcheckf(err, "checking sender limit")
-		if msglimit >= 0 {
-			metricSubmission.WithLabelValues("messagelimiterror").Inc()
-			xsmtpUserErrorf(smtp.C451LocalErr, smtp.SePol7DeliveryUnauth1, "max number of messages (%d) over past 24h reached, try increasing per-account setting MaxOutgoingMessagesPerDay", msglimit)
-		} else if rcptlimit >= 0 {
-			metricSubmission.WithLabelValues("recipientlimiterror").Inc()
-			xsmtpUserErrorf(smtp.C451LocalErr, smtp.SePol7DeliveryUnauth1, "max number of new/first-time recipients (%d) over past 24h reached, try increasing per-account setting MaxFirstTimeRecipientsPerDay", rcptlimit)
-		}
-		return nil
-	})
-	xcheckf(err, "read-only transaction")
-
 	// We gather any X-Mox-Extra-* headers into the "extra" data during queueing, which
 	// will make it into any webhook we deliver.
 	// todo: remove the X-Mox-Extra-* headers from the message. we don't currently rewrite the message...
@@ -2470,6 +2451,26 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 		qml[i] = qm
 	}
 
+	// Check and record the outgoing message rate limit.
+	var msglimit, rcptlimit int
+	err = c.account.DB.Write(ctx, func(tx *bstore.Tx) error {
+		rcpts := make([]smtp.Path, len(c.recipients))
+		for i, r := range c.recipients {
+			rcpts[i] = r.Addr
+		}
+		var err error
+		msglimit, rcptlimit, err = c.account.SendLimitAdd(tx, rcpts)
+		return err
+	})
+	xcheckf(err, "checking sender limit")
+	if msglimit >= 0 {
+		metricSubmission.WithLabelValues("messagelimiterror").Inc()
+		xsmtpUserErrorf(smtp.C451LocalErr, smtp.SePol7DeliveryUnauth1, "max number of messages (%d) over past 24h reached, try increasing per-account setting MaxOutgoingMessagesPerDay", msglimit)
+	} else if rcptlimit >= 0 {
+		metricSubmission.WithLabelValues("recipientlimiterror").Inc()
+		xsmtpUserErrorf(smtp.C451LocalErr, smtp.SePol7DeliveryUnauth1, "max number of new/first-time recipients (%d) over past 24h reached, try increasing per-account setting MaxFirstTimeRecipientsPerDay", rcptlimit)
+	}
+
 	// todo: it would be good to have a limit on messages (count and total size) a user has in the queue. also/especially with futurerelease. ../rfc/4865:387
 	if err := queue.Add(ctx, c.log, c.account.Name, dataFile, qml...); err != nil && errors.Is(err, queue.ErrFromID) && !genFromID {
 		// todo: should we return this error during the "rcpt to" command?
@@ -2491,17 +2492,6 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 			slog.Bool("msgsmtputf8", c.msgsmtputf8),
 			slog.Int64("msgsize", qml[i].Size))
 	}
-
-	err = c.account.DB.Write(ctx, func(tx *bstore.Tx) error {
-		for _, rcpt := range c.recipients {
-			outgoing := store.Outgoing{Recipient: rcpt.Addr.XString(true)}
-			if err := tx.Insert(&outgoing); err != nil {
-				return fmt.Errorf("adding outgoing message: %v", err)
-			}
-		}
-		return nil
-	})
-	xcheckf(err, "adding outgoing messages")
 
 	c.transactionGood++
 	c.transactionBad-- // Compensate for early earlier pessimistic increase.

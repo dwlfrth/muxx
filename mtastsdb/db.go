@@ -131,6 +131,23 @@ func lookup(ctx context.Context, log mlog.Log, domain dns.Domain) (*PolicyRecord
 	return &pr, nil
 }
 
+// Cached returns the cached, unexpired policy record for domain, or nil if there
+// is none. Unlike Get, it fetches nothing and does not mark the record as used:
+// for showing what is known, e.g. for addresses typed in the webmail, which
+// must not fill the cache.
+func Cached(ctx context.Context, domain dns.Domain) (*PolicyRecord, error) {
+	q := bstore.QueryDB[PolicyRecord](ctx, DB)
+	q.FilterNonzero(PolicyRecord{Domain: domain.Name()})
+	q.FilterGreater("ValidEnd", timeNow())
+	pr, err := q.Get()
+	if err == bstore.ErrAbsent {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	return &pr, nil
+}
+
 // Upsert adds the policy to the database, overwriting an existing policy for the domain.
 // Policy can be nil, indicating a failure to fetch the policy.
 func Upsert(ctx context.Context, domain dns.Domain, recordID string, policy *mtasts.Policy, policyText string) error {

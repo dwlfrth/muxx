@@ -20,6 +20,7 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/mtasts"
 	"github.com/dwlfrth/muxx/mtastsdb"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/store"
@@ -543,27 +544,28 @@ func TestAPI(t *testing.T) {
 	})
 	api.maxMessageSize = 1024 * 1024
 
-	// Hit recipient limit.
-	tneedError(t, func() {
-		accConf, _ := acc.Conf()
-		for i := 0; i <= accConf.MaxFirstTimeRecipientsPerDay; i++ {
-			api.MessageSubmit(ctx, SubmitMessage{
-				From:     fmt.Sprintf("user@mox%d.example", i),
-				TextBody: "test",
-			})
+	// Hit the daily limits, 30 first-time recipients, then 60 messages. Webmail
+	// sends count toward them: they were only checked.
+	tneedLimit := func(limit string, to func(i int) string) {
+		t.Helper()
+		for i := range 100 {
+			var x any
+			func() {
+				defer func() { x = recover() }()
+				api.MessageSubmit(ctx, SubmitMessage{From: "mjl@mox.example", To: []string{to(i)}, TextBody: "test"})
+			}()
+			if x == nil {
+				continue
+			}
+			if err, ok := x.(*sherpa.Error); !ok || !strings.Contains(err.Message, limit) {
+				t.Fatalf("message %d: got %v, expected %q", i, x, limit)
+			}
+			return
 		}
-	})
-
-	// Hit message limit.
-	tneedError(t, func() {
-		accConf, _ := acc.Conf()
-		for i := 0; i <= accConf.MaxOutgoingMessagesPerDay; i++ {
-			api.MessageSubmit(ctx, SubmitMessage{
-				From:     fmt.Sprintf("user@mox%d.example", i),
-				TextBody: "test",
-			})
-		}
-	})
+		t.Fatalf("no %q after 100 messages", limit)
+	}
+	tneedLimit("recipient limit reached", func(i int) string { return fmt.Sprintf("new%d@other.example", i) })
+	tneedLimit("message limit reached", func(i int) string { return "mjl+to@mox.example" })
 
 	l, full := api.CompleteRecipient(ctx, "doesnotexist")
 	tcompare(t, len(l), 0)
@@ -582,6 +584,21 @@ func TestAPI(t *testing.T) {
 	rs, err = recipientSecurity(ctx, log, resolver, "mjl@a.mox.example")
 	tcompare(t, err, nil)
 	tcompare(t, rs, RecipientSecurity{SecurityResultYes, SecurityResultNo, SecurityResultNo, SecurityResultNo, SecurityResultNo})
+
+	// MTA-STS shows only policies deliveries stored: fetching for each domain typed
+	// stored a policy for each.
+	resolver = dns.MockResolver{TXT: map[string][]string{"_mta-sts.b.mox.example.": {"v=STSv1; id=1"}}}
+	rs, err = recipientSecurity(ctx, log, resolver, "mjl@b.mox.example")
+	tcompare(t, err, nil)
+	tcompare(t, rs.MTASTS, SecurityResultUnknown)
+	cached, err := mtastsdb.Cached(ctx, dns.Domain{ASCII: "b.mox.example"})
+	tcompare(t, err, nil)
+	tcompare(t, cached == nil, true)
+	err = mtastsdb.Upsert(ctx, dns.Domain{ASCII: "b.mox.example"}, "1", &mtasts.Policy{Version: "STSv1", Mode: mtasts.ModeEnforce, MaxAgeSeconds: 3600}, "")
+	tcheck(t, err, "storing mta-sts policy")
+	rs, err = recipientSecurity(ctx, log, resolver, "mjl@b.mox.example")
+	tcompare(t, err, nil)
+	tcompare(t, rs.MTASTS, SecurityResultYes)
 
 	// Suggesting/adding/removing rulesets.
 
@@ -608,6 +625,15 @@ func TestAPI(t *testing.T) {
 		tcompare(t, ruleset == nil, false)
 
 		api.RulesetRemove(ctx, rcptTo, *ruleset)
+
+		// A header field with a newline was accepted and written as is: domains.conf no
+		// longer loaded. And rulesets of any size could be added.
+		tneedErrorCode(t, "user:error", func() {
+			api.RulesetAdd(ctx, rcptTo, config.Ruleset{HeadersRegexp: map[string]string{"^list-id$\n": "x"}, Mailbox: "Inbox"})
+		})
+		tneedErrorCode(t, "user:error", func() {
+			api.RulesetAdd(ctx, rcptTo, config.Ruleset{HeadersRegexp: map[string]string{"^list-id$": strings.Repeat("x", 1<<20)}, Mailbox: "Inbox"})
+		})
 
 		// If ListID/MsgFrom is marked as never, we won't get a suggestion.
 		api.RulesetMessageNever(ctx, rcptTo, expListID, expMsgFrom, false)
