@@ -107,6 +107,65 @@ received message takes. Each limit and why it exists is under "Decisions" in
   characters show as U+FFFD in the pages, and as `_` in downloaded file
   names, so a file name cannot reverse its extension.
 
+## Before login
+
+The same kind of review covered what anyone can reach without logging in.
+What clients and admins can notice:
+
+- **Failed logins:** the limit of failed logins per address is checked before
+  each IMAP `LOGIN` or `AUTHENTICATE` and each SMTP `AUTH`, not only when a
+  connection opens: past it, the connection is closed. The web API counts an
+  attempt before checking the password, and a single sign-on callback counts
+  as one until it succeeds.
+- **Two-factor codes:** after 10 wrong codes for an account within 15
+  minutes, from any address, only recovery codes are accepted until the 15
+  minutes have passed, or two-factor authentication is turned off or set up
+  again.
+- **Request bodies:** autodiscover, and a form read before the session is
+  checked (such as `/export`), read at most 64 KB, sent within 30 seconds.
+  Autoconfig takes its address from the URL only.
+- **Login records:** user agents and login addresses are stored and logged up
+  to 256 bytes.
+- **Static files:** with a `StripPrefix` without trailing slash, only whole
+  path elements are stripped: `/files../x` is not found.
+
+## After login
+
+What a logged-in user can reach was reviewed the same way:
+
+- **IMAP:** search keys nest at most 100 deep; deeper gets BAD.
+- **Settings:** a ruleset's header field or value cannot contain a line
+  break, an account's settings are at most 1 MB as written to
+  `domains.conf`, and a request to the account API at most 1 MB. An account
+  has at most 100 app passwords, with names up to 256 bytes, and 100 TLS
+  public keys.
+- **`domains.conf`** is written to a temporary file next to it and renamed
+  over it, and read back before that. It is written in place, as before,
+  when it is a symlink, when its directory is not writable, or when it
+  cannot be replaced, e.g. a file mounted into a container by itself.
+- **Webmail:** an account has at most 50 open event streams; a new one closes
+  the oldest, whose page shows "Not connected" with a Reconnect button, and
+  reconnects when its tab is used again.
+
+## Outgoing mail
+
+The paths an outgoing message takes were reviewed the same way:
+
+- **Daily limits:** `MaxOutgoingMessagesPerDay` and
+  `MaxFirstTimeRecipientsPerDay` count messages sent from the webmail and the
+  web API too, not only SMTP submission. A message counts when it is queued,
+  also if queueing then fails.
+- **Web API:** a multipart request to `Send` is at most twice the maximum
+  message size; a form request stays at Go's 10 MB.
+- **Delivery:** an attempt ends after 30 minutes over all MX hosts, also
+  through a relay transport, and the connection is closed then. A server's
+  response may have at most 100 lines, and a bounce quotes at most 4 KB of
+  it. Encrypted (STARTTLS) sessions no longer fail 30 seconds after STARTTLS,
+  which made large messages and slow servers fail.
+- **Webmail:** the MTA-STS indicator while writing shows only policies that
+  deliveries stored, and "unknown" for a domain with an MTA-STS record whose
+  policy no delivery has fetched yet.
+
 ## Versions
 
 Releases are annotated git tags `muxx-YYYYMMDDHHMM`, in UTC, e.g.

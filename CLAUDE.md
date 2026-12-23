@@ -452,6 +452,112 @@ not real.
     delivery there; the options that skip spam checks need a validated
     domain.
 
+- 2026-12-21: from the review of what anyone can reach before logging in, all
+  from mox unless noted:
+  - The failed-login limit per address is checked before each IMAP `LOGIN`
+    and `AUTHENTICATE` and SMTP `AUTH`, which close the connection past it:
+    checked only when a connection opened, 30 connections opened before the
+    limit could try about 12,000 passwords a day instead of 50. The web API
+    counts the attempt before the password check (muxx's): it checked, then
+    counted, so concurrent requests all got checked (40 of 40 in the test).
+    A single sign-on callback counts until it succeeds (muxx's): each sends
+    a code the client chose to the provider.
+  - Wrong two-factor codes are limited per account too, 10 per 15 minutes,
+    in memory (`store/totp.go`): per address only, 1000 addresses could try
+    about 50,000 codes a day, a 14% chance of a match per day. Past it only
+    recovery codes are accepted, so whoever has the password can block the
+    6-digit codes for 15 minutes, not the login. In memory, as a restart,
+    which no client can cause, only clears it, and the database needs no new
+    fields. Turning two-factor authentication on or off clears it too: the
+    wrong codes were guesses against a secret no longer used.
+  - Autodiscover reads at most `webauth.PreLoginMaxBody` within 30 seconds
+    (`webauth.LimitBody`), as does `webauth.Check` for a form CSRF token,
+    which it reads before the session; autoconfig reads only the URL's
+    query. One 200 MB autodiscover request took 859 MB of memory, and a
+    300 MB form to autoconfig or the account page's `/export` wrote 300 MB of
+    temporary files.
+  - Login attempts store and log user agent and login address up to 256
+    bytes (`store.CutClientText`): an IMAP ID of 900 KB was stored with each
+    failed login, up to 10,000 records per account, kept 30 days.
+  - `Accept-Encoding: gzip;q=1` made every response muxx may compress panic
+    (web interfaces, static files, forwarded requests), and `gzip;q=0` still
+    got gzip: the code indexed the wrong list.
+  - A `StripPrefix` without trailing slash strips only whole path elements:
+    `/files../secret.txt` served a file next to `Root`, given a
+    `PathRegexp` that does not require the slash.
+  - A failed fetch of the provider configuration is kept for a minute
+    (muxx's): each login waited for its own fetch, up to 30 seconds, one
+    after the other. The admin password's bcrypt no longer holds the admin
+    session lock, and a bad MTA-STS host is logged at debug, not error.
+  Left as is: response times tell existing addresses from unknown ones, as
+  SMTP's RCPT already does.
+- 2026-12-21: from the review of what a logged-in user can reach, all from
+  mox:
+  - IMAP search keys nest at most 100 deep (`searchDepthMax`): one command of
+    about 3 MB, nested over lines joined by literals, overflowed the stack, a
+    fatal error that ended the process for every account.
+  - A ruleset's header field may not contain a line break: map keys are
+    written to `domains.conf` as they are, so a field with a newline, saved
+    from webmail, wrote a file that no longer loaded, and the next start
+    failed. Only line breaks: an indent too many in a file written by hand
+    makes a key start with a tab, and such files load today. Field names are
+    case-sensitive and keys lowercase, so no setting could be added this
+    way. `WriteDynamicLocked` also reads back what it would write.
+  - `domains.conf` is replaced through a temporary file and a rename, so a
+    failed write leaves the old file: written in place, a full disk left a
+    mix of both. In place still for a symlink, an unwritable directory, or a
+    rename that fails (a file mounted by itself); not after a failed write,
+    which would fail in place too.
+  - An account's settings are at most 1 MB as written (`admin.AccountSave`),
+    and a request to the account API at most 1 MB: rulesets were added
+    without limit, every save rewrites the whole file, and the API read a
+    request of any size into memory. At most 100 app passwords per account,
+    names up to 256 bytes (each login that may be one reads them all), and
+    100 TLS public keys (all accounts' share a database).
+  - At most 50 webmail event streams per account (`sseMaxPerAccount`), the
+    oldest closed for a new one: a token is used once, but a new one could be
+    fetched for each stream.
+  - Webmail reports a refused settings change as the user's error, as the
+    account page does: it logged it as a server error.
+  Left as is: an import holds the account's write lock and one transaction
+  until it ends, so deliveries to the account wait, and with them the rest
+  of a message that also goes to other accounts. Committing in batches would
+  leave a failed or aborted import half done, where now it changes nothing,
+  and only the account's user can start one.
+- 2026-12-22: from the review of outgoing mail, all from mox:
+  - After STARTTLS, each write gets its own 30-second deadline: the one last
+    set on the connection under TLS stayed, so every write failed 30 seconds after
+    STARTTLS (measured: a delivery failed at 33 s). Large messages and slow
+    servers could not be delivered over TLS, only retried until they bounced.
+  - A delivery attempt ends after 30 minutes over all MX hosts, and smtpclient
+    closes the connection when a call's context ends (`closeOnDone`): reads
+    and writes only had a deadline each, so a server sending a line every 29
+    seconds kept one of the queue's 10 delivery slots forever. A relay
+    transport gets 30 minutes too: its 60 seconds plus 1 per MB, never applied
+    before, would have needed 8 Mbit/s.
+  - A server's response has at most 100 lines (`maxResponseLines`), and a
+    bounce quotes at most 4 KB of it (`dsnSMTPTextMax`): every line was kept,
+    500 MB took 664 MB of memory in 2.6 s, and each bounce, one per recipient,
+    quoted all of it twice.
+  - Webmail and web API sends count toward the daily limits
+    (`Account.SendLimitAdd`, which checks and records in one transaction just
+    before queueing): only SMTP submission recorded sends, so the others were
+    checked against SMTP's count only (measured: 84 messages through the web
+    API with a limit of 30), and concurrent SMTP submissions could all pass
+    the check. The webmail test of the limits sent from unknown addresses, so
+    never reached them.
+  - The web API's multipart requests are at most twice the maximum message
+    size: their files were written to temporary files of any size first
+    (measured: 300 MB).
+  - The webmail's MTA-STS indicator reads stored policies and the DNS record
+    only (`mtastsdb.Cached`): it fetched and stored a policy for every domain
+    typed, kept 180 days and refreshed daily, outside the sending limits.
+  Left as is: queued messages are outside the account's quota and can wait 60
+  days with a delayed send, bounded by the daily limits; outgoing TLS reports
+  (off by default) go to every address the recipient domain lists, as the RFC
+  intends; and a relay with `NoSTARTTLS` sends its password unencrypted, as
+  the admin chose.
+
 ## Authentication decisions
 
 Decided 2026-12-04 for the authentication work; reopen only with a new reason.
