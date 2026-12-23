@@ -35,6 +35,7 @@ import (
 	"github.com/mjl-/bstore"
 	"github.com/mjl-/sherpa"
 
+	"github.com/dwlfrth/muxx/admin"
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
@@ -112,6 +113,10 @@ var (
 func xcheckf(ctx context.Context, err error, format string, args ...any) {
 	if err == nil {
 		return
+	}
+	// A refused settings change, e.g. a ruleset, is the user's, as in webaccount.
+	if errors.Is(err, mox.ErrConfig) || errors.Is(err, admin.ErrRequest) {
+		xcheckuserf(ctx, err, format, args...)
 	}
 	msg := fmt.Sprintf(format, args...)
 	errmsg := fmt.Sprintf("%s: %s", msg, err)

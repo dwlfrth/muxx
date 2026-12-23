@@ -883,3 +883,25 @@ func TestSearchSingleResponse(t *testing.T) {
 	}
 	tc.xsearch(expected...)
 }
+
+// TestSearchNesting checks the limit on nested search keys: a command of about
+// 3 MB, nested over lines joined by literals, overflowed the stack, a fatal error
+// that ended the process.
+func TestSearchNesting(t *testing.T) {
+	tc := start(t, false)
+	defer tc.close()
+	tc.login("mjl@mox.example", password0)
+	tc.client.Select("inbox")
+
+	nest := func(n int) string {
+		return strings.Repeat("(", n) + "all" + strings.Repeat(")", n)
+	}
+	tc.transactf("ok", "search %s", nest(99)) // Plus the top-level key: 100.
+	tc.transactf("bad", "search %s", nest(100))
+	tc.transactf("bad", "search %s", strings.Repeat("not ", 100)+"all")
+
+	// Deep nesting, as in the command that crashed the server, is refused, and the
+	// connection stays usable.
+	tc.transactf("bad", "search %s", nest(8000)) // Within the line limit.
+	tc.transactf("ok", "noop")
+}

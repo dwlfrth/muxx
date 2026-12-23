@@ -415,39 +415,16 @@ func WriteDynamicLocked(ctx context.Context, log mlog.Log, c config.Dynamic) err
 	if err != nil {
 		return err
 	}
-	f, err := os.OpenFile(ConfigDynamicPath, os.O_WRONLY, 0660)
+	buf := b.Bytes()
+	// Read back what would be written: validation checks the values, the file is
+	// text, and a ruleset header with a newline wrote a file that no longer loaded.
+	if err := sconf.Parse(bytes.NewReader(buf), &config.Dynamic{}); err != nil {
+		return fmt.Errorf("%w: domains.conf would not load after writing: %v", ErrConfig, err)
+	}
+	fi, err := writeDynamicFile(log, ConfigDynamicPath, buf)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if f != nil {
-			err := f.Close()
-			log.Check(err, "closing file after error")
-		}
-	}()
-	buf := b.Bytes()
-	if _, err := f.Write(buf); err != nil {
-		return fmt.Errorf("write domains.conf: %v", err)
-	}
-	if err := f.Truncate(int64(len(buf))); err != nil {
-		return fmt.Errorf("truncate domains.conf after write: %v", err)
-	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync domains.conf after write: %v", err)
-	}
-	if err := moxio.SyncDir(log, filepath.Dir(ConfigDynamicPath)); err != nil {
-		return fmt.Errorf("sync dir of domains.conf after write: %v", err)
-	}
-
-	fi, err := f.Stat()
-	if err != nil {
-		return fmt.Errorf("stat after writing domains.conf: %v", err)
-	}
-
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("close written domains.conf: %v", err)
-	}
-	f = nil
 
 	Conf.dynamicMtime = fi.ModTime()
 	Conf.DynamicLastCheck = time.Now()
@@ -458,6 +435,85 @@ func WriteDynamicLocked(ctx context.Context, log mlog.Log, c config.Dynamic) err
 	Conf.allowACMEHosts(log, true)
 
 	return nil
+}
+
+// writeDynamicFile writes buf to path through a temporary file renamed over it,
+// so a failed write, e.g. on a full disk, leaves the old file whole: writing in
+// place left a mix of old and new. If path is a symlink, no temporary file can be
+// made next to it, or path cannot be replaced, e.g. a file mounted into a
+// container by itself, it writes in place.
+func writeDynamicFile(log mlog.Log, path string, buf []byte) (os.FileInfo, error) {
+	ofi, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("stat domains.conf: %v", err)
+	}
+	dir := filepath.Dir(path)
+	if lfi, err := os.Lstat(path); err == nil && lfi.Mode()&os.ModeSymlink != 0 {
+		// A rename would replace the link, not the file it points to.
+	} else if f, err := os.CreateTemp(dir, ".domains.conf-*"); err != nil {
+		log.Debugx("creating temporary file for domains.conf, writing in place", err)
+	} else {
+		tmp := f.Name()
+		err := f.Chmod(ofi.Mode().Perm())
+		if err == nil {
+			_, err = f.Write(buf)
+		}
+		if err == nil {
+			err = f.Sync()
+		}
+		if xerr := f.Close(); err == nil {
+			err = xerr
+		}
+		if err != nil {
+			// Not in place either: a write that failed here, would fail there too.
+			rerr := os.Remove(tmp)
+			log.Check(rerr, "removing temporary file for domains.conf")
+			return nil, fmt.Errorf("write domains.conf: %v", err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			log.Debugx("replacing domains.conf, writing in place", err)
+			rerr := os.Remove(tmp)
+			log.Check(rerr, "removing temporary file for domains.conf")
+		} else {
+			if err := moxio.SyncDir(log, dir); err != nil {
+				return nil, fmt.Errorf("sync dir of domains.conf after write: %v", err)
+			}
+			return os.Stat(path)
+		}
+	}
+
+	f, err := os.OpenFile(path, os.O_WRONLY, 0660)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if f != nil {
+			err := f.Close()
+			log.Check(err, "closing file after error")
+		}
+	}()
+	if _, err := f.Write(buf); err != nil {
+		return nil, fmt.Errorf("write domains.conf: %v", err)
+	}
+	if err := f.Truncate(int64(len(buf))); err != nil {
+		return nil, fmt.Errorf("truncate domains.conf after write: %v", err)
+	}
+	if err := f.Sync(); err != nil {
+		return nil, fmt.Errorf("sync domains.conf after write: %v", err)
+	}
+	if err := moxio.SyncDir(log, dir); err != nil {
+		return nil, fmt.Errorf("sync dir of domains.conf after write: %v", err)
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat after writing domains.conf: %v", err)
+	}
+	err = f.Close()
+	f = nil
+	if err != nil {
+		return nil, fmt.Errorf("close written domains.conf: %v", err)
+	}
+	return fi, nil
 }
 
 // MustLoadConfig loads the config, quitting on errors.
@@ -1724,6 +1780,12 @@ func prepareDynamicConfig(ctx context.Context, log mlog.Log, dynamicPath string,
 				var hdr [][2]*regexp.Regexp
 				for k, v := range rs.HeadersRegexp {
 					n++
+					// A newline in a key, written as is to domains.conf, made a file that no longer
+					// loaded. Only line breaks, which a file read never has: an indent too many in a
+					// file written by hand makes a key start with a tab, which loads.
+					if strings.ContainsAny(k+v, "\r\n") {
+						addRulesetErrorf("header field %q or value %q has a line break", k, v)
+					}
 					if strings.ToLower(k) != k {
 						addRulesetErrorf("header field %q must only have lower case characters", k)
 					}

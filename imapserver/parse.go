@@ -54,6 +54,7 @@ type parser struct {
 	contexts    []string // What we're parsing, for error messages.
 	literals    int      // Literals in command, for limit.
 	literalSize int64    // Total size of literals in command, for limit.
+	searchDepth int      // Nesting of search keys, for limit.
 	conn        *conn
 }
 
@@ -72,7 +73,7 @@ func toUpper(s string) string {
 }
 
 func newParser(s string, conn *conn) *parser {
-	return &parser{s, toUpper(s), 0, nil, 0, 0, conn}
+	return &parser{orig: s, upper: toUpper(s), conn: conn}
 }
 
 func (p *parser) xerrorf(format string, args ...any) {
@@ -829,9 +830,19 @@ var searchKeyWords = []string{
 	"SAVEDBEFORE", "SAVEDON", "SAVEDSINCE", "SAVEDATESUPPORTED", // SAVEDATE extension, ../rfc/8514:203
 }
 
+// Nesting of search keys, with parentheses, NOT and OR. Without a limit, a command
+// of about 3 MB, continued over lines with literals, recursed past the stack limit,
+// a fatal error that ended the process.
+const searchDepthMax = 100
+
 // ../rfc/9051:6923 ../rfc/3501:4957, MODSEQ ../rfc/7162:2492
 // differences: rfc 9051 removes NEW, OLD, RECENT and makes SMALLER and LARGER number64 instead of number.
 func (p *parser) xsearchKey() *searchKey {
+	p.searchDepth++
+	defer func() { p.searchDepth-- }()
+	if p.searchDepth > searchDepthMax {
+		p.xerrorf("search keys nested more than %d deep", searchDepthMax)
+	}
 	if p.take("(") {
 		sk := p.xsearchKey()
 		l := []searchKey{*sk}

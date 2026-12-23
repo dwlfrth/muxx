@@ -19,6 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mjl-/sconf"
+
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/junk"
@@ -1102,6 +1104,10 @@ func AliasAddressesRemove(ctx context.Context, addr smtp.Address, addresses []st
 	})
 }
 
+// accountSettingsMax is the maximum size of an account's settings as written to
+// domains.conf.
+const accountSettingsMax = 1 << 20
+
 // AccountSave updates the configuration of an account. Function xmodify is called
 // with a shallow copy of the current configuration of the account. It must not
 // change referencing fields (e.g. existing slice/map/pointer), they may still be
@@ -1124,6 +1130,15 @@ func AccountSave(ctx context.Context, account string, xmodify func(acc *config.A
 	}
 
 	xmodify(&acc)
+
+	// Users change their own settings through this: rulesets were added without
+	// limit, each change rewrites all of domains.conf, and each start parses it.
+	var b bytes.Buffer
+	if err := sconf.Write(&b, acc); err != nil {
+		return fmt.Errorf("%w: writing account settings: %v", ErrRequest, err)
+	} else if b.Len() > accountSettingsMax {
+		return fmt.Errorf("%w: account settings of %d bytes larger than maximum %d", ErrRequest, b.Len(), accountSettingsMax)
+	}
 
 	// Compose new config without modifying existing data structures. If we fail, we
 	// leave no trace.

@@ -251,6 +251,9 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 	}
 
 	if isAPI {
+		// No call needs more, and the API reads a request into memory: it took any size.
+		// Imports are uploaded to /import.
+		r.Body = http.MaxBytesReader(w, r.Body, apiMaxBody)
 		reqInfo := requestInfo{loginAddress, accName, sessionToken, w, r}
 		ctx = context.WithValue(ctx, requestInfoCtxKey, reqInfo)
 		apiHandler.ServeHTTP(w, r.WithContext(ctx))
@@ -339,6 +342,9 @@ type ImportProgress struct {
 	// For fetching progress, or cancelling an import.
 	Token string
 }
+
+// apiMaxBody is the maximum size of a request to the API, after login.
+const apiMaxBody = 1 << 20
 
 type ctxKey string
 
@@ -823,7 +829,7 @@ func (Account) TLSPublicKeyAdd(ctx context.Context, loginAddress, name string, n
 	tpk.LoginAddress = loginAddress
 	tpk.NoIMAPPreauth = noIMAPPreauth
 	err = store.TLSPublicKeyAdd(ctx, &tpk)
-	if err != nil && errors.Is(err, bstore.ErrUnique) {
+	if err != nil && (errors.Is(err, bstore.ErrUnique) || errors.Is(err, store.ErrTLSPublicKeyLimit)) {
 		xcheckuserf(ctx, err, "add tls public key")
 	} else {
 		xcheckf(ctx, err, "add tls public key")

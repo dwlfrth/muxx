@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -97,8 +98,23 @@ func TLSPublicKeyAdd(ctx context.Context, pubKey *TLSPublicKey) error {
 	if err := checkTLSPublicKeyAddress(pubKey.LoginAddress); err != nil {
 		return err
 	}
-	return AuthDB.Insert(ctx, pubKey)
+	return AuthDB.Write(ctx, func(tx *bstore.Tx) error {
+		// Keys of all accounts share the database, and there was no limit.
+		n, err := bstore.QueryTx[TLSPublicKey](tx).FilterNonzero(TLSPublicKey{Account: pubKey.Account}).Count()
+		if err != nil {
+			return err
+		} else if n >= TLSPublicKeysMax {
+			return fmt.Errorf("%w: at most %d tls public keys per account", ErrTLSPublicKeyLimit, TLSPublicKeysMax)
+		}
+		return tx.Insert(pubKey)
+	})
 }
+
+// TLSPublicKeysMax is the maximum number of TLS public keys per account.
+const TLSPublicKeysMax = 100
+
+// ErrTLSPublicKeyLimit is returned by TLSPublicKeyAdd past TLSPublicKeysMax.
+var ErrTLSPublicKeyLimit = errors.New("tls public key limit")
 
 // TLSPublicKeyUpdate updates an existing tls public key.
 //

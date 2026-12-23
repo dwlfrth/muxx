@@ -297,6 +297,17 @@ func TestAccount(t *testing.T) {
 	testHTTPAuthAPI("GET", "/api/Types", http.StatusMethodNotAllowed, nil, nil)
 	testHTTPAuthAPI("POST", "/api/Types", http.StatusOK, httpHeaders{ctJSON}, nil)
 
+	// Requests after login are limited in size: the API read any size into memory.
+	apiReq := httptest.NewRequest("POST", "/api/AccountSaveFullName", strings.NewReader(`{"params": ["`+strings.Repeat("x", apiMaxBody)+`"]}`))
+	for _, kv := range [][2]string{hdrSessionOK, hdrCSRFOK, ctJSON} {
+		apiReq.Header.Add(kv[0], kv[1])
+	}
+	apiRec := httptest.NewRecorder()
+	handle(apiHandler, false, apiRec, apiReq)
+	if body := readBody(apiRec.Body); !strings.Contains(body, "request body too large") {
+		t.Fatalf("request over the limit: status %d, %s, expected body too large", apiRec.Code, body)
+	}
+
 	testHTTP("POST", "/import", httpHeaders{}, http.StatusForbidden, nil, nil)
 	testHTTP("POST", "/import", httpHeaders{hdrSessionBad}, http.StatusForbidden, nil, nil)
 	testHTTP("GET", "/export", httpHeaders{}, http.StatusForbidden, nil, nil)
@@ -331,6 +342,9 @@ func TestAccount(t *testing.T) {
 
 	api.AccountSaveFullName(ctx, account.FullName+" changed") // todo: check if value was changed
 	api.AccountSaveFullName(ctx, account.FullName)
+	// Settings are limited in size: rulesets were added without limit, and each save
+	// rewrites all of domains.conf.
+	tneedErrorCode(t, "user:error", func() { api.AccountSaveFullName(ctx, strings.Repeat("x", 1<<20)) })
 
 	go ImportManage()
 	defer func() {

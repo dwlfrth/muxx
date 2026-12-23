@@ -3,6 +3,7 @@ package store
 import (
 	"crypto/md5"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -131,5 +132,26 @@ func TestAppPassword(t *testing.T) {
 	tcheck(t, err, "list")
 	if len(l) != 0 {
 		t.Fatalf("got %d app passwords after password change, expected 0", len(l))
+	}
+
+	// Limits: each login with what may be an app password reads all of them, and
+	// TLS public keys of all accounts share a database; neither had a limit.
+	if _, err := acc.AppPasswordAdd(ctxbg, log, &AppPassword{Name: strings.Repeat("x", appPasswordNameMax+1), IMAP: true}); !errors.Is(err, ErrAppPasswordLimit) {
+		t.Fatalf("adding app password with long name: got %v, expected ErrAppPasswordLimit", err)
+	}
+	for i := range appPasswordsMax {
+		_, err := acc.AppPasswordAdd(ctxbg, log, &AppPassword{Name: fmt.Sprintf("device%d", i), IMAP: true})
+		tcheck(t, err, "add app password")
+	}
+	if _, err := acc.AppPasswordAdd(ctxbg, log, &AppPassword{Name: "one too many", IMAP: true}); !errors.Is(err, ErrAppPasswordLimit) {
+		t.Fatalf("adding app password past limit: got %v, expected ErrAppPasswordLimit", err)
+	}
+	for i := range TLSPublicKeysMax {
+		err := TLSPublicKeyAdd(ctxbg, &TLSPublicKey{Name: "key", Fingerprint: fmt.Sprintf("fp%d", i), Type: "ed25519", CertDER: []byte("x"), Account: acc.Name, LoginAddress: "mjl@mox.example"})
+		tcheck(t, err, "add tls public key")
+	}
+	err = TLSPublicKeyAdd(ctxbg, &TLSPublicKey{Name: "key", Fingerprint: "fp-last", Type: "ed25519", CertDER: []byte("x"), Account: acc.Name, LoginAddress: "mjl@mox.example"})
+	if !errors.Is(err, ErrTLSPublicKeyLimit) {
+		t.Fatalf("adding tls public key past limit: got %v, expected ErrTLSPublicKeyLimit", err)
 	}
 }

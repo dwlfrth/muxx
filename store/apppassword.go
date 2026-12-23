@@ -62,6 +62,16 @@ func (ap AppPassword) allows(protocol string) bool {
 	return false
 }
 
+// Limits on app passwords: each login with what may be one reads all of the
+// account's, and there was no limit.
+const (
+	appPasswordsMax    = 100
+	appPasswordNameMax = 256
+)
+
+// ErrAppPasswordLimit is returned by AppPasswordAdd past a limit.
+var ErrAppPasswordLimit = errors.New("app password limit")
+
 func appPasswordHash(letters string) []byte {
 	h := sha256.Sum256([]byte(letters))
 	return h[:]
@@ -77,6 +87,9 @@ func (a *Account) AppPasswordAdd(ctx context.Context, log mlog.Log, ap *AppPassw
 	if !ap.IMAP && !ap.SMTP && !ap.WebAPI {
 		return "", errors.New("app password must allow at least one of imap, smtp and webapi")
 	}
+	if len(ap.Name) > appPasswordNameMax {
+		return "", fmt.Errorf("%w: name longer than %d bytes", ErrAppPasswordLimit, appPasswordNameMax)
+	}
 
 	letters, err := randomLetters(16)
 	if err != nil {
@@ -85,6 +98,11 @@ func (a *Account) AppPasswordAdd(ctx context.Context, log mlog.Log, ap *AppPassw
 	shown := appPasswordFormat(letters)
 
 	err = a.DB.Write(ctx, func(tx *bstore.Tx) error {
+		if n, err := bstore.QueryTx[AppPassword](tx).Count(); err != nil {
+			return err
+		} else if n >= appPasswordsMax {
+			return fmt.Errorf("%w: at most %d app passwords", ErrAppPasswordLimit, appPasswordsMax)
+		}
 		ap.ID = 0
 		ap.Created = time.Time{}
 		ap.LastUsed = time.Time{}

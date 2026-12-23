@@ -371,10 +371,16 @@ var sses = struct {
 
 // sse represents an sse connection.
 type sse struct {
-	ID          int64        // Also returned in EventStart and used in Request to identify the request.
-	AccountName string       // Used to check the authenticated user has access to the SSE connection.
-	Request     chan Request // Goroutine will receive requests from here, coming from API calls.
+	ID          int64         // Also returned in EventStart and used in Request to identify the request.
+	AccountName string        // Used to check the authenticated user has access to the SSE connection.
+	Request     chan Request  // Goroutine will receive requests from here, coming from API calls.
+	Evict       chan struct{} // Closed when a newer connection of the account replaces it.
 }
+
+// sseMaxPerAccount is the number of sse connections an account can have; the
+// oldest is closed for a new one. There was no limit: tokens are used once, but a
+// new one could be fetched for each connection.
+const sseMaxPerAccount = 50
 
 // called by the goroutine when the connection is closed or breaks.
 func (sse sse) unregister() {
@@ -396,7 +402,22 @@ func sseRegister(accountName string) sse {
 	sses.Lock()
 	defer sses.Unlock()
 	sses.gen++
-	v := sse{sses.gen, accountName, make(chan Request, 1)}
+	v := sse{sses.gen, accountName, make(chan Request, 1), make(chan struct{})}
+	var oldest sse
+	n := 0
+	for _, o := range sses.m {
+		if o.AccountName == accountName {
+			n++
+			if oldest.ID == 0 || o.ID < oldest.ID {
+				oldest = o
+			}
+		}
+	}
+	if n >= sseMaxPerAccount {
+		// Removed here, under the lock, so closed once.
+		delete(sses.m, oldest.ID)
+		close(oldest.Evict)
+	}
 	sses.m[v.ID] = v
 	return v
 }
@@ -1009,6 +1030,14 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 		}
 
 		select {
+		case <-sse.Evict:
+			log.Info("ending event stream, replaced by a newer one of the account")
+			// Work around go vet, it doesn't see defer cancelDrain.
+			if reqctxcancel != nil {
+				reqctxcancel()
+			}
+			return
+
 		case <-ended:
 			log.Info("ending event stream, session ended")
 			// Work around go vet, it doesn't see defer cancelDrain.
