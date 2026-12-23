@@ -133,6 +133,8 @@ func Check(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind stri
 	// todo future: possibly get a session-tied value to use in paths for resources, and verify server-side that it matches the session token.
 	var csrfValue string
 	if requireCSRF && postFormCSRF {
+		// Read before the session is checked, so limited: the form is small.
+		LimitBody(log, w, r)
 		csrfValue = r.PostFormValue("csrf")
 	} else {
 		csrfValue = r.Header.Get("x-mox-csrf")
@@ -218,12 +220,20 @@ func PreLogin(log mlog.Log, w http.ResponseWriter, r *http.Request) bool {
 	default:
 		return false
 	}
+	LimitBody(log, w, r)
+	return true
+}
+
+// LimitBody limits the request body to PreLoginMaxBody, sent within 30 seconds,
+// for requests read before login, which anyone can make: without it, one request
+// of 200 MB to autodiscover took 859 MB of memory, and form parsing writes file
+// parts of any size to temporary files.
+func LimitBody(log mlog.Log, w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, PreLoginMaxBody)
 	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		log.Debugx("setting read deadline for api call before login", err)
+		log.Debugx("setting read deadline for request before login", err)
 	}
-	return true
 }
 
 func ClientIP(log mlog.Log, isForwarded bool, r *http.Request) net.IP {

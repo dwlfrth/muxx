@@ -97,8 +97,31 @@ func TestTOTP(t *testing.T) {
 	verify(strings.ToUpper(strings.ReplaceAll(recoveryCodes[0], "-", "")), nil)
 	verify(recoveryCodes[0], ErrTOTPInvalid) // Used up.
 	verify("abcde-fghij", ErrTOTPInvalid)
-	if _, n, _ := acc.TOTPStatus(ctxbg); n != totpRecoveryCodes-1 {
-		t.Fatalf("got %d recovery codes, expected %d", n, totpRecoveryCodes-1)
+
+	// Wrong codes are limited per account: past the limit, a valid code is refused,
+	// a recovery code still works. Without it, 1000 addresses could try about 50,000
+	// codes a day.
+	unuse := func() { // Makes codeAt(step) valid again.
+		t.Helper()
+		tt := secret()
+		tt.LastStep = step - 2
+		err := acc.DB.Update(ctxbg, &tt)
+		tcheck(t, err, "update totp")
+	}
+	totpFails.m = map[string]totpFail{}
+	for range totpFailLimit {
+		verify("000000", ErrTOTPInvalid)
+	}
+	unuse()
+	verify(codeAt(step), ErrTOTPLimited)
+	verify(recoveryCodes[1], nil)
+	f := totpFails.m["mjl"]
+	f.start = f.start.Add(-totpFailWindow - time.Second)
+	totpFails.m["mjl"] = f
+	verify(codeAt(step), nil) // The limit has passed.
+
+	if _, n, _ := acc.TOTPStatus(ctxbg); n != totpRecoveryCodes-2 {
+		t.Fatalf("got %d recovery codes, expected %d", n, totpRecoveryCodes-2)
 	}
 
 	auth := func(password, protocol string, expErr error) {
@@ -130,9 +153,16 @@ func TestTOTP(t *testing.T) {
 	}
 	auth("testtest", ProtocolWeb, nil)
 
-	// Disabling TOTP allows the account password again.
+	// Disabling TOTP allows the account password again, and forgets wrong codes,
+	// guesses against a secret no longer used.
+	for range totpFailLimit {
+		verify("000000", ErrTOTPInvalid)
+	}
 	err = acc.TOTPDisable(ctxbg, log)
 	tcheck(t, err, "disable")
+	if _, ok := totpFails.m["mjl"]; ok {
+		t.Fatalf("wrong codes kept after disabling two-factor authentication")
+	}
 	auth("testtest", ProtocolIMAP, nil)
 	verify("", nil)
 }

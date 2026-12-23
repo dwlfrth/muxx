@@ -31,7 +31,8 @@ func mtastsPolicyHandle(w http.ResponseWriter, r *http.Request) {
 	}
 	domain, err := dns.ParseDomain(host)
 	if err != nil {
-		log().Errorx("mtasts policy request: bad domain", err, slog.String("host", host))
+		// Debug: the client chooses the host.
+		log().Debugx("mtasts policy request: bad domain", err, slog.String("host", host))
 		http.NotFound(w, r)
 		return
 	}

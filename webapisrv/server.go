@@ -384,7 +384,10 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "500 - internal server error - cannot find remote ip", http.StatusInternalServerError)
 		return
 	}
-	if !mox.LimiterFailedAuth.CanAdd(clientIP, t0, 1) {
+	// Counted before the check, and reset on success, as for web logins: checking first
+	// and counting a failure after the password check let concurrent requests all
+	// pass the limit.
+	if !mox.LimiterFailedAuth.Add(clientIP, t0, 1) {
 		metrics.AuthenticationRatelimitedInc("webapi")
 		log.Debug("refusing connection due to many auth failures", slog.Any("clientip", clientIP))
 		http.Error(w, "429 - too many auth attempts", http.StatusTooManyRequests)
@@ -431,7 +434,6 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var err error
 	acc, la.AccountName, _, err = store.OpenEmailAuth(log, email, password, true, store.ProtocolWebAPI)
 	if err != nil {
-		mox.LimiterFailedAuth.Add(clientIP, t0, 1)
 		if errors.Is(err, mox.ErrDomainNotFound) || errors.Is(err, mox.ErrAddressNotFound) || errors.Is(err, store.ErrUnknownCredentials) || errors.Is(err, store.ErrLoginDisabled) {
 			log.Debug("bad http basic authentication credentials")
 			metricResults.WithLabelValues(fn, "badauth").Inc()

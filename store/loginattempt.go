@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/mjl-/bstore"
@@ -163,9 +164,26 @@ func startLoginAttemptWriter() {
 func LoginAttemptAdd(ctx context.Context, log mlog.Log, a LoginAttempt) {
 	metrics.AuthenticationInc(a.Protocol, a.AuthMech, string(a.Result))
 
+	a.UserAgent = CutClientText(a.UserAgent)
+	a.LoginAddress = CutClientText(a.LoginAddress)
+
 	a.log = log
 	// Send login attempt to writer. Only blocks if there are lots of login attempts.
 	writeLoginAttempt <- a
+}
+
+// maxClientText is the length CutClientText keeps.
+const maxClientText = 256
+
+// CutClientText returns s cut to maxClientText bytes, for text a client sends
+// before logging in that is logged or stored: user agents and login addresses.
+// Uncut, one failed login attempt stored 900 KB of IMAP ID values, and up to
+// 10000 such records are kept per account.
+func CutClientText(s string) string {
+	if len(s) <= maxClientText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxClientText], "") + "..."
 }
 
 func loginAttemptWrite(l ...LoginAttempt) {

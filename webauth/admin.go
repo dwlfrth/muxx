@@ -76,9 +76,8 @@ func (a *adminSessionAuth) login(ctx context.Context, log mlog.Log, username, pa
 		return false, false, adminPasswordName, nil
 	}
 
-	a.Lock()
-	defer a.Unlock()
-
+	// Without the session lock: bcrypt takes a while, and every admin request
+	// needs that lock.
 	p := mox.ConfigDirPath(mox.Conf.Static.AdminPasswordFile)
 	buf, err := os.ReadFile(p)
 	if err != nil {

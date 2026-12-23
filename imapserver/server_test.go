@@ -6,6 +6,7 @@ import (
 	cryptorand "crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"math/big"
@@ -632,6 +633,28 @@ func TestLogin(t *testing.T) {
 
 	tc.transactf("bad", "logout badarg")
 	tc.transactf("ok", "logout")
+}
+
+// TestLoginLimitOpenConnection checks that a connection opened before its address
+// passed the limit of failed logins is closed at its next attempt: the limit was
+// only checked when connections opened, so open ones kept guessing passwords.
+func TestLoginLimitOpenConnection(t *testing.T) {
+	for _, cmd := range []string{`login mjl@mox.example "%s"`, `authenticate plain %s`} {
+		tc := start(t, false)
+		ip := net.ParseIP("127.0.0.10")
+		for mox.LimiterFailedAuth.Add(ip, time.Now(), 1) {
+		}
+		arg := password0
+		if strings.HasPrefix(cmd, "authenticate") {
+			arg = base64.StdEncoding.EncodeToString([]byte("\x00mjl@mox.example\x00" + password0))
+		}
+		tc.cmdf("", cmd, arg)
+		resp, err := tc.client.ReadResponse()
+		if err == nil && resp.Status == imapclient.OK {
+			t.Fatalf("%s: login accepted after the address passed the limit of failed logins", cmd)
+		}
+		tc.close()
+	}
 }
 
 // Test that commands don't work in the states they are not supposed to.

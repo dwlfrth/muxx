@@ -169,7 +169,10 @@ func HandleStatic(h *config.WebStatic, compress bool, w http.ResponseWriter, r *
 
 	var fspath string
 	if h.StripPrefix != "" {
-		if !strings.HasPrefix(r.URL.Path, h.StripPrefix) {
+		// What remains must start a path: with StripPrefix /files, /files../x left
+		// ../x, a file next to Root.
+		rest, ok := strings.CutPrefix(r.URL.Path, h.StripPrefix)
+		if !ok || rest != "" && !strings.HasPrefix(rest, "/") && !strings.HasSuffix(h.StripPrefix, "/") {
 			if h.ContinueNotFound {
 				// We haven't handled this request, try a next WebHandler in the list.
 				return false
@@ -177,7 +180,7 @@ func HandleStatic(h *config.WebStatic, compress bool, w http.ResponseWriter, r *
 			http.NotFound(w, r)
 			return true
 		}
-		fspath = filepath.Join(h.Root, strings.TrimPrefix(r.URL.Path, h.StripPrefix))
+		fspath = filepath.Join(h.Root, rest)
 	} else {
 		fspath = filepath.Join(h.Root, r.URL.Path)
 	}

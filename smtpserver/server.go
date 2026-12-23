@@ -1324,6 +1324,15 @@ func (c *conn) cmdAuth(p *parser) {
 		xsmtpUserErrorf(smtp.C503BadCmdSeq, smtp.SeProto5BadCmdOrSeq1, "authentication not allowed during mail transaction")
 	}
 
+	// Checked before each attempt, not only when the connection opens: connections
+	// opened before the limit was reached kept guessing passwords.
+	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
+		metrics.AuthenticationRatelimitedInc("submission")
+		c.log.Debug("closing connection due to many auth failures", slog.Any("remoteip", c.remoteIP))
+		c.xwritecodeline(smtp.C421ServiceUnavail, smtp.SePol7Other0, "too many auth failures", nil)
+		panic(errIO)
+	}
+
 	// Whether the account password was used, not an app password or client
 	// certificate, and the app password used, for ending the connection when it is
 	// no longer allowed.

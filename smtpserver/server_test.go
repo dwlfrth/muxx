@@ -4,6 +4,7 @@ package smtpserver
 // todo: test delivering a message to multiple recipients, and with some of them failing.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -349,6 +350,42 @@ func checkEvaluationCount(t *testing.T, n int) []dmarcdb.Evaluation {
 }
 
 // Test submission from authenticated user.
+// TestSubmissionAuthLimitOpenConnection checks that a connection opened before its
+// address passed the limit of failed logins is closed at its next AUTH: the limit
+// was only checked when connections opened, so open ones kept guessing passwords.
+func TestSubmissionAuthLimitOpenConnection(t *testing.T) {
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), dns.MockResolver{})
+	defer ts.close()
+	ts.submission = true
+	ts.runRaw(func(conn net.Conn) {
+		br := bufio.NewReader(conn)
+		readReply := func() string {
+			t.Helper()
+			var last string
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return "(closed: " + err.Error() + ")"
+				}
+				last = line
+				if len(line) < 4 || line[3] != '-' {
+					return strings.TrimSpace(last)
+				}
+			}
+		}
+		readReply() // Greeting.
+		fmt.Fprintf(conn, "EHLO localhost\r\n")
+		readReply()
+		for mox.LimiterFailedAuth.Add(net.ParseIP("127.0.0.10"), time.Now(), 1) {
+		}
+		fmt.Fprintf(conn, "AUTH PLAIN %s\r\n", base64.StdEncoding.EncodeToString([]byte("\x00mjl@mox.example\x00test1234")))
+		if reply := readReply(); !strings.HasPrefix(reply, "421 ") {
+			t.Fatalf("AUTH after the address passed the limit of failed logins: got %q, expected 421", reply)
+		}
+		conn.Close()
+	})
+}
+
 func TestSubmission(t *testing.T) {
 	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), dns.MockResolver{})
 	defer ts.close()

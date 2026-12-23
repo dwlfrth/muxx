@@ -2484,7 +2484,7 @@ func (c *conn) cmdID(tag, cmd string, p *parser) {
 	}
 	p.xempty()
 
-	c.userAgent = strings.Join(values, " ")
+	c.userAgent = store.CutClientText(strings.Join(values, " "))
 
 	// The ID command is typically sent soon after authentication. So we've prepared
 	// the LoginAttempt and write it now.
@@ -2495,8 +2495,8 @@ func (c *conn) cmdID(tag, cmd string, p *parser) {
 		c.loginAttemptTime = time.Time{}
 	}
 
-	// We just log the client id.
-	c.log.Info("client id", slog.Any("params", params))
+	// We just log the client id, cut: anyone can send up to 1 MB of it.
+	c.log.Info("client id", slog.String("id", c.userAgent))
 
 	// Response syntax: ../rfc/2971:243
 	// We send our name, and only the version for authenticated users. ../rfc/2971:193
@@ -2605,6 +2605,18 @@ func (c *conn) liveLoginSet(checked time.Time, password bool, appPasswordID int6
 	})
 }
 
+// xcheckAuthLimit closes the connection when its address has passed the limit of
+// failed logins. Checked before each attempt, not only when the connection opens:
+// connections opened before the limit was reached kept guessing passwords.
+func (c *conn) xcheckAuthLimit() {
+	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
+		metrics.AuthenticationRatelimitedInc("imap")
+		c.log.Debug("closing connection due to many auth failures", slog.Any("remoteip", c.remoteIP))
+		c.xwritelinef("* BYE too many auth failures")
+		panic(cleanClose)
+	}
+}
+
 // Authenticate using SASL. Supports multiple back and forths between client and
 // server to finish authentication, unlike LOGIN which is just a single
 // username/password.
@@ -2615,6 +2627,8 @@ func (c *conn) liveLoginSet(checked time.Time, password bool, appPasswordID int6
 func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 	// Command: ../rfc/9051:1403 ../rfc/3501:1519
 	// Examples: ../rfc/9051:1520 ../rfc/3501:1631
+
+	c.xcheckAuthLimit()
 
 	// For many failed auth attempts, slow down verification attempts.
 	if c.authFailed > 3 && authFailDelay > 0 {
@@ -2813,6 +2827,8 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 // Status: Not authenticated.
 func (c *conn) cmdLogin(tag, cmd string, p *parser) {
 	// Command: ../rfc/9051:1597 ../rfc/3501:1663
+
+	c.xcheckAuthLimit()
 
 	c.newLoginAttempt(true, "login")
 	defer func() {

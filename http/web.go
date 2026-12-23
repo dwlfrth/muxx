@@ -18,6 +18,7 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -250,18 +251,22 @@ func (w *loggingWriter) WriteHeader(statusCode int) {
 	w.W.WriteHeader(statusCode)
 }
 
+// acceptsGzip returns whether the request accepts a gzip-encoded response: it
+// lists gzip, without q=0 (RFC 9110, section 12.5.3).
 func acceptsGzip(r *http.Request) bool {
-	s := r.Header.Get("Accept-Encoding")
-	t := strings.Split(s, ",")
-	for _, e := range t {
-		e = strings.TrimSpace(e)
-		tt := strings.Split(e, ";")
-		if len(tt) > 1 && t[1] == "q=0" {
+	for e := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
+		coding, params, _ := strings.Cut(e, ";")
+		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
 			continue
 		}
-		if tt[0] == "gzip" {
-			return true
+		for p := range strings.SplitSeq(params, ";") {
+			if q, ok := strings.CutPrefix(strings.TrimSpace(p), "q="); ok {
+				if v, err := strconv.ParseFloat(q, 64); err == nil && v == 0 {
+					return false
+				}
+			}
 		}
+		return true
 	}
 	return false
 }

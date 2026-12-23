@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/mox-"
 )
 
@@ -338,4 +339,58 @@ func TestWebsocket(t *testing.T) {
 		w.WriteHeader(http.StatusSwitchingProtocols)
 	})
 	test("GET", wsreqhdrs, http.StatusSwitchingProtocols, wsresphdrs)
+}
+
+// TestAcceptsGzip checks Accept-Encoding with parameters: a single coding with a
+// parameter made acceptsGzip index past the list and panic, and q=0 was ignored.
+func TestAcceptsGzip(t *testing.T) {
+	for s, exp := range map[string]bool{
+		"":                false,
+		"gzip":            true,
+		"GZip":            true,
+		"br, gzip":        true,
+		"gzip;q=1":        true,
+		"gzip; q=0.5":     true,
+		"gzip;q=0":        false,
+		"gzip;q=0.000":    false,
+		"br;q=1":          false,
+		"br;q=0, gzip":    true,
+		"gzip;q=0, br":    false,
+		"identity, *;q=0": false,
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Accept-Encoding", s)
+		if got := acceptsGzip(r); got != exp {
+			t.Errorf("acceptsGzip(%q) = %v, expected %v", s, got, exp)
+		}
+	}
+}
+
+// TestStaticStripPrefix checks that a StripPrefix without trailing slash only
+// strips whole path elements: /files../secret.txt left ../secret.txt, which served
+// a file next to Root, and /files../ listed the directory above it.
+func TestStaticStripPrefix(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	err := os.Mkdir(root, 0o755)
+	tcheck(t, err, "mkdir")
+	err = os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("secret"), 0o644)
+	tcheck(t, err, "write secret")
+	err = os.WriteFile(filepath.Join(root, "public.txt"), []byte("public"), 0o644)
+	tcheck(t, err, "write public")
+
+	h := &config.WebStatic{StripPrefix: "/files", Root: root, ListFiles: true}
+	for target, exp := range map[string]int{
+		"/files/public.txt":   http.StatusOK,
+		"/files../secret.txt": http.StatusNotFound,
+		"/files../":           http.StatusNotFound,
+		"/filesx/public.txt":  http.StatusNotFound,
+	} {
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", target, nil)
+		HandleStatic(h, false, &loggingWriter{W: rec, R: r}, r)
+		if rec.Code != exp || strings.Contains(rec.Body.String(), "secret") {
+			t.Errorf("%s: status %d, body %q, expected status %d", target, rec.Code, rec.Body.String(), exp)
+		}
+	}
 }

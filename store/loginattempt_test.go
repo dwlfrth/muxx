@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mjl-/bstore"
 
@@ -120,4 +122,15 @@ func TestLoginAttempt(t *testing.T) {
 	l, err = LoginAttemptList(ctxbg, "", 0)
 	tcheck(t, err, "list login attempts")
 	tcompare(t, len(l), loginAttemptsMaxPerAccount)
+
+	// Text from the client is cut, on a UTF-8 boundary: one record kept 900 KB of
+	// IMAP ID values, sent before logging in.
+	a = a2
+	a.UserAgent = strings.Repeat("é", 450*1024)
+	a.LoginAddress = strings.Repeat("x", 100*1024) + "@mox.example"
+	LoginAttemptAdd(ctxbg, pkglog, a)
+	la := <-writeLoginAttempt
+	if len(la.UserAgent) > maxClientText+3 || len(la.LoginAddress) > maxClientText+3 || !utf8.ValidString(la.UserAgent) {
+		t.Fatalf("stored user agent of %d bytes and login address of %d bytes, expected at most %d, valid utf-8", len(la.UserAgent), len(la.LoginAddress), maxClientText+3)
+	}
 }
