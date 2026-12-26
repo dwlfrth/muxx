@@ -340,7 +340,9 @@ func (p *Proto) xdigits() string {
 			s.WriteString(string(rune(b)))
 			continue
 		}
-		p.xunreadbyte()
+		if err == nil {
+			p.xunreadbyte()
+		}
 		return s.String()
 	}
 }

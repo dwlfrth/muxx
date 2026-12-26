@@ -96,8 +96,7 @@ func testCondstoreQresync(t *testing.T, qresync, uidonly bool) {
 	// unmodified. Those messages have modseq 0 in the database. We use append for
 	// convenience, then adjust the records in the database.
 	// We have a workaround below to prevent triggering the consistency checker.
-	tc.account.SetSkipMessageModSeqZeroCheck(true)
-	defer tc.account.SetSkipMessageModSeqZeroCheck(false)
+	tc.account.SkipMessageModSeqZeroCheck()
 	tc.transactf("ok", "Append inbox () \" 1-Jan-2022 10:10:00 +0100\" {1+}\r\nx")
 	tc.transactf("ok", "Append inbox () \" 1-Jan-2022 10:10:00 +0100\" {1+}\r\nx")
 	tc.transactf("ok", "Append inbox () \" 1-Jan-2022 10:10:00 +0100\" {1+}\r\nx")

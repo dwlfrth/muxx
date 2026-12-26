@@ -70,8 +70,9 @@ func TestNumSetInterpret(t *testing.T) {
 	checkEqual(3, "*:4", "3:4")
 	checkEqual(3, "*:1", "1:3")
 	checkEqual(3, "1:*", "1:3")
-	checkEqual(3, "1,2,3", "1,2,3")
-	checkEqual(0, "1,2,3", "1,2,3")
+	checkEqual(3, "1,2,3", "1:3")
+	checkEqual(0, "1,2,3", "1:3")
+	checkEqual(0, "9,1:3,2:5,8,7:7,4294967295,4294967294", "1:5,7:9,4294967294:4294967295")
 	checkEqual(0, "1:3", "1:3")
 	checkEqual(0, "3:1", "1:3")
 

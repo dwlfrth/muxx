@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"maps"
 	"mime"
-	"net/textproto"
 	"slices"
 	"strings"
 
@@ -161,7 +160,7 @@ func (c *conn) cmdxFetch(isUID bool, tag, cmdstr string, p *parser) {
 	c.account.WithRLock(func() {
 		var err error
 		cmd.rtx, err = c.account.DB.Begin(context.TODO(), false)
-		cmd.xcheckf(err, "begin transaction")
+		xcheckf(err, "begin transaction")
 
 		// Ensure the mailbox still exists.
 		c.xmailboxID(cmd.rtx, c.mailboxID)
@@ -213,10 +212,10 @@ func (c *conn) cmdxFetch(isUID bool, tag, cmdstr string, p *parser) {
 			slices.Sort(vanishedUIDs)
 			slices.Sort(uids)
 
-			more := map[store.UID]struct{}{} // We'll add them at the end.
+			var more []store.UID // We'll add them at the end.
 			checkVanished := func(uid store.UID) {
-				if uid < c.uidnext && uidSearch(uids, uid) <= 0 && uidSearch(vanishedUIDs, uid) <= 0 {
-					more[uid] = struct{}{}
+				if uidSearch(uids, uid) <= 0 && uidSearch(vanishedUIDs, uid) <= 0 {
+					more = append(more, uid)
 				}
 			}
 
@@ -232,13 +231,14 @@ func (c *conn) cmdxFetch(isUID bool, tag, cmdstr string, p *parser) {
 				iter := nums.xinterpretStar(xlastUID).newIter()
 				for {
 					num, ok := iter.Next()
-					if !ok {
+					// Only UIDs below uidnext can have existed.
+					if !ok || store.UID(num) >= c.uidnext {
 						break
 					}
 					checkVanished(store.UID(num))
 				}
 			}
-			vanishedUIDs = slices.AppendSeq(vanishedUIDs, maps.Keys(more))
+			vanishedUIDs = append(vanishedUIDs, more...)
 			slices.Sort(vanishedUIDs)
 		} else {
 			uids = c.xnumSetEval(cmd.rtx, isUID, nums)
@@ -524,9 +524,6 @@ func (cmd *fetchCmd) xprocessAtt(a fetchAtt) []token {
 
 	case "BODY":
 		respField, t := cmd.xbody(a)
-		if respField == "" {
-			return nil
-		}
 		return []token{bare(respField), t}
 
 	case "BINARY.SIZE":
@@ -547,51 +544,20 @@ func (cmd *fetchCmd) xprocessAtt(a fetchAtt) []token {
 
 	case "BINARY":
 		respField, t := cmd.xbinary(a)
-		if respField == "" {
-			return nil
-		}
 		return []token{bare(respField), t}
 
 	case "RFC822.SIZE":
 		m := cmd.xensureMessage()
 		return []token{bare("RFC822.SIZE"), number(m.Size)}
 
-	case "RFC822.HEADER":
-		ba := fetchAtt{
-			field: "BODY",
-			peek:  true,
-			section: &sectionSpec{
-				msgtext: &sectionMsgtext{s: "HEADER"},
-			},
+	case "RFC822", "RFC822.HEADER", "RFC822.TEXT":
+		// Old names, equivalent to a BODY with section.
+		ba := fetchAtt{field: "BODY", section: &sectionSpec{}}
+		if _, name, ok := strings.Cut(a.field, "."); ok {
+			ba.section.msgtext = &sectionMsgtext{s: name}
+			ba.peek = name == "HEADER"
 		}
-		respField, t := cmd.xbody(ba)
-		if respField == "" {
-			return nil
-		}
-		return []token{bare(a.field), t}
-
-	case "RFC822":
-		ba := fetchAtt{
-			field:   "BODY",
-			section: &sectionSpec{},
-		}
-		respField, t := cmd.xbody(ba)
-		if respField == "" {
-			return nil
-		}
-		return []token{bare(a.field), t}
-
-	case "RFC822.TEXT":
-		ba := fetchAtt{
-			field: "BODY",
-			section: &sectionSpec{
-				msgtext: &sectionMsgtext{s: "TEXT"},
-			},
-		}
-		respField, t := cmd.xbody(ba)
-		if respField == "" {
-			return nil
-		}
+		_, t := cmd.xbody(ba)
 		return []token{bare(a.field), t}
 
 	case "FLAGS":
@@ -724,31 +690,30 @@ func (cmd *fetchCmd) xbinaryMessageReader(p *message.Part) io.Reader {
 
 // return header with only fields, or with everything except fields if "not" is set.
 func (cmd *fetchCmd) xmodifiedHeader(p *message.Part, fields []string, not bool) io.Reader {
+	return cmd.xfilterHeader(p, func(key string) bool {
+		return not != slices.ContainsFunc(fields, func(f string) bool { return strings.EqualFold(key, f) })
+	}, true)
+}
+
+// xfilterHeader returns the header with only the fields for which keep returns true,
+// and the empty line that ends the header if keepEnd is set.
+func (cmd *fetchCmd) xfilterHeader(p *message.Part, keep func(key string) bool, keepEnd bool) io.Reader {
 	h, err := io.ReadAll(p.HeaderReader())
 	cmd.xcheckf(err, "reading header")
 
-	matchesFields := func(line []byte) bool {
-		k := bytes.TrimRight(bytes.SplitN(line, []byte(":"), 2)[0], " \t")
-		for _, f := range fields {
-			if bytes.EqualFold(k, []byte(f)) {
-				return true
-			}
-		}
-		return false
-	}
-
-	var match bool
+	var kept bool
 	hb := &bytes.Buffer{}
-	for len(h) > 0 {
-		line := h
-		i := bytes.Index(line, []byte("\r\n"))
-		if i >= 0 {
-			line = line[:i+2]
+	for line := range bytes.SplitAfterSeq(h, []byte("\r\n")) {
+		if len(line) == 0 {
+			continue
 		}
-		h = h[len(line):]
-
-		match = matchesFields(line) || match && (bytes.HasPrefix(line, []byte(" ")) || bytes.HasPrefix(line, []byte("\t")))
-		if match != not || len(line) == 2 {
+		if len(line) == 2 {
+			kept = keepEnd
+		} else if line[0] != ' ' && line[0] != '\t' {
+			key, _, _ := bytes.Cut(line, []byte(":"))
+			kept = keep(string(bytes.TrimRight(key, " \t")))
+		}
+		if kept {
 			hb.Write(line)
 		}
 	}
@@ -767,10 +732,7 @@ func (cmd *fetchCmd) xbinary(a fetchAtt) (string, token) {
 		return cmd.sectionRespField(a), readerSyncliteral{r}
 	}
 
-	p := part
-	if len(a.sectionBinary) > 0 {
-		p = cmd.xpartnumsDeref(a.sectionBinary, p)
-	}
+	p := cmd.xpartnumsDeref(a.sectionBinary, part)
 	if len(p.Parts) != 0 || p.Message != nil {
 		// ../rfc/9051:4385
 		cmd.xerrorf("binary only allowed on leaf parts, not multipart/* or message/rfc822 or message/global")
@@ -832,12 +794,7 @@ func (cmd *fetchCmd) xbody(a fetchAtt) (string, token) {
 	sr := cmd.xsection(a.section, part)
 
 	if a.partial != nil {
-		n, err := io.Copy(io.Discard, io.LimitReader(sr, int64(a.partial.offset)))
-		cmd.xcheckf(err, "skipping to offset for partial")
-		if n != int64(a.partial.offset) {
-			return respField, syncliteral("") // ../rfc/3501:3143 ../rfc/9051:4418
-		}
-		return respField, readerSyncliteral{io.LimitReader(sr, int64(a.partial.count))}
+		sr = cmd.xpartialReader(a.partial, sr)
 	}
 	return respField, readerSyncliteral{sr}
 }
@@ -893,30 +850,9 @@ func (cmd *fetchCmd) xsection(section *sectionSpec, p *message.Part) io.Reader {
 	}
 
 	// MIME header, see ../rfc/9051:4514 ../rfc/2045:1652
-	h, err := io.ReadAll(p.HeaderReader())
-	cmd.xcheckf(err, "reading header")
-
-	matchesFields := func(line []byte) bool {
-		k := textproto.CanonicalMIMEHeaderKey(string(bytes.TrimRight(bytes.SplitN(line, []byte(":"), 2)[0], " \t")))
-		return strings.HasPrefix(k, "Content-")
-	}
-
-	var match bool
-	hb := &bytes.Buffer{}
-	for len(h) > 0 {
-		line := h
-		i := bytes.Index(line, []byte("\r\n"))
-		if i >= 0 {
-			line = line[:i+2]
-		}
-		h = h[len(line):]
-
-		match = matchesFields(line) || match && (bytes.HasPrefix(line, []byte(" ")) || bytes.HasPrefix(line, []byte("\t")))
-		if match {
-			hb.Write(line)
-		}
-	}
-	return hb
+	return cmd.xfilterHeader(p, func(key string) bool {
+		return len(key) >= len("Content-") && strings.EqualFold(key[:len("Content-")], "Content-")
+	}, false)
 }
 
 func (cmd *fetchCmd) xsectionMsgtext(smt *sectionMsgtext, p *message.Part) io.Reader {

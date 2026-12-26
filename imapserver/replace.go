@@ -256,8 +256,10 @@ func (c *conn) cmdxReplace(isUID bool, tag, cmd string, p *parser) {
 			qom := bstore.QueryTx[store.Message](tx)
 			qom.FilterNonzero(store.Message{MailboxID: mbSrc.ID, UID: uidOld})
 			om, err = qom.Get()
-			xcheckf(err, "get old message to replace from database")
-			if om.Expunged {
+			if err != bstore.ErrAbsent {
+				xcheckf(err, "get old message to replace from database")
+			}
+			if err == bstore.ErrAbsent || om.Expunged {
 				oldMsgExpunged = true
 				return
 			}
@@ -336,7 +338,7 @@ func (c *conn) cmdxReplace(isUID bool, tag, cmd string, p *parser) {
 	// If we couldn't find the message, send a NO response. We've just applied pending
 	// changes, which should have expunged the absent message.
 	if oldMsgExpunged {
-		xuserErrorf("message to be replaced has been expunged")
+		xuserErrorf("message to be replaced does not exist or has been expunged")
 	}
 
 	// If the destination mailbox is our currently selected mailbox, we register and
@@ -348,24 +350,9 @@ func (c *conn) cmdxReplace(isUID bool, tag, cmd string, p *parser) {
 		c.xbwritelinef("* %d EXISTS", c.exists)
 	}
 
-	// We must return vanished instead of expunge, and also highestmodseq, when qresync
-	// was enabled. ../rfc/8508:422 ../rfc/7162:1883
-	qresync := c.enabled[capQresync]
-
-	// Now that we are in sync with msgseq, we can find our old msgseq and say it is
-	// expunged or vanished. ../rfc/7162:1900
-	var oseq msgseq
-	if c.uidonly {
-		c.exists--
-	} else {
-		oseq = c.xsequence(om.UID)
-		c.sequenceRemove(oseq, om.UID)
-	}
-	if qresync || c.uidonly {
-		c.xbwritelinef("* VANISHED %d", om.UID)
-		// ../rfc/7162:1916
-	} else {
-		c.xbwritelinef("* %d EXPUNGE", oseq)
-	}
+	// Now that we are in sync with msgseq, we can remove the old message. We must
+	// return vanished instead of expunge, and also highestmodseq, when qresync was
+	// enabled. ../rfc/8508:422 ../rfc/7162:1883 ../rfc/7162:1900 ../rfc/7162:1916
+	c.xremoveUIDs([]store.UID{om.UID})
 	c.xwriteresultf("%s OK [HIGHESTMODSEQ %d] replaced", tag, nm.ModSeq.Client())
 }

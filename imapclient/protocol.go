@@ -2,7 +2,6 @@ package imapclient
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -66,47 +65,9 @@ const (
 
 // Response is a response to an IMAP command including any preceding untagged
 // responses. Response implements the error interface through result.
-//
-// See [UntaggedResponseGet] and [UntaggedResponseList] to retrieve specific types
-// of untagged responses.
 type Response struct {
 	Untagged []Untagged
 	Result
-}
-
-var (
-	ErrMissing  = errors.New("no response of type")        // Returned by UntaggedResponseGet.
-	ErrMultiple = errors.New("multiple responses of type") // Idem.
-)
-
-// UntaggedResponseGet returns the single untagged response of type T. Only
-// [ErrMissing] or [ErrMultiple] can be returned as error.
-func UntaggedResponseGet[T Untagged](resp Response) (T, error) {
-	var t T
-	var have bool
-	for _, e := range resp.Untagged {
-		if tt, ok := e.(T); ok {
-			if have {
-				return t, ErrMultiple
-			}
-			t = tt
-		}
-	}
-	if !have {
-		return t, ErrMissing
-	}
-	return t, nil
-}
-
-// UntaggedResponseList returns all untagged responses of type T.
-func UntaggedResponseList[T Untagged](resp Response) []T {
-	var l []T
-	for _, e := range resp.Untagged {
-		if tt, ok := e.(T); ok {
-			l = append(l, tt)
-		}
-	}
-	return l
 }
 
 // Result is the final response for a command, indicating success or failure.

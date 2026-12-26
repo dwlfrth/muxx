@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
-	"hash"
 	"io"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/moxio"
-	"github.com/dwlfrth/muxx/scram"
 )
 
 // Capability writes the IMAP4 "CAPABILITY" command, requesting a list of
@@ -47,7 +45,7 @@ func (c *Conn) StartTLS(config *tls.Config) (resp Response, rerr error) {
 	resp, rerr = c.transactf("starttls")
 	c.xcheckf(rerr, "starttls command")
 
-	conn := c.xprefixConn()
+	conn := moxio.PrefixConn(c.conn, c.br)
 	tlsConn := tls.Client(conn, config)
 	err := tlsConn.Handshake()
 	c.xcheckf(err, "tls handshake")
@@ -60,8 +58,6 @@ func (c *Conn) StartTLS(config *tls.Config) (resp Response, rerr error) {
 //
 // Authentication is not allowed while the "LOGINDISABLED" capability is announced.
 // Call [Conn.StartTLS] first.
-//
-// See [Conn.AuthenticateSCRAM] for a better authentication mechanism.
 func (c *Conn) Login(username, password string) (resp Response, rerr error) {
 	defer c.recover(&rerr, &resp)
 
@@ -79,8 +75,6 @@ func (c *Conn) Login(username, password string) (resp Response, rerr error) {
 //
 // Authentication is not allowed while the "LOGINDISABLED" capability is announced.
 // Call [Conn.StartTLS] first.
-//
-// See [Conn.AuthenticateSCRAM] for a better authentication mechanism.
 func (c *Conn) AuthenticatePlain(username, password string) (resp Response, rerr error) {
 	defer c.recover(&rerr, &resp)
 
@@ -99,70 +93,8 @@ func (c *Conn) AuthenticatePlain(username, password string) (resp Response, rerr
 	return c.responseOK()
 }
 
-// todo: implement cram-md5, write its credentials as traceauth.
-
-// AuthenticateSCRAM executes the IMAP4 "AUTHENTICATE" command with one of the
-// following SASL mechanisms: SCRAM-SHA-256(-PLUS) or SCRAM-SHA-1(-PLUS).//
-//
-// With SCRAM, the password is not sent to the server in plain text, but only
-// derived hashes are exchanged by both parties as proof of knowledge of password.
-//
-// Authentication is not allowed while the "LOGINDISABLED" capability is announced.
-// Call [Conn.StartTLS] first.
-//
-// Required capability: SCRAM-SHA-256-PLUS, SCRAM-SHA-256, SCRAM-SHA-1-PLUS,
-// SCRAM-SHA-1.
-//
-// The PLUS variants bind the authentication exchange to the TLS connection,
-// detecting MitM attacks.
-func (c *Conn) AuthenticateSCRAM(mechanism string, h func() hash.Hash, username, password string) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-
-	var cs *tls.ConnectionState
-	lmech := strings.ToLower(mechanism)
-	if strings.HasSuffix(lmech, "-plus") {
-		tlsConn, ok := c.conn.(*tls.Conn)
-		if !ok {
-			c.xerrorf("cannot use scram plus without tls")
-		}
-		xcs := tlsConn.ConnectionState()
-		cs = &xcs
-	}
-	sc := scram.NewClient(h, username, "", false, cs)
-	clientFirst, err := sc.ClientFirst()
-	c.xcheckf(err, "scram clientFirst")
-	// todo: only send clientFirst if server has announced SASL-IR
-	err = c.Writelinef("%s authenticate %s %s", c.nextTag(), mechanism, base64.StdEncoding.EncodeToString([]byte(clientFirst)))
-	c.xcheckf(err, "writing command line")
-
-	xreadContinuation := func() []byte {
-		var line string
-		line, rerr = c.readContinuation()
-		c.xresponse(rerr, &resp)
-		buf, err := base64.StdEncoding.DecodeString(line)
-		c.xcheckf(err, "parsing base64 from remote")
-		return buf
-	}
-
-	serverFirst := xreadContinuation()
-	clientFinal, err := sc.ServerFirst(serverFirst, password)
-	c.xcheckf(err, "scram clientFinal")
-	err = c.Writelinef("%s", base64.StdEncoding.EncodeToString([]byte(clientFinal)))
-	c.xcheckf(err, "write scram clientFinal")
-
-	serverFinal := xreadContinuation()
-	err = sc.ServerFinal(serverFinal)
-	c.xcheckf(err, "scram serverFinal")
-
-	// We must send a response to the server continuation line, but we have nothing to say. ../rfc/9051:6221
-	err = c.Writelinef("%s", base64.StdEncoding.EncodeToString(nil))
-	c.xcheckf(err, "scram client end")
-
-	return c.responseOK()
-}
-
 // CompressDeflate enables compression with deflate on the connection by executing
-// the IMAP4 "COMPRESS=DEFAULT" command.
+// the IMAP4 "COMPRESS=DEFLATE" command.
 //
 // Required capability: "COMPRESS=DEFLATE".
 //
@@ -183,7 +115,7 @@ func (c *Conn) CompressDeflate() (resp Response, rerr error) {
 	c.xtw = moxio.NewTraceWriter(mlog.New("imapclient", nil), "CW: ", fw)
 	c.xbw = bufio.NewWriter(c.xtw)
 
-	rc := c.xprefixConn()
+	rc := moxio.PrefixConn(c.conn, c.br)
 	fr := flate.NewReaderPartial(rc)
 	c.tr = moxio.NewTraceReader(mlog.New("imapclient", nil), "CR: ", fr)
 	c.br = bufio.NewReader(c.tr)
@@ -232,7 +164,7 @@ func (c *Conn) Create(mailbox string, specialUse []string) (resp Response, rerr 
 	defer c.recover(&rerr, &resp)
 	var useStr string
 	if len(specialUse) > 0 {
-		useStr = fmt.Sprintf(" USE (%s)", strings.Join(specialUse, " "))
+		useStr = fmt.Sprintf(" (USE (%s))", strings.Join(specialUse, " "))
 	}
 	return c.transactf("create %s%s", astring(mailbox), useStr)
 }
@@ -293,17 +225,6 @@ func (c *Conn) ListFull(subscribedOnly bool, patterns ...string) (resp Response,
 	return c.transactf(`list (%s) "" (%s) return (subscribed children special-use status (messages uidnext uidvalidity unseen deleted size recent appendlimit))`, subscribedStr, strings.Join(patterns, " "))
 }
 
-// Namespace requests the hiearchy separator using the IMAP4 "NAMESPACE" command.
-//
-// Required capability: "NAMESPACE" or "IMAP4rev2".
-//
-// Server will return an UntaggedNamespace response with personal/shared/other
-// namespaces if present.
-func (c *Conn) Namespace() (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("namespace")
-}
-
 // Status requests information about a mailbox using the IMAP4 "STATUS" command. For
 // example, number of messages, size, etc. At least one attribute required.
 func (c *Conn) Status(mailbox string, attrs ...StatusAttr) (resp Response, rerr error) {
@@ -331,7 +252,7 @@ func (c *Conn) Append(mailbox string, message Append) (resp Response, rerr error
 	return c.MultiAppend(mailbox, message)
 }
 
-// MultiAppend atomatically adds multiple messages to the mailbox.
+// MultiAppend atomically adds multiple messages to the mailbox.
 //
 // Required capability: "MULTIAPPEND"
 func (c *Conn) MultiAppend(mailbox string, message Append, more ...Append) (resp Response, rerr error) {
@@ -364,16 +285,8 @@ func (c *Conn) MultiAppend(mailbox string, message Append, more ...Append) (resp
 // note: No Idle or Notify command. Idle/Notify is better implemented by
 // writing the request and reading and handling the responses as they come in.
 
-// CloseMailbox closes the selected/active mailbox using the IMAP4 "CLOSE" command,
-// permanently removing ("expunging") any messages marked with \Deleted.
-//
-// See [Conn.Unselect] for closing a mailbox without permanently removing messages.
-func (c *Conn) CloseMailbox() (resp Response, rerr error) {
-	return c.transactf("close")
-}
-
 // Unselect closes the selected/active mailbox using the IMAP4 "UNSELECT" command,
-// but unlike MailboxClose does not permanently remove ("expunge") any messages
+// but unlike the CLOSE command does not permanently remove ("expunge") any messages
 // marked with \Deleted.
 //
 // Required capability: "UNSELECT" or "IMAP4rev2".
@@ -395,15 +308,6 @@ func (c *Conn) Expunge() (resp Response, rerr error) {
 	return c.transactf("expunge")
 }
 
-// UIDExpunge is like expunge, but only removes messages matching UID set, using
-// the IMAP4 "UID EXPUNGE" command.
-//
-// Required capability: "UIDPLUS" or "IMAP4rev2".
-func (c *Conn) UIDExpunge(uidSet NumSet) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("uid expunge %s", uidSet.String())
-}
-
 // Note: No search, fetch command yet due to its large syntax.
 
 // MSNStoreFlagsSet stores a new set of flags for messages matching message
@@ -417,20 +321,6 @@ func (c *Conn) UIDExpunge(uidSet NumSet) (resp Response, rerr error) {
 func (c *Conn) MSNStoreFlagsSet(seqset string, silent bool, flags ...string) (resp Response, rerr error) {
 	defer c.recover(&rerr, &resp)
 	item := "flags"
-	if silent {
-		item += ".silent"
-	}
-	return c.transactf("store %s %s (%s)", seqset, item, strings.Join(flags, " "))
-}
-
-// MSNStoreFlagsAdd is like [Conn.MSNStoreFlagsSet], but only adds flags, leaving
-// current flags on the message intact.
-//
-// Method [Conn.UIDStoreFlagsAdd], which operates on a uid set, should be
-// preferred.
-func (c *Conn) MSNStoreFlagsAdd(seqset string, silent bool, flags ...string) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	item := "+flags"
 	if silent {
 		item += ".silent"
 	}
@@ -491,65 +381,6 @@ func (c *Conn) UIDStoreFlagsClear(uidSet string, silent bool, flags ...string) (
 		item += ".silent"
 	}
 	return c.transactf("uid store %s %s (%s)", uidSet, item, strings.Join(flags, " "))
-}
-
-// MSNCopy adds messages from the sequences in the sequence set in the
-// selected/active mailbox to destMailbox using the IMAP4 "COPY" command.
-//
-// Method [Conn.UIDCopy], operating on UIDs instead of sequence numbers, should be
-// preferred.
-func (c *Conn) MSNCopy(seqSet string, destMailbox string) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("copy %s %s", seqSet, astring(destMailbox))
-}
-
-// UIDCopy is like copy, but operates on UIDs, using the IMAP4 "UID COPY" command.
-//
-// Required capability: "UIDPLUS" or "IMAP4rev2".
-func (c *Conn) UIDCopy(uidSet string, destMailbox string) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("uid copy %s %s", uidSet, astring(destMailbox))
-}
-
-// MSNSearch returns messages from the sequence set in the selected/active mailbox
-// that match the search critera using the IMAP4 "SEARCH" command.
-//
-// Method [Conn.UIDSearch], operating on UIDs instead of sequence numbers, should be
-// preferred.
-func (c *Conn) MSNSearch(seqSet string, criteria string) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("seach %s %s", seqSet, criteria)
-}
-
-// UIDSearch returns messages from the uid set in the selected/active mailbox that
-// match the search critera using the IMAP4 "SEARCH" command.
-//
-// Criteria is a search program, see RFC 9051 and RFC 3501 for details.
-//
-// Required capability: "UIDPLUS" or "IMAP4rev2".
-func (c *Conn) UIDSearch(seqSet string, criteria string) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("seach %s %s", seqSet, criteria)
-}
-
-// MSNMove moves messages from the sequence set in the selected/active mailbox to
-// destMailbox using the IMAP4 "MOVE" command.
-//
-// Required capability: "MOVE" or "IMAP4rev2".
-//
-// Method [Conn.UIDMove], operating on UIDs instead of sequence numbers, should be
-// preferred.
-func (c *Conn) MSNMove(seqSet string, destMailbox string) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("move %s %s", seqSet, astring(destMailbox))
-}
-
-// UIDMove is like move, but operates on UIDs, using the IMAP4 "UID MOVE" command.
-//
-// Required capability: "MOVE" or "IMAP4rev2".
-func (c *Conn) UIDMove(uidSet string, destMailbox string) (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("uid move %s %s", uidSet, astring(destMailbox))
 }
 
 // MSNReplace is like the preferred [Conn.UIDReplace], but operates on a message
