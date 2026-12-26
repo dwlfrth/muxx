@@ -77,12 +77,10 @@ ci-changes:
       file: .gitlab-ci.yml
     strategy: depend
 
-# Beyond build-test.yml: the checks of "make check", with pinned
-# versions, the vulnerability scan, and actionlint on muxx's own workflow, all
-# blocking. staticcheck skips SA1019: its findings are deprecations in code from
-# mox, not fixed yet (CLAUDE.md, "Decisions"). actionlint checks the workflow's shell scripts
-# only when shellcheck is installed, hence the install. A branch from mox
-# doesn't have the workflow, so both are skipped there.
+# Beyond build-test.yml: the checks of "make check", with pinned versions, the
+# vulnerability scan, shellcheck on the scripts, and actionlint on the workflows,
+# all blocking. actionlint checks the workflows' shell scripts only when
+# shellcheck is installed, hence the install.
 checks:
   extends: .skip-when-ci-changes
   stage: test
@@ -93,15 +91,11 @@ checks:
   - go vet ./...
   - GOOS=linux GOARCH=386 go vet ./...
   - go run github.com/gordonklaus/ineffassign@v0.1.0 ./...
-  - go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -checks inherit,-SA1019 ./...
+  - go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
   - go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-  - |
-    if [ -f .github/workflows/muxx-image.yml ]; then
-      apt-get update -qq && apt-get install -y -qq shellcheck >/dev/null
-      go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 .github/workflows/muxx-image.yml
-    else
-      echo "no muxx image workflow on this branch, actionlint skipped"
-    fi
+  - apt-get update -qq && apt-get install -y -qq shellcheck >/dev/null
+  - shellcheck --severity=warning ./*.sh webapi/gendoc.sh rfc/fetch.sh testdata/integration/*.sh
+  - go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
 
 # The whole test suite under the race detector, with the Makefile's target. Go
 # stable only, and on main only, to save compute minutes.

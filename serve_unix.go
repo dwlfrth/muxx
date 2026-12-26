@@ -3,14 +3,11 @@
 package main
 
 import (
-	"context"
-	cryptorand "crypto/rand"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
@@ -217,26 +214,10 @@ Only implemented on unix systems, not Windows.
 
 	syscall.Umask(syscall.Umask(007) | 007)
 
-	// Initialize key and random buffer for creating opaque SMTP
-	// transaction IDs based on "cid"s.
-	recvidpath := mox.DataDirPath("receivedid.key")
-	recvidbuf, err := os.ReadFile(recvidpath)
-	if err != nil || len(recvidbuf) != 16+8 {
-		recvidbuf = make([]byte, 16+8)
-		cryptorand.Read(recvidbuf)
-		if err := os.WriteFile(recvidpath, recvidbuf, 0660); err != nil {
-			log.Fatalx("writing recvidpath", err, slog.String("path", recvidpath))
-		}
-		err := os.Chown(recvidpath, int(mox.Conf.Static.UID), 0)
-		log.Check(err, "chown receveidid.key",
-			slog.String("path", recvidpath),
-			slog.Any("uid", mox.Conf.Static.UID),
-			slog.Any("gid", 0))
-		err = os.Chmod(recvidpath, 0640)
-		log.Check(err, "chmod receveidid.key to 0640", slog.String("path", recvidpath))
-	}
-	if err := mox.ReceivedIDInit(recvidbuf[:16], recvidbuf[16:]); err != nil {
-		log.Fatalx("init receivedid", err)
+	// Not as root: the user we'll run as can write in the data directory, and could
+	// make this path a symlink to any file. The root process doesn't need the key.
+	if os.Getuid() != 0 {
+		receivedIDInit(log, mox.DataDirPath("receivedid.key"))
 	}
 
 	// Start mox. If running as root, this will bind/listen on network sockets, and
@@ -259,24 +240,7 @@ Only implemented on unix systems, not Windows.
 
 	go monitorDNSBL(log)
 
-	ctlpath := mox.DataDirPath("ctl")
-	_ = os.Remove(ctlpath)
-	ctl, err := net.Listen("unix", ctlpath)
-	if err != nil {
-		log.Fatalx("listen on ctl unix domain socket", err)
-	}
-	go func() {
-		for {
-			conn, err := ctl.Accept()
-			if err != nil {
-				log.Printx("accept for ctl", err)
-				continue
-			}
-			cid := mox.Cid()
-			ctx := context.WithValue(mox.Context, mlog.CidKey, cid)
-			go servectl(ctx, cid, log.WithCid(cid), conn, func() { shutdown(log) })
-		}
-	}()
+	listenCtl(log)
 
 	// Remove old temporary files that somehow haven't been cleaned up.
 	tmpdir := mox.DataDirPath("tmp")
@@ -300,17 +264,7 @@ Only implemented on unix systems, not Windows.
 		}
 	}
 
-	// Graceful shutdown.
-	sigc := make(chan os.Signal, 1)
-	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
-	sig := <-sigc
-	log.Print("shutting down, waiting max 3s for existing connections", slog.Any("signal", sig))
-	shutdown(log)
-	if num, ok := sig.(syscall.Signal); ok {
-		os.Exit(int(num))
-	} else {
-		os.Exit(1)
-	}
+	waitShutdown(log)
 }
 
 // Set correct permissions for mox working directory, binary, config and data and service file.
@@ -335,7 +289,7 @@ func fixperms(log mlog.Log, workdir, configdir, datadir string, moxuid, moxgid u
 
 	checkf := func(err error, format string, args ...any) {
 		if err != nil {
-			panic(fserr{fmt.Errorf(format, args...)})
+			panic(fserr{fmt.Errorf("%s: %w", fmt.Sprintf(format, args...), err)})
 		}
 	}
 
@@ -439,59 +393,82 @@ func fixperms(log mlog.Log, workdir, configdir, datadir string, moxuid, moxgid u
 		}
 	}
 
-	walkchange := func(dir string) {
-		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				log.Printx("walk error, continuing", err, slog.String("path", path))
-				return nil
-			}
-			fi, err := d.Info()
-			if err != nil {
-				log.Printx("stat during walk, continuing", err, slog.String("path", path))
-				return nil
-			}
-			st, ok := fi.Sys().(*syscall.Stat_t)
-			if !ok {
-				log.Printx("syscall stat during walk, continuing", err, slog.String("path", path))
-				return nil
-			}
-			if st.Uid != moxuid || st.Gid != root {
-				err := os.Chown(path, int(moxuid), root)
-				log.Printx("walk chown, fixing uid/gid", err,
-					slog.String("path", path),
-					slog.Any("olduid", st.Uid),
-					slog.Any("oldgid", st.Gid),
-					slog.Any("newuid", moxuid),
-					slog.Any("newgid", root))
-			}
-			omode := fi.Mode() & (fs.ModeSetgid | 0777)
-			var nmode fs.FileMode
-			if fi.IsDir() {
-				nmode = fs.ModeSetgid | 0750
-			} else {
-				nmode = 0640
-			}
-			if omode != nmode {
-				err := os.Chmod(path, nmode)
-				log.Printx("walk chmod, fixing permissions", err,
-					slog.String("path", path),
-					slog.Any("oldmode", fmt.Sprintf("%03o", omode)),
-					slog.Any("newmode", fmt.Sprintf("%03o", nmode)))
-			}
-			return nil
-		})
-		log.Check(err, "walking dir to fix permissions", slog.String("dir", dir))
-	}
-
 	// If config or data dir needed fixing, also set uid/gid and mode and files/dirs
 	// inside, recursively. We don't always recurse, data probably contains many files.
 	if fixconfig {
 		log.Print("fixing permissions in config dir", slog.String("configdir", configdir))
-		walkchange(configdir)
+		fixpermsDir(log, configdir, moxuid)
 	}
 	if fixdata {
-		log.Print("fixing permissions in data dir", slog.String("configdir", configdir))
-		walkchange(datadir)
+		log.Print("fixing permissions in data dir", slog.String("datadir", datadir))
+		fixpermsDir(log, datadir, moxuid)
 	}
 	return nil
+}
+
+// fixpermsDir sets owner and permissions of all files and directories in dir.
+// Errors are logged, and don't stop the others from being fixed.
+//
+// We run as root in a directory another user can write in. So symlinks are not
+// followed, and through os.Root nothing outside dir is changed, also not when the
+// user replaces a file by a symlink while we are at it. Files of others with
+// multiple hard links are skipped: they can also be in use outside dir.
+func fixpermsDir(log mlog.Log, dir string, moxuid uint32) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		log.Printx("open dir to fix permissions, continuing", err, slog.String("dir", dir))
+		return
+	}
+	defer func() {
+		err := root.Close()
+		log.Check(err, "closing dir after fixing permissions")
+	}()
+
+	err = fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		path := filepath.Join(dir, name)
+		if err != nil {
+			log.Printx("walk error, continuing", err, slog.String("path", path))
+			return nil
+		}
+		fi, err := root.Lstat(name)
+		if err != nil {
+			log.Printx("stat during walk, continuing", err, slog.String("path", path))
+			return nil
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok {
+			log.Print("unexpected stat type during walk, continuing", slog.String("path", path))
+			return nil
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if !fi.IsDir() && st.Nlink > 1 && st.Uid != moxuid {
+			log.Print("not fixing permissions of file with multiple hard links", slog.String("path", path))
+			return nil
+		}
+		if st.Uid != moxuid || st.Gid != 0 {
+			err := root.Lchown(name, int(moxuid), 0)
+			log.Printx("walk chown, fixing uid/gid", err,
+				slog.String("path", path),
+				slog.Any("olduid", st.Uid),
+				slog.Any("oldgid", st.Gid),
+				slog.Any("newuid", moxuid),
+				slog.Any("newgid", 0))
+		}
+		omode := fi.Mode() & (fs.ModeSetgid | 0777)
+		nmode := fs.FileMode(0640)
+		if fi.IsDir() {
+			nmode = fs.ModeSetgid | 0750
+		}
+		if omode != nmode {
+			err := root.Chmod(name, nmode)
+			log.Printx("walk chmod, fixing permissions", err,
+				slog.String("path", path),
+				slog.Any("oldmode", fmt.Sprintf("%03o", omode)),
+				slog.Any("newmode", fmt.Sprintf("%03o", nmode)))
+		}
+		return nil
+	})
+	log.Check(err, "walking dir to fix permissions", slog.String("dir", dir))
 }

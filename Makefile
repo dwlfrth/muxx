@@ -40,7 +40,7 @@ test-upgrade: build
 
 # needed for "check" target
 install-staticcheck:
-	CGO_ENABLED=0 go install honnef.co/go/tools/cmd/staticcheck@latest
+	CGO_ENABLED=0 go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
 install-ineffassign:
 	CGO_ENABLED=0 go install github.com/gordonklaus/ineffassign@v0.1.0

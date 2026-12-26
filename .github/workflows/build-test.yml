@@ -2,6 +2,9 @@ name: Build and test
 
 on: [push, pull_request, workflow_dispatch]
 
+permissions:
+  contents: read
+
 jobs:
   build-test:
     runs-on: ubuntu-latest
@@ -17,7 +20,7 @@ jobs:
         with:
           node-version: 24
           cache: 'npm'
-      - run: 'touch */*.ts'
+      - run: 'touch ./*/*.ts'
 
       - uses: actions/setup-go@v7
         with:
@@ -25,7 +28,10 @@ jobs:
       - run: make build
 
       # Need to run tests with a temp dir on same file system for os.Rename to succeed.
+      # The runner has Chrome: the browser tests must run, not be skipped.
       - run: 'mkdir -p tmp && TMPDIR=$PWD/tmp make test'
+        env:
+          MUXX_BROWSERTEST: required
 
       - uses: actions/upload-artifact@v7
         with:

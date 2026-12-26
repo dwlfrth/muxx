@@ -3,17 +3,19 @@
 package main
 
 import (
-	"context"
 	"crypto/ed25519"
 	cryptorand "crypto/rand"
 	"crypto/x509"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +23,6 @@ import (
 	"github.com/dwlfrth/muxx/dmarcdb"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/imapclient"
-	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/mtastsdb"
 	"github.com/dwlfrth/muxx/queue"
@@ -29,16 +30,6 @@ import (
 	"github.com/dwlfrth/muxx/store"
 	"github.com/dwlfrth/muxx/tlsrptdb"
 )
-
-var ctxbg = context.Background()
-var pkglog = mlog.New("ctl", nil)
-
-func tcheck(t *testing.T, err error, errmsg string) {
-	if err != nil {
-		t.Helper()
-		t.Fatalf("%s: %v", errmsg, err)
-	}
-}
 
 // TestCtl executes commands through ctl. This tests at least the protocols (who
 // sends when/what) is tested. We often don't check the actual results, but
@@ -65,18 +56,40 @@ func TestCtl(t *testing.T) {
 		t.Helper()
 
 		cconn, sconn := net.Pipe()
-		clientxctl := ctl{conn: cconn, log: pkglog}
-		serverxctl := ctl{conn: sconn, log: pkglog}
+		clientxctl := newCtl(cconn, pkglog)
+		serverxctl := newCtl(sconn, pkglog)
 		done := make(chan struct{})
+		stop := struct{}{}
+		serverxctl.x = stop // As in servectl: errors are sent, instead of ending the process.
 		go func() {
+			defer close(done)
+			defer func() {
+				if x := recover(); x != nil && x != any(stop) {
+					panic(x)
+				}
+			}()
 			cid++
-			servectlcmd(ctxbg, &serverxctl, cid, func() {})
-			close(done)
+			servectlcmd(ctxbg, serverxctl, cid, func() {})
 		}()
-		fn(&clientxctl)
+		fn(clientxctl)
 		cconn.Close()
 		<-done
 		sconn.Close()
+	}
+
+	// Returns the stream a command responds with.
+	list := func(cmd string, params ...string) string {
+		t.Helper()
+		var b strings.Builder
+		testctl(func(xctl *ctl) {
+			xctl.xwrite(cmd)
+			for _, p := range params {
+				xctl.xwrite(p)
+			}
+			xctl.xreadok()
+			xctl.xstreamto(&b)
+		})
+		return b.String()
 	}
 
 	// "deliver"
@@ -132,6 +145,60 @@ func TestCtl(t *testing.T) {
 		ctlcmdQueueHoldrulesList(xctl)
 	})
 
+	if s := list("queueholdruleslist"); !strings.Contains(s, `sender domain "☺.mox.example", recipient domain "example.com"`) {
+		t.Fatalf("unexpected hold rules list %q", s)
+	}
+
+	// Sorting on the command-line must be accepted by the server.
+	for _, cmd := range []string{"queuehooklist", "queuehookretiredlist", "queuelist", "queueretiredlist"} {
+		for _, by := range []string{"queued", map[bool]string{true: "lastactivity", false: "nextattempt"}[strings.Contains(cmd, "retired")]} {
+			fs := flag.NewFlagSet("", flag.ContinueOnError)
+			var f, srt any
+			switch cmd {
+			case "queuehooklist":
+				f, srt = &queue.HookFilter{}, &queue.HookSort{}
+				flagHookFilterSort(fs, f.(*queue.HookFilter), srt.(*queue.HookSort))
+			case "queuehookretiredlist":
+				f, srt = &queue.HookRetiredFilter{}, &queue.HookRetiredSort{}
+				flagHookRetiredFilterSort(fs, f.(*queue.HookRetiredFilter), srt.(*queue.HookRetiredSort))
+			case "queuelist":
+				f, srt = &queue.Filter{}, &queue.Sort{}
+				flagFilterSort(fs, f.(*queue.Filter), srt.(*queue.Sort))
+			case "queueretiredlist":
+				f, srt = &queue.RetiredFilter{}, &queue.RetiredSort{}
+				flagRetiredFilterSort(fs, f.(*queue.RetiredFilter), srt.(*queue.RetiredSort))
+			}
+			tcheck(t, fs.Parse([]string{"-sort", by, "-asc"}), "parse flags")
+			fbuf, err := json.Marshal(f)
+			tcheck(t, err, "marshal")
+			sbuf, err := json.Marshal(srt)
+			tcheck(t, err, "marshal")
+			testctl(func(xctl *ctl) {
+				xctl.xwrite(cmd)
+				xctl.xwrite(string(fbuf))
+				xctl.xwrite(string(sbuf))
+				if line := xctl.xread(); line != "ok" {
+					t.Errorf("%s -sort %s: %s", cmd, by, line)
+					return
+				}
+				xctl.xstreamto(io.Discard)
+			})
+		}
+	}
+
+	// A bad stored sender gives an error, and doesn't stop the server.
+	mr := queue.MsgRetired{SenderAccount: "mjl", SenderLocalpart: "mjl", SenderDomainStr: "[bad]", RecipientLocalpart: "mjl", RecipientDomainStr: "mox.example", RecipientAddress: "mjl@mox.example"}
+	tcheck(t, queue.DB.Insert(ctxbg, &mr), "insert retired message")
+	testctl(func(xctl *ctl) {
+		xctl.xwrite("queueretiredlist")
+		xctl.xwrite("{}")
+		xctl.xwrite("{}")
+		if line := xctl.xread(); !strings.HasPrefix(line, "parsing sender: ") {
+			t.Fatalf("got %q, expected error about sender", line)
+		}
+	})
+	tcheck(t, queue.DB.Delete(ctxbg, &mr), "remove retired message")
+
 	// "queuelist"
 	testctl(func(xctl *ctl) {
 		ctlcmdQueueList(xctl, queue.Filter{}, queue.Sort{})
@@ -152,7 +219,7 @@ func TestCtl(t *testing.T) {
 
 	// "queuetransport"
 	testctl(func(xctl *ctl) {
-		ctlcmdQueueTransport(xctl, queue.Filter{}, "socks")
+		ctlcmdQueueTransport(xctl, queue.Filter{}, "")
 	})
 
 	// "queuerequiretls"
@@ -297,6 +364,10 @@ func TestCtl(t *testing.T) {
 	// "retrain", retrain junk filter.
 	testctl(func(xctl *ctl) {
 		ctlcmdRetrain(xctl, "mjl2")
+	})
+	// All accounts, also when one has no junk filter.
+	testctl(func(xctl *ctl) {
+		ctlcmdRetrain(xctl, "")
 	})
 
 	// "addressrm"
@@ -496,6 +567,13 @@ func TestCtl(t *testing.T) {
 		mb.Size += 1
 		err = acc.DB.Update(ctxbg, &mb)
 		tcheck(t, err, "update mailbox size")
+		// The wrong size is also in the account total, and must be fixed there too.
+		du := store.DiskUsage{ID: 1}
+		err = acc.DB.Get(ctxbg, &du)
+		tcheck(t, err, "get disk usage")
+		du.MessageSize += 1 - int64(len(content))
+		err = acc.DB.Update(ctxbg, &du)
+		tcheck(t, err, "update disk usage")
 
 		// Fix up the size.
 		ctlcmdFixmsgsize(xctl, "")
@@ -539,6 +617,19 @@ func TestCtl(t *testing.T) {
 		tcheck(t, err, "writing receivedid.key")
 		ctlcmdBackup(xctl, filepath.FromSlash("testdata/ctl/data/tmp/backup"), false)
 	})
+
+	// A backup inside the data directory must not include itself.
+	testctl(func(xctl *ctl) {
+		os.RemoveAll("testdata/ctl/data/backup")
+		ctlcmdBackup(xctl, filepath.FromSlash("testdata/ctl/data/backup"), false)
+	})
+	if _, err := os.Stat("testdata/ctl/data/backup/data/backup"); !os.IsNotExist(err) {
+		t.Fatalf("backup includes itself, stat error %v", err)
+	}
+	if _, err := os.Stat("testdata/ctl/data/backup/data/auth.db"); err != nil {
+		t.Fatalf("backup in data directory not complete: %v", err)
+	}
+	os.RemoveAll("testdata/ctl/data/backup")
 
 	// Verify the backup.
 	xcmd := cmd{

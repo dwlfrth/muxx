@@ -25,13 +25,6 @@ import (
 	"github.com/dwlfrth/muxx/smtpclient"
 )
 
-func tcheck(t *testing.T, err error, errmsg string) {
-	if err != nil {
-		t.Helper()
-		t.Fatalf("%s: %s", errmsg, err)
-	}
-}
-
 func TestDeliver(t *testing.T) {
 	log := mlog.New("integration", nil)
 	mlog.Logfmt = true
@@ -112,7 +105,7 @@ func TestDeliver(t *testing.T) {
 				t.Fatalf("delivery took %v, but should have taken at least 1 second, the first-time sender delay", d)
 			}
 		case <-time.After(30 * time.Second):
-			t.Fatalf("timeout after 5s waiting for IMAP IDLE notification of new message, should take about 1 second")
+			t.Fatalf("timeout after 30s waiting for IMAP IDLE notification of new message, should take about 1 second")
 		}
 	}
 
@@ -137,9 +130,9 @@ This is the message.
 		auth := func(mechanisms []string, cs *tls.ConnectionState) (sasl.Client, error) {
 			return sasl.NewClientPlain(mailfrom, password), nil
 		}
-		c, err := smtpclient.New(mox.Context, log.Logger, conn, smtpclient.TLSSkip, false, ourHostname, dns.Domain{ASCII: desthost}, smtpclient.Opts{Auth: auth})
+		c, err := smtpclient.New(ctxbg, log.Logger, conn, smtpclient.TLSSkip, false, ourHostname, dns.Domain{ASCII: desthost}, smtpclient.Opts{Auth: auth})
 		tcheck(t, err, "smtp hello")
-		err = c.Deliver(mox.Context, mailfrom, rcptto, int64(len(msg)), strings.NewReader(msg), false, false, false)
+		err = c.Deliver(ctxbg, mailfrom, rcptto, int64(len(msg)), strings.NewReader(msg), false, false, false)
 		tcheck(t, err, "deliver with smtp")
 		err = c.Close()
 		tcheck(t, err, "close smtpclient")
@@ -235,7 +228,7 @@ func expectTLSFail(t *testing.T, hostport string, nextproto string) {
 		t.Fatalf("unexpected success dialing %s for %s (should have failed with '%s')", hostport, nextproto, expected)
 		return
 	}
-	if fmt.Sprintf("%v", err) == expected {
+	if !strings.Contains(err.Error(), expected) {
 		t.Fatalf("unexpected error dialing %s for %s (expected %s): %v", hostport, nextproto, expected, err)
 	}
 }

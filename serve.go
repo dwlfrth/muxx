@@ -1,8 +1,14 @@
 package main
 
 import (
+	"context"
+	cryptorand "crypto/rand"
 	"fmt"
+	"log/slog"
+	"net"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/dwlfrth/muxx/dmarcdb"
@@ -115,4 +121,57 @@ func start(mtastsdbRefresher, sendDMARCReports, sendTLSReports, skipForkExec boo
 		<-make(chan struct{})
 	}()
 	return nil
+}
+
+// receivedIDInit initializes the key and random buffer for creating opaque SMTP
+// transaction IDs based on "cid"s, creating the file if needed.
+func receivedIDInit(log mlog.Log, path string) {
+	buf, err := os.ReadFile(path)
+	if err != nil || len(buf) != 16+8 {
+		buf = make([]byte, 16+8)
+		cryptorand.Read(buf)
+		if err := os.WriteFile(path, buf, 0640); err != nil {
+			log.Fatalx("writing receivedid.key", err, slog.String("path", path))
+		}
+	}
+	if err := mox.ReceivedIDInit(buf[:16], buf[16:]); err != nil {
+		log.Fatalx("init receivedid", err)
+	}
+}
+
+// listenCtl starts serving commands on the unix domain socket "ctl", replacing
+// the socket of an earlier process.
+func listenCtl(log mlog.Log) {
+	ctlpath := mox.DataDirPath("ctl")
+	_ = os.Remove(ctlpath)
+	ln, err := net.Listen("unix", ctlpath)
+	if err != nil {
+		log.Fatalx("listen on ctl unix domain socket", err)
+	}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				log.Printx("accept for ctl", err)
+				time.Sleep(time.Second) // E.g. out of file descriptors.
+				continue
+			}
+			cid := mox.Cid()
+			ctx := context.WithValue(mox.Context, mlog.CidKey, cid)
+			go servectl(ctx, cid, log.WithCid(cid), conn, func() { shutdown(log) })
+		}
+	}()
+}
+
+// waitShutdown waits for a signal to stop, shuts down gracefully and exits.
+func waitShutdown(log mlog.Log) {
+	sigc := make(chan os.Signal, 1)
+	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
+	sig := <-sigc
+	log.Print("shutting down, waiting max 3s for existing connections", slog.Any("signal", sig))
+	shutdown(log)
+	if num, ok := sig.(syscall.Signal); ok {
+		os.Exit(int(num))
+	}
+	os.Exit(1)
 }

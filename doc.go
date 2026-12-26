@@ -44,7 +44,7 @@ any parameters. Followed by the help and usage information for each command.
 	muxx queue suppress remove $account $address
 	muxx queue suppress lookup [-account account] $address
 	muxx queue webhook list [filtersortflags]
-	muxx queue webhook schedule [filterflags] $duration
+	muxx queue webhook schedule [filterflags] [-now] $duration
 	muxx queue webhook cancel [filterflags]
 	muxx queue webhook print $id
 	muxx queue webhook retired list [filtersortflags]
@@ -122,7 +122,7 @@ any parameters. Followed by the help and usage information for each command.
 	muxx tlsrpt lookup $domain
 	muxx tlsrpt parsereportmsg $messagefile ...
 	muxx version
-	muxx webapi [$method [$baseurl-with-credentials]
+	muxx webapi [$method [$baseurl-with-credentials]]
 	muxx example [$name]
 	muxx bumpuidvalidity $account [$mailbox]
 	muxx reassignuids $account [$mailboxid]
@@ -206,7 +206,7 @@ new mail deliveries.
 
 # muxx setaccountpassword
 
-Set new password an account.
+Set a new password for an account.
 
 The password is read from stdin. A bcrypt hash of the password, not the
 password itself, is stored in the account database.
@@ -221,8 +221,8 @@ for an account.
 
 Set a new admin password, for the web interface.
 
-The password is read from stdin. Its bcrypt hash is stored in a file named
-"adminpasswd" in the configuration directory.
+The password is read from stdin. Its bcrypt hash is stored in the file configured
+as AdminPasswordFile in muxx.conf.
 
 	usage: muxx setadminpassword
 
@@ -237,7 +237,7 @@ etc.
 
 Specify a pkg and an empty level to clear the configured level for a package.
 
-Valid labels: error, info, debug, trace, traceauth, tracedata.
+Valid levels: fatal, error, print, warn, info, debug, trace, traceauth, tracedata.
 
 	usage: muxx loglevels [$level [$pkg]]
 
@@ -614,9 +614,9 @@ The next delivery attempt is adjusted by the duration parameter. If the -now
 flag is set, the new delivery attempt is set to the duration added to the
 current time, instead of added to the current scheduled time.
 
-Schedule immediate delivery with "muxx queue schedule -now 0".
+Schedule immediate delivery with "muxx queue webhook schedule -now 0".
 
-	usage: muxx queue webhook schedule [filterflags] $duration
+	usage: muxx queue webhook schedule [filterflags] [-now] $duration
 	  -account string
 	    	account that queued the message/webhook
 	  -event value
@@ -1010,7 +1010,7 @@ newline, and maximum 256 characters because it is used in SMTP/IMAP.
 
 Enable login again for an account.
 
-Login attempts by the user no long result in an error message.
+Login attempts by the user no longer result in an error message.
 
 	usage: muxx config account enable $account
 
@@ -1129,7 +1129,7 @@ The certificate is written to $stem.$timestamp.certificate.pem.
 The private key and certificate are also written to
 $stem.$timestamp.ed25519privatekey-certificate.pem.
 
-The certificate can be added to an account with "muxx config account tlspubkey add".
+The certificate can be added to an account with "muxx config tlspubkey add".
 
 The combined file can be used with "muxx sendmail".
 
@@ -1419,7 +1419,7 @@ Parse a DMARC report from an email message, and print its extracted details.
 
 DMARC reports are periodically mailed, if requested in the DMARC DNS record of
 a domain. Reports are sent by mail servers that received messages with our
-domain in a From header. This may or may not be legatimate email. DMARC reports
+domain in a From header. This may or may not be legitimate email. DMARC reports
 contain summaries of evaluations of DMARC and DKIM/SPF, which can help
 understand email deliverability problems.
 
@@ -1639,7 +1639,7 @@ Prints this muxx version.
 
 Lists available methods, prints request/response parameters for method, or calls a method with a request read from standard input.
 
-	usage: muxx webapi [$method [$baseurl-with-credentials]
+	usage: muxx webapi [$method [$baseurl-with-credentials]]
 
 # muxx example
 

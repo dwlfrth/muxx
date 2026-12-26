@@ -1,6 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
-# note: If testdata/upgradetest.mbox.gz exists it will be imported it as part of
+# note: If testdata/upgradetest.mbox.gz exists it will be imported as part of
 # testing the upgrades. If this is a large mailbox, it will highlight performance
 # or resource consumption issues during upgrades.
 
@@ -14,7 +14,11 @@ set -e
 # Currently at 1024MB, needed for upgrading with 500k messages from v0.0.5 to
 # v0.0.9 (two new indexes on store.Message).
 memlimit=1024000
-ulimit -S -d $memlimit
+setlimit() {
+	# Not possible on all systems, e.g. macOS.
+	ulimit -S -d "$1" 2>/dev/null || echo "cannot set memory limit, continuing without"
+}
+setlimit $memlimit
 
 (rm -r testdata/upgrade 2>/dev/null || exit 0)
 mkdir testdata/upgrade
@@ -27,12 +31,12 @@ cd testdata/upgrade
 rm -r data
 echo
 
-# For each historic release (i.e. all tagged versions) except the first few that
+# For each historic mox release (tags v*, not muxx's own muxx-*) except the first few that
 # didn't have the gentestdata command, we generate a data directory for testing
 # and simulate upgrading to the currently checked out version.
 # The awk command reverses the tags, so we try the previous release first since
 # it is the most likely to fail.
-tagsrev=$(git tag --sort creatordate | grep -v '^v0\.0\.[123]$' | awk '{a[i++]=$0} END {for (j=i-1; j>=0;) print a[j--] }')
+tagsrev=$(git tag --sort creatordate --list 'v*' | grep -v '^v0\.0\.[123]$' | awk '{a[i++]=$0} END {for (j=i-1; j>=0;) print a[j--] }')
 if test "$tagsrev" = ""; then exit 0; fi
 for tag in $tagsrev; do
 	echo "Testing upgrade from $tag to current."
@@ -56,11 +60,13 @@ done
 echo "Testing upgrade from v0.0.5 + big import straight to current."
 tag=v0.0.5
 ./$tag/mox gentestdata stepdata
-ulimit -S -d unlimited
+setlimit unlimited
 echo 'Importing bulk data for upgrading.'
-gunzip < ../upgradetest.mbox.gz | time ./$tag/mox ximport mbox ./stepdata/accounts/test0 upgradetest /dev/stdin
+if test -f ../upgradetest.mbox.gz; then
+	gunzip < ../upgradetest.mbox.gz | time ./$tag/mox ximport mbox ./stepdata/accounts/test0 upgradetest /dev/stdin
+fi
 echo
-ulimit -S -d $memlimit
+setlimit $memlimit
 time ../../muxx -cpuprof ../../upgrade0-verifydata.cpu.pprof -memprof ../../upgrade0-verifydata.mem.pprof verifydata -skip-size-check stepdata
 time ../../muxx -loglevel info -cpuprof ../../upgrade0-openaccounts.cpu.pprof -memprof ../../upgrade0-openaccounts.mem.pprof openaccounts stepdata test0 test1 test2
 rm -r stepdata
@@ -68,7 +74,7 @@ rm -r stepdata
 
 # Also go step-wise through each released version. Having upgraded step by step
 # can have added more schema upgrades to the database files.
-tags=$(git tag --sort creatordate | grep -v '^v0\.0\.[123]$' | cat)
+tags=$(git tag --sort creatordate --list 'v*' | grep -v '^v0\.0\.[123]$')
 first=yes
 for tag in $tags; do
 	if test "$first" = yes; then
@@ -79,11 +85,11 @@ for tag in $tags; do
 	else
 		# v0.0.5 got the ximport command
 		if test $tag = v0.0.5 -a -f ../upgradetest.mbox.gz; then
-			ulimit -S -d unlimited
+			setlimit unlimited
 			echo 'Importing bulk data for upgrading.'
 			gunzip < ../upgradetest.mbox.gz | time ./$tag/mox ximport mbox ./stepdata/accounts/test0 upgradetest /dev/stdin
 			echo
-			ulimit -S -d $memlimit
+			setlimit $memlimit
 		fi
 
 		echo "Upgrade data to $tag."

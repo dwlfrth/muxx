@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -13,14 +12,11 @@ import (
 	"maps"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/admin"
 	"github.com/dwlfrth/muxx/config"
@@ -30,7 +26,6 @@ import (
 	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
@@ -42,9 +37,13 @@ import (
 type ctl struct {
 	cmd  string // Set for server-side of commands.
 	conn net.Conn
-	r    *bufio.Reader // Set for first reader.
+	r    *bufio.Reader // Reads from conn.
 	x    any           // If set, errors are handled by calling panic(x) instead of log.Fatal.
 	log  mlog.Log      // If set, along with x, logging is done here.
+}
+
+func newCtl(conn net.Conn, log mlog.Log) *ctl {
+	return &ctl{conn: conn, r: bufio.NewReader(conn), log: log}
 }
 
 // xctl opens a ctl connection.
@@ -54,7 +53,7 @@ func xctl() *ctl {
 	if err != nil {
 		log.Fatalf("connecting to control socket at %q: %v", p, err)
 	}
-	ctl := &ctl{conn: conn}
+	ctl := newCtl(conn, mlog.Log{})
 	version := ctl.xread()
 	if version != "ctlv0" {
 		log.Fatalf("ctl protocol mismatch, got %q, expected ctlv0", version)
@@ -68,8 +67,8 @@ func (c *ctl) xerror(msg string) {
 	if c.x == nil {
 		log.Fatalln(msg)
 	}
-	c.log.Debugx("ctl error", fmt.Errorf("%s", msg), slog.String("cmd", c.cmd))
-	c.xwrite(msg)
+	c.log.Debug("ctl error", slog.String("err", msg), slog.String("cmd", c.cmd))
+	fmt.Fprintln(c.conn, singleLine(msg))
 	panic(c.x)
 }
 
@@ -84,15 +83,17 @@ func (c *ctl) xcheck(err error, msg string) {
 		log.Fatalf("%s: %s", msg, err)
 	}
 	c.log.Debugx(msg, err, slog.String("cmd", c.cmd))
-	fmt.Fprintf(c.conn, "%s: %s\n", msg, err)
+	fmt.Fprintln(c.conn, singleLine(fmt.Sprintf("%s: %s", msg, err)))
 	panic(c.x)
+}
+
+// Commands, parameters and responses are lines, so cannot contain newlines.
+func singleLine(s string) string {
+	return strings.ReplaceAll(s, "\n", " ")
 }
 
 // Read a line and return it without trailing newline.
 func (c *ctl) xread() string {
-	if c.r == nil {
-		c.r = bufio.NewReader(c.conn)
-	}
 	line, err := c.r.ReadString('\n')
 	c.xcheck(err, "read from ctl")
 	return strings.TrimSuffix(line, "\n")
@@ -106,8 +107,14 @@ func (c *ctl) xreadok() {
 	}
 }
 
-// Write a string, typically a command or parameter.
+// Write a string, typically a command or parameter. A newline in it would make the
+// rest of the text the next parameter or command: refused for a client, replaced by
+// a server.
 func (c *ctl) xwrite(text string) {
+	if c.x == nil && strings.Contains(text, "\n") {
+		log.Fatalln("parameter must not contain a newline")
+	}
+	text = singleLine(text)
 	_, err := fmt.Fprintln(c.conn, text)
 	c.xcheck(err, "write")
 }
@@ -133,18 +140,86 @@ func (c *ctl) xstreamfrom(src io.Reader) {
 
 // Writer returns an io.Writer for a data stream to ctl.
 // When done writing, caller must call xclose to signal the end of the stream.
-// Behaviour of "x" is copied from ctl.
 func (c *ctl) writer() *ctlwriter {
-	return &ctlwriter{cmd: c.cmd, conn: c.conn, x: c.x, log: c.log}
+	return &ctlwriter{c}
 }
 
 // Reader returns an io.Reader for a data stream from ctl.
-// Behaviour of "x" is copied from ctl.
 func (c *ctl) reader() *ctlreader {
-	if c.r == nil {
-		c.r = bufio.NewReader(c.conn)
+	return &ctlreader{ctl: c}
+}
+
+// The functions below are for the server side: reading parameters and writing
+// results of commands.
+
+func (c *ctl) xreadid() int64 {
+	id, err := strconv.ParseInt(c.xread(), 10, 64)
+	c.xcheck(err, "parsing id")
+	return id
+}
+
+func (c *ctl) xreadbool(what string) bool {
+	s := c.xread()
+	if s != "true" && s != "false" {
+		c.xerror(fmt.Sprintf("parsing %s: invalid boolean %q", what, s))
 	}
-	return &ctlreader{cmd: c.cmd, conn: c.conn, r: c.r, x: c.x, log: c.log}
+	return s == "true"
+}
+
+func (c *ctl) xreaddomain() dns.Domain {
+	d, err := dns.ParseDomain(c.xread())
+	c.xcheck(err, "parsing domain")
+	return d
+}
+
+func (c *ctl) xreadaddress() smtp.Address {
+	addr, err := smtp.ParseAddress(c.xread())
+	c.xcheck(err, "parsing address")
+	return addr
+}
+
+func xreadJSON[T any](c *ctl) (v T) {
+	dec := json.NewDecoder(strings.NewReader(c.xread()))
+	dec.DisallowUnknownFields()
+	err := dec.Decode(&v)
+	c.xcheck(err, "parsing from ctl as json")
+	return v
+}
+
+// Write "ok" and the number of changed items, or the error.
+func (c *ctl) xwritecount(n int, err error, msg string) {
+	c.xcheck(err, msg)
+	c.xwriteok()
+	c.xwrite(fmt.Sprintf("%d", n))
+}
+
+// Write the first element of a list of at most one as stream with indented JSON.
+func xwritefirst[T any](c *ctl, l []T, err error, msg string) {
+	c.xcheck(err, msg)
+	if len(l) == 0 {
+		c.xerror(msg + ": not found")
+	}
+	c.xwriteok()
+	xw := c.writer()
+	enc := json.NewEncoder(xw)
+	enc.SetIndent("", "\t")
+	err = enc.Encode(l[0])
+	c.xcheck(err, "encoding as json")
+	xw.xclose()
+}
+
+// Write a header and lines as stream, for a list.
+func (c *ctl) xwritelist(header string, lines []string) {
+	c.xwriteok()
+	xw := c.writer()
+	fmt.Fprintln(xw, header)
+	for _, line := range lines {
+		fmt.Fprintln(xw, line)
+	}
+	if len(lines) == 0 {
+		fmt.Fprintln(xw, "(none)")
+	}
+	xw.xclose()
 }
 
 /*
@@ -165,118 +240,56 @@ Followed by a end of stream indicated by zero data bytes message:
 */
 
 type ctlwriter struct {
-	cmd  string   // Set for server-side of commands.
-	conn net.Conn // Ctl socket from which messages are read.
-	buf  []byte   // Scratch buffer, for reading response.
-	x    any      // If not nil, errors in Write and xcheckf are handled with panic(x), otherwise with a log.Fatal.
-	log  mlog.Log
+	*ctl
 }
 
-// Write implements io.Writer. Errors other than EOF are handled through behaviour
-// for s.x, either a panic or log.Fatal.
+// Write implements io.Writer. Errors are handled as for ctl.
 func (s *ctlwriter) Write(buf []byte) (int, error) {
-	_, err := fmt.Fprintf(s.conn, "%d\n", len(buf))
-	s.xcheck(err, "write count")
-	_, err = s.conn.Write(buf)
+	if len(buf) == 0 {
+		// Zero bytes would end the stream.
+		return 0, nil
+	}
+	s.xwrite(fmt.Sprintf("%d", len(buf)))
+	_, err := s.conn.Write(buf)
 	s.xcheck(err, "write data")
-	if s.buf == nil {
-		s.buf = make([]byte, 512)
-	}
-	n, err := s.conn.Read(s.buf)
-	s.xcheck(err, "reading response to write")
-	line := strings.TrimSuffix(string(s.buf[:n]), "\n")
-	if line != "ok" {
-		s.xerror(line)
-	}
+	s.xreadok()
 	return len(buf), nil
 }
 
-func (s *ctlwriter) xerror(msg string) {
-	if s.x == nil {
-		log.Fatalln(msg)
-	} else {
-		s.log.Debugx("error", fmt.Errorf("%s", msg), slog.String("cmd", s.cmd))
-		panic(s.x)
-	}
-}
-
-func (s *ctlwriter) xcheck(err error, msg string) {
-	if err == nil {
-		return
-	}
-	if s.x == nil {
-		log.Fatalf("%s: %s", msg, err)
-	} else {
-		s.log.Debugx(msg, err, slog.String("cmd", s.cmd))
-		panic(s.x)
-	}
-}
-
 func (s *ctlwriter) xclose() {
-	_, err := fmt.Fprintf(s.conn, "0\n")
-	s.xcheck(err, "write eof")
+	s.xwrite("0")
 }
 
 type ctlreader struct {
-	cmd      string        // Set for server-side of command.
-	conn     net.Conn      // For writing "ok" after reading.
-	r        *bufio.Reader // Buffered ctl socket.
-	err      error         // If set, returned for each read. can also be io.EOF.
-	npending int           // Number of bytes that can still be read until a new count line must be read.
-	x        any           // If set, errors are handled with panic(x) instead of log.Fatal.
-	log      mlog.Log      // If x is set, logging goes to log.
+	*ctl
+	eof      bool
+	npending int // Number of bytes that can still be read until a new count line must be read.
 }
 
-// Read implements io.Reader. Errors other than EOF are handled through behaviour
-// for s.x, either a panic or log.Fatal.
+// Read implements io.Reader. Errors other than EOF are handled as for ctl.
 func (s *ctlreader) Read(buf []byte) (N int, Err error) {
-	if s.err != nil {
-		return 0, s.err
+	if s.eof {
+		return 0, io.EOF
 	}
 	if s.npending == 0 {
-		line, err := s.r.ReadString('\n')
-		s.xcheck(err, "reading count")
-		line = strings.TrimSuffix(line, "\n")
+		line := s.xread()
 		n, err := strconv.ParseInt(line, 10, 32)
-		if err != nil {
+		if err != nil || n < 0 {
 			s.xerror(line)
 		}
 		if n == 0 {
-			s.err = io.EOF
-			return 0, s.err
+			s.eof = true
+			return 0, io.EOF
 		}
 		s.npending = int(n)
 	}
-	rn := min(len(buf), s.npending)
-	n, err := s.r.Read(buf[:rn])
+	n, err := s.r.Read(buf[:min(len(buf), s.npending)])
 	s.xcheck(err, "read from ctl")
 	s.npending -= n
 	if s.npending == 0 {
-		_, err = fmt.Fprintln(s.conn, "ok")
-		s.xcheck(err, "writing ok after reading")
+		s.xwriteok()
 	}
-	return n, err
-}
-
-func (s *ctlreader) xerror(msg string) {
-	if s.x == nil {
-		log.Fatalln(msg)
-	} else {
-		s.log.Debugx("error", fmt.Errorf("%s", msg), slog.String("cmd", s.cmd))
-		panic(s.x)
-	}
-}
-
-func (s *ctlreader) xcheck(err error, msg string) {
-	if err == nil {
-		return
-	}
-	if s.x == nil {
-		log.Fatalf("%s: %s", msg, err)
-	} else {
-		s.log.Debugx(msg, err, slog.String("cmd", s.cmd))
-		panic(s.x)
-	}
+	return n, nil
 }
 
 // servectl handles requests on the unix domain socket "ctl", e.g. for graceful shutdown, local mail delivery.
@@ -284,7 +297,8 @@ func servectl(ctx context.Context, cid int64, log mlog.Log, conn net.Conn, shutd
 	log.Debug("ctl connection")
 
 	var stop = struct{}{} // Sentinel value for panic and recover.
-	xctl := &ctl{conn: conn, x: stop, log: log}
+	xctl := newCtl(conn, log)
+	xctl.x = stop
 	defer func() {
 		x := recover()
 		if x == nil || x == stop {
@@ -304,13 +318,6 @@ func servectl(ctx context.Context, cid int64, log mlog.Log, conn net.Conn, shutd
 	for {
 		servectlcmd(ctx, xctl, cid, shutdown)
 	}
-}
-
-func xparseJSON(xctl *ctl, s string, v any) {
-	dec := json.NewDecoder(strings.NewReader(s))
-	dec.DisallowUnknownFields()
-	err := dec.Decode(v)
-	xctl.xcheck(err, "parsing from ctl as json")
 }
 
 func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
@@ -336,6 +343,10 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		to := xctl.xread()
 		a, _, addr, err := store.OpenEmail(log, to, false)
 		xctl.xcheck(err, "lookup destination address")
+		defer func() {
+			err := a.Close()
+			log.Check(err, "closing account after delivering message")
+		}()
 
 		msgFile, err := store.CreateMessageTemp(log, "ctl-deliver")
 		xctl.xcheck(err, "creating temporary message file")
@@ -358,8 +369,6 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 			log.Info("message delivered through ctl", slog.Any("to", to))
 		})
 
-		err = a.Close()
-		xctl.xcheck(err, "closing account")
 		xctl.xwriteok()
 
 	case "setaccountpassword":
@@ -376,17 +385,12 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		acc, err := store.OpenAccount(log, account, false)
 		xctl.xcheck(err, "open account")
 		defer func() {
-			if acc != nil {
-				err := acc.Close()
-				log.Check(err, "closing account after setting password")
-			}
+			err := acc.Close()
+			log.Check(err, "closing account after setting password")
 		}()
 
 		err = acc.SetPassword(log, pw)
 		xctl.xcheck(err, "setting password")
-		err = acc.Close()
-		xctl.xcheck(err, "closing account")
-		acc = nil
 		xctl.xwriteok()
 
 	case "queueholdruleslist":
@@ -397,31 +401,24 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		*/
 		l, err := queue.HoldRuleList(ctx)
 		xctl.xcheck(err, "listing hold rules")
-		xctl.xwriteok()
-		xw := xctl.writer()
-		fmt.Fprintln(xw, "hold rules:")
+		var lines []string
 		for _, hr := range l {
 			var elems []string
 			if hr.Account != "" {
 				elems = append(elems, fmt.Sprintf("account %q", hr.Account))
 			}
-			var zerodom dns.Domain
-			if hr.SenderDomain != zerodom {
+			if !hr.SenderDomain.IsZero() {
 				elems = append(elems, fmt.Sprintf("sender domain %q", hr.SenderDomain.Name()))
 			}
-			if hr.RecipientDomain != zerodom {
-				elems = append(elems, fmt.Sprintf("sender domain %q", hr.RecipientDomain.Name()))
+			if !hr.RecipientDomain.IsZero() {
+				elems = append(elems, fmt.Sprintf("recipient domain %q", hr.RecipientDomain.Name()))
 			}
 			if len(elems) == 0 {
-				fmt.Fprintf(xw, "id %d: all messages\n", hr.ID)
-			} else {
-				fmt.Fprintf(xw, "id %d: %s\n", hr.ID, strings.Join(elems, ", "))
+				elems = []string{"all messages"}
 			}
+			lines = append(lines, fmt.Sprintf("id %d: %s", hr.ID, strings.Join(elems, ", ")))
 		}
-		if len(l) == 0 {
-			fmt.Fprint(xw, "(none)\n")
-		}
-		xw.xclose()
+		xctl.xwritelist("hold rules:", lines)
 
 	case "queueholdrulesadd":
 		/* protocol:
@@ -450,10 +447,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		> id
 		< "ok" or error
 		*/
-		idstr := xctl.xread()
-		id, err := strconv.ParseInt(idstr, 10, 64)
-		xctl.xcheck(err, "parsing id")
-		err = queue.HoldRuleRemove(ctx, log, id)
+		err := queue.HoldRuleRemove(ctx, log, xctl.xreadid())
 		xctl.xcheck(err, "remove hold rule")
 		xctl.xwriteok()
 
@@ -465,29 +459,19 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< "ok"
 		< stream
 		*/
-		filterline := xctl.xread()
-		sortline := xctl.xread()
-		var f queue.Filter
-		xparseJSON(xctl, filterline, &f)
-		var s queue.Sort
-		xparseJSON(xctl, sortline, &s)
+		f := xreadJSON[queue.Filter](xctl)
+		s := xreadJSON[queue.Sort](xctl)
 		qmsgs, err := queue.List(ctx, f, s)
 		xctl.xcheck(err, "listing queue")
-		xctl.xwriteok()
-
-		xw := xctl.writer()
-		fmt.Fprintln(xw, "messages:")
+		var lines []string
 		for _, qm := range qmsgs {
 			var lastAttempt string
 			if qm.LastAttempt != nil {
 				lastAttempt = time.Since(*qm.LastAttempt).Round(time.Second).String()
 			}
-			fmt.Fprintf(xw, "%5d %s from:%s to:%s next %s last %s error %q\n", qm.ID, qm.Queued.Format(time.RFC3339), qm.Sender().LogString(), qm.Recipient().LogString(), -time.Since(qm.NextAttempt).Round(time.Second), lastAttempt, qm.LastResult().Error)
+			lines = append(lines, fmt.Sprintf("%5d %s from:%s to:%s next %s last %s error %q", qm.ID, qm.Queued.Format(time.RFC3339), qm.Sender().LogString(), qm.Recipient().LogString(), -time.Since(qm.NextAttempt).Round(time.Second), lastAttempt, qm.LastResult().Error))
 		}
-		if len(qmsgs) == 0 {
-			fmt.Fprint(xw, "(none)\n")
-		}
-		xw.xclose()
+		xctl.xwritelist("messages:", lines)
 
 	case "queueholdset":
 		/* protocol:
@@ -498,14 +482,10 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< count
 		*/
 
-		filterline := xctl.xread()
+		f := xreadJSON[queue.Filter](xctl)
 		hold := xctl.xread() == "true"
-		var f queue.Filter
-		xparseJSON(xctl, filterline, &f)
 		count, err := queue.HoldSet(ctx, f, hold)
-		xctl.xcheck(err, "setting on hold status for messages")
-		xctl.xwriteok()
-		xctl.xwrite(fmt.Sprintf("%d", count))
+		xctl.xwritecount(count, err, "setting on hold status for messages")
 
 	case "queueschedule":
 		/* protocol:
@@ -517,11 +497,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< count
 		*/
 
-		filterline := xctl.xread()
+		f := xreadJSON[queue.Filter](xctl)
 		relnow := xctl.xread()
 		duration := xctl.xread()
-		var f queue.Filter
-		xparseJSON(xctl, filterline, &f)
 		d, err := time.ParseDuration(duration)
 		xctl.xcheck(err, "parsing duration for next delivery attempt")
 		var count int
@@ -530,9 +508,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		} else {
 			count, err = queue.NextAttemptSet(ctx, f, time.Now().Add(d))
 		}
-		xctl.xcheck(err, "setting next delivery attempts in queue")
-		xctl.xwriteok()
-		xctl.xwrite(fmt.Sprintf("%d", count))
+		xctl.xwritecount(count, err, "setting next delivery attempts in queue")
 
 	case "queuetransport":
 		/* protocol:
@@ -543,14 +519,10 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< count
 		*/
 
-		filterline := xctl.xread()
+		f := xreadJSON[queue.Filter](xctl)
 		transport := xctl.xread()
-		var f queue.Filter
-		xparseJSON(xctl, filterline, &f)
 		count, err := queue.TransportSet(ctx, f, transport)
-		xctl.xcheck(err, "adding to next delivery attempts in queue")
-		xctl.xwriteok()
-		xctl.xwrite(fmt.Sprintf("%d", count))
+		xctl.xwritecount(count, err, "setting transport for messages in queue")
 
 	case "queuerequiretls":
 		/* protocol:
@@ -561,7 +533,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< count
 		*/
 
-		filterline := xctl.xread()
+		f := xreadJSON[queue.Filter](xctl)
 		reqtls := xctl.xread()
 		var req *bool
 		switch reqtls {
@@ -575,12 +547,8 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		default:
 			xctl.xcheck(fmt.Errorf("unknown value %q", reqtls), "parsing value")
 		}
-		var f queue.Filter
-		xparseJSON(xctl, filterline, &f)
 		count, err := queue.RequireTLSSet(ctx, f, req)
-		xctl.xcheck(err, "setting tls requirements on messages in queue")
-		xctl.xwriteok()
-		xctl.xwrite(fmt.Sprintf("%d", count))
+		xctl.xwritecount(count, err, "setting tls requirements on messages in queue")
 
 	case "queuefail":
 		/* protocol:
@@ -590,13 +558,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< count
 		*/
 
-		filterline := xctl.xread()
-		var f queue.Filter
-		xparseJSON(xctl, filterline, &f)
+		f := xreadJSON[queue.Filter](xctl)
 		count, err := queue.Fail(ctx, log, f)
-		xctl.xcheck(err, "marking messages from queue as failed")
-		xctl.xwriteok()
-		xctl.xwrite(fmt.Sprintf("%d", count))
+		xctl.xwritecount(count, err, "marking messages from queue as failed")
 
 	case "queuedrop":
 		/* protocol:
@@ -606,13 +570,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< count
 		*/
 
-		filterline := xctl.xread()
-		var f queue.Filter
-		xparseJSON(xctl, filterline, &f)
+		f := xreadJSON[queue.Filter](xctl)
 		count, err := queue.Drop(ctx, log, f)
-		xctl.xcheck(err, "dropping messages from queue")
-		xctl.xwriteok()
-		xctl.xwrite(fmt.Sprintf("%d", count))
+		xctl.xwritecount(count, err, "dropping messages from queue")
 
 	case "queuedump":
 		/* protocol:
@@ -622,12 +582,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< stream
 		*/
 
-		idstr := xctl.xread()
-		id, err := strconv.ParseInt(idstr, 10, 64)
-		if err != nil {
-			xctl.xcheck(err, "parsing id")
-		}
-		mr, err := queue.OpenMessage(ctx, id)
+		mr, err := queue.OpenMessage(ctx, xctl.xreadid())
 		xctl.xcheck(err, "opening message")
 		defer func() {
 			err := mr.Close()
@@ -644,18 +599,11 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< "ok"
 		< stream
 		*/
-		filterline := xctl.xread()
-		sortline := xctl.xread()
-		var f queue.RetiredFilter
-		xparseJSON(xctl, filterline, &f)
-		var s queue.RetiredSort
-		xparseJSON(xctl, sortline, &s)
+		f := xreadJSON[queue.RetiredFilter](xctl)
+		s := xreadJSON[queue.RetiredSort](xctl)
 		qmsgs, err := queue.RetiredList(ctx, f, s)
 		xctl.xcheck(err, "listing retired queue")
-		xctl.xwriteok()
-
-		xw := xctl.writer()
-		fmt.Fprintln(xw, "retired messages:")
+		var lines []string
 		for _, qm := range qmsgs {
 			var lastAttempt string
 			if qm.LastAttempt != nil {
@@ -666,13 +614,10 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 				result = "success"
 			}
 			sender, err := qm.Sender()
-			xcheckf(err, "parsing sender")
-			fmt.Fprintf(xw, "%5d %s %s from:%s to:%s last %s error %q\n", qm.ID, qm.Queued.Format(time.RFC3339), result, sender.LogString(), qm.Recipient().LogString(), lastAttempt, qm.LastResult().Error)
+			xctl.xcheck(err, "parsing sender")
+			lines = append(lines, fmt.Sprintf("%5d %s %s from:%s to:%s last %s error %q", qm.ID, qm.Queued.Format(time.RFC3339), result, sender.LogString(), qm.Recipient().LogString(), lastAttempt, qm.LastResult().Error))
 		}
-		if len(qmsgs) == 0 {
-			fmt.Fprint(xw, "(none)\n")
-		}
-		xw.xclose()
+		xctl.xwritelist("retired messages:", lines)
 
 	case "queueretiredprint":
 		/* protocol:
@@ -681,24 +626,8 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< "ok"
 		< stream
 		*/
-		idstr := xctl.xread()
-		id, err := strconv.ParseInt(idstr, 10, 64)
-		if err != nil {
-			xctl.xcheck(err, "parsing id")
-		}
-		l, err := queue.RetiredList(ctx, queue.RetiredFilter{IDs: []int64{id}}, queue.RetiredSort{})
-		xctl.xcheck(err, "getting retired messages")
-		if len(l) == 0 {
-			xctl.xcheck(errors.New("not found"), "getting retired message")
-		}
-		m := l[0]
-		xctl.xwriteok()
-		xw := xctl.writer()
-		enc := json.NewEncoder(xw)
-		enc.SetIndent("", "\t")
-		err = enc.Encode(m)
-		xctl.xcheck(err, "encode retired message")
-		xw.xclose()
+		l, err := queue.RetiredList(ctx, queue.RetiredFilter{IDs: []int64{xctl.xreadid()}}, queue.RetiredSort{})
+		xwritefirst(xctl, l, err, "getting retired message")
 
 	case "queuehooklist":
 		/* protocol:
@@ -708,29 +637,19 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< "ok"
 		< stream
 		*/
-		filterline := xctl.xread()
-		sortline := xctl.xread()
-		var f queue.HookFilter
-		xparseJSON(xctl, filterline, &f)
-		var s queue.HookSort
-		xparseJSON(xctl, sortline, &s)
+		f := xreadJSON[queue.HookFilter](xctl)
+		s := xreadJSON[queue.HookSort](xctl)
 		hooks, err := queue.HookList(ctx, f, s)
 		xctl.xcheck(err, "listing webhooks")
-		xctl.xwriteok()
-
-		xw := xctl.writer()
-		fmt.Fprintln(xw, "webhooks:")
+		var lines []string
 		for _, h := range hooks {
 			var lastAttempt string
 			if len(h.Results) > 0 {
 				lastAttempt = time.Since(h.LastResult().Start).Round(time.Second).String()
 			}
-			fmt.Fprintf(xw, "%5d %s account:%s next %s last %s error %q url %s\n", h.ID, h.Submitted.Format(time.RFC3339), h.Account, time.Until(h.NextAttempt).Round(time.Second), lastAttempt, h.LastResult().Error, h.URL)
+			lines = append(lines, fmt.Sprintf("%5d %s account:%s next %s last %s error %q url %s", h.ID, h.Submitted.Format(time.RFC3339), h.Account, time.Until(h.NextAttempt).Round(time.Second), lastAttempt, h.LastResult().Error, h.URL))
 		}
-		if len(hooks) == 0 {
-			fmt.Fprint(xw, "(none)\n")
-		}
-		xw.xclose()
+		xctl.xwritelist("webhooks:", lines)
 
 	case "queuehookschedule":
 		/* protocol:
@@ -742,11 +661,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< count
 		*/
 
-		filterline := xctl.xread()
+		f := xreadJSON[queue.HookFilter](xctl)
 		relnow := xctl.xread()
 		duration := xctl.xread()
-		var f queue.HookFilter
-		xparseJSON(xctl, filterline, &f)
 		d, err := time.ParseDuration(duration)
 		xctl.xcheck(err, "parsing duration for next delivery attempt")
 		var count int
@@ -755,9 +672,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		} else {
 			count, err = queue.HookNextAttemptSet(ctx, f, time.Now().Add(d))
 		}
-		xctl.xcheck(err, "setting next delivery attempts in queue")
-		xctl.xwriteok()
-		xctl.xwrite(fmt.Sprintf("%d", count))
+		xctl.xwritecount(count, err, "setting next delivery attempts in queue")
 
 	case "queuehookcancel":
 		/* protocol:
@@ -767,13 +682,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< count
 		*/
 
-		filterline := xctl.xread()
-		var f queue.HookFilter
-		xparseJSON(xctl, filterline, &f)
+		f := xreadJSON[queue.HookFilter](xctl)
 		count, err := queue.HookCancel(ctx, log, f)
-		xctl.xcheck(err, "canceling webhooks in queue")
-		xctl.xwriteok()
-		xctl.xwrite(fmt.Sprintf("%d", count))
+		xctl.xwritecount(count, err, "canceling webhooks in queue")
 
 	case "queuehookprint":
 		/* protocol:
@@ -782,24 +693,8 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< "ok"
 		< stream
 		*/
-		idstr := xctl.xread()
-		id, err := strconv.ParseInt(idstr, 10, 64)
-		if err != nil {
-			xctl.xcheck(err, "parsing id")
-		}
-		l, err := queue.HookList(ctx, queue.HookFilter{IDs: []int64{id}}, queue.HookSort{})
-		xctl.xcheck(err, "getting webhooks")
-		if len(l) == 0 {
-			xctl.xcheck(errors.New("not found"), "getting webhook")
-		}
-		h := l[0]
-		xctl.xwriteok()
-		xw := xctl.writer()
-		enc := json.NewEncoder(xw)
-		enc.SetIndent("", "\t")
-		err = enc.Encode(h)
-		xctl.xcheck(err, "encode webhook")
-		xw.xclose()
+		l, err := queue.HookList(ctx, queue.HookFilter{IDs: []int64{xctl.xreadid()}}, queue.HookSort{})
+		xwritefirst(xctl, l, err, "getting webhook")
 
 	case "queuehookretiredlist":
 		/* protocol:
@@ -809,18 +704,11 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< "ok"
 		< stream
 		*/
-		filterline := xctl.xread()
-		sortline := xctl.xread()
-		var f queue.HookRetiredFilter
-		xparseJSON(xctl, filterline, &f)
-		var s queue.HookRetiredSort
-		xparseJSON(xctl, sortline, &s)
+		f := xreadJSON[queue.HookRetiredFilter](xctl)
+		s := xreadJSON[queue.HookRetiredSort](xctl)
 		l, err := queue.HookRetiredList(ctx, f, s)
 		xctl.xcheck(err, "listing retired webhooks")
-		xctl.xwriteok()
-
-		xw := xctl.writer()
-		fmt.Fprintln(xw, "retired webhooks:")
+		var lines []string
 		for _, h := range l {
 			var lastAttempt string
 			if len(h.Results) > 0 {
@@ -830,12 +718,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 			if !h.Success {
 				result = "failure"
 			}
-			fmt.Fprintf(xw, "%5d %s %s account:%s last %s error %q url %s\n", h.ID, h.Submitted.Format(time.RFC3339), result, h.Account, lastAttempt, h.LastResult().Error, h.URL)
+			lines = append(lines, fmt.Sprintf("%5d %s %s account:%s last %s error %q url %s", h.ID, h.Submitted.Format(time.RFC3339), result, h.Account, lastAttempt, h.LastResult().Error, h.URL))
 		}
-		if len(l) == 0 {
-			fmt.Fprint(xw, "(none)\n")
-		}
-		xw.xclose()
+		xctl.xwritelist("retired webhooks:", lines)
 
 	case "queuehookretiredprint":
 		/* protocol:
@@ -844,24 +729,8 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< "ok"
 		< stream
 		*/
-		idstr := xctl.xread()
-		id, err := strconv.ParseInt(idstr, 10, 64)
-		if err != nil {
-			xctl.xcheck(err, "parsing id")
-		}
-		l, err := queue.HookRetiredList(ctx, queue.HookRetiredFilter{IDs: []int64{id}}, queue.HookRetiredSort{})
-		xctl.xcheck(err, "getting retired webhooks")
-		if len(l) == 0 {
-			xctl.xcheck(errors.New("not found"), "getting retired webhook")
-		}
-		h := l[0]
-		xctl.xwriteok()
-		xw := xctl.writer()
-		enc := json.NewEncoder(xw)
-		enc.SetIndent("", "\t")
-		err = enc.Encode(h)
-		xctl.xcheck(err, "encode retired webhook")
-		xw.xclose()
+		l, err := queue.HookRetiredList(ctx, queue.HookRetiredFilter{IDs: []int64{xctl.xreadid()}}, queue.HookRetiredSort{})
+		xwritefirst(xctl, l, err, "getting retired webhook")
 
 	case "queuesuppresslist":
 		/* protocol:
@@ -874,20 +743,15 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		account := xctl.xread()
 		l, err := queue.SuppressionList(ctx, account)
 		xctl.xcheck(err, "listing suppressions")
-		xctl.xwriteok()
-		xw := xctl.writer()
-		fmt.Fprintln(xw, "suppressions (account, address, manual, time added, base adddress, reason):")
+		var lines []string
 		for _, sup := range l {
 			manual := "No"
 			if sup.Manual {
 				manual = "Yes"
 			}
-			fmt.Fprintf(xw, "%q\t%q\t%s\t%s\t%q\t%q\n", sup.Account, sup.OriginalAddress, manual, sup.Created.Round(time.Second), sup.BaseAddress, sup.Reason)
+			lines = append(lines, fmt.Sprintf("%q\t%q\t%s\t%s\t%q\t%q", sup.Account, sup.OriginalAddress, manual, sup.Created.Round(time.Second), sup.BaseAddress, sup.Reason))
 		}
-		if len(l) == 0 {
-			fmt.Fprintln(xw, "(none)")
-		}
-		xw.xclose()
+		xctl.xwritelist("suppressions (account, address, manual, time added, base address, reason):", lines)
 
 	case "queuesuppressadd":
 		/* protocol:
@@ -898,19 +762,16 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		*/
 
 		account := xctl.xread()
-		address := xctl.xread()
-		_, ok := mox.Conf.Account(account)
-		if !ok {
-			xctl.xcheck(errors.New("unknown account"), "looking up account")
+		addr := xctl.xreadaddress()
+		if _, ok := mox.Conf.Account(account); !ok {
+			xctl.xerror("unknown account")
 		}
-		addr, err := smtp.ParseAddress(address)
-		xctl.xcheck(err, "parsing address")
 		sup := webapi.Suppression{
 			Account: account,
 			Manual:  true,
 			Reason:  "added through mox cli",
 		}
-		err = queue.SuppressionAdd(ctx, addr.Path(), &sup)
+		err := queue.SuppressionAdd(ctx, addr.Path(), &sup)
 		xctl.xcheck(err, "adding suppression")
 		xctl.xwriteok()
 
@@ -923,10 +784,8 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		*/
 
 		account := xctl.xread()
-		address := xctl.xread()
-		addr, err := smtp.ParseAddress(address)
-		xctl.xcheck(err, "parsing address")
-		err = queue.SuppressionRemove(ctx, account, addr.Path())
+		addr := xctl.xreadaddress()
+		err := queue.SuppressionRemove(ctx, account, addr.Path())
 		xctl.xcheck(err, "removing suppression")
 		xctl.xwriteok()
 
@@ -940,15 +799,10 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		*/
 
 		account := xctl.xread()
-		address := xctl.xread()
-		if account != "" {
-			_, ok := mox.Conf.Account(account)
-			if !ok {
-				xctl.xcheck(errors.New("unknown account"), "looking up account")
-			}
+		addr := xctl.xreadaddress()
+		if _, ok := mox.Conf.Account(account); !ok && account != "" {
+			xctl.xerror("unknown account")
 		}
-		addr, err := smtp.ParseAddress(address)
-		xctl.xcheck(err, "parsing address")
 		sup, err := queue.SuppressionLookup(ctx, account, addr.Path())
 		xctl.xcheck(err, "looking up suppression")
 		xctl.xwriteok()
@@ -977,22 +831,11 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		> localpart
 		< "ok" or error
 		*/
-		var disabled bool
-		switch s := xctl.xread(); s {
-		case "true":
-			disabled = true
-		case "false":
-			disabled = false
-		default:
-			xctl.xcheck(fmt.Errorf("invalid value %q", s), "parsing disabled boolean")
-		}
-
-		domain := xctl.xread()
+		disabled := xctl.xreadbool("disabled")
+		d := xctl.xreaddomain()
 		account := xctl.xread()
 		localpart := xctl.xread()
-		d, err := dns.ParseDomain(domain)
-		xctl.xcheck(err, "parsing domain")
-		err = admin.DomainAdd(ctx, disabled, d, account, smtp.Localpart(localpart))
+		err := admin.DomainAdd(ctx, disabled, d, account, smtp.Localpart(localpart))
 		xctl.xcheck(err, "adding domain")
 		xctl.xwriteok()
 
@@ -1002,30 +845,19 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		> domain
 		< "ok" or error
 		*/
-		domain := xctl.xread()
-		d, err := dns.ParseDomain(domain)
-		xctl.xcheck(err, "parsing domain")
-		err = admin.DomainRemove(ctx, d)
+		err := admin.DomainRemove(ctx, xctl.xreaddomain())
 		xctl.xcheck(err, "removing domain")
 		xctl.xwriteok()
 
 	case "domaindisabled":
 		/* protocol:
 		> "domaindisabled"
-		> "true" or "false"
 		> domain
+		> "true" or "false"
 		< "ok" or error
 		*/
 		domain := xctl.xread()
-		var disabled bool
-		switch s := xctl.xread(); s {
-		case "true":
-			disabled = true
-		case "false":
-			disabled = false
-		default:
-			xctl.xerror("bad boolean value")
-		}
+		disabled := xctl.xreadbool("disabled")
 		err := admin.DomainSave(ctx, domain, func(d *config.Domain) error {
 			d.Disabled = disabled
 			return nil
@@ -1122,19 +954,6 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 
 		xctl.xwriteok()
 
-	case "accountenable":
-		/* protocol:
-		> "accountenable"
-		> account
-		< "ok" or error
-		*/
-		account := xctl.xread()
-		err := admin.AccountSave(ctx, account, func(acc *config.Account) {
-			acc.LoginDisabled = ""
-		})
-		xctl.xcheck(err, "enabling account")
-		xctl.xwriteok()
-
 	case "tlspubkeylist":
 		/* protocol:
 		> "tlspubkeylist"
@@ -1167,7 +986,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		*/
 		fp := xctl.xread()
 		tlspubkey, err := store.TLSPublicKeyGet(ctx, fp)
-		xctl.xcheck(err, "looking tls public key")
+		xctl.xcheck(err, "looking up tls public key")
 		xctl.xwriteok()
 		xctl.xwrite(tlspubkey.Type)
 		xctl.xwrite(tlspubkey.Name)
@@ -1187,10 +1006,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		*/
 		loginAddress := xctl.xread()
 		name := xctl.xread()
-		noimappreauth := xctl.xread()
-		if noimappreauth != "true" && noimappreauth != "false" {
-			xctl.xcheck(fmt.Errorf("bad value %q", noimappreauth), "parsing noimappreauth")
-		}
+		noimappreauth := xctl.xreadbool("noimappreauth")
 		var b bytes.Buffer
 		xctl.xstreamto(&b)
 		tlspubkey, err := store.ParseTLSPublicKeyCert(b.Bytes())
@@ -1206,7 +1022,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		}()
 		tlspubkey.Account = acc.Name
 		tlspubkey.LoginAddress = loginAddress
-		tlspubkey.NoIMAPPreauth = noimappreauth == "true"
+		tlspubkey.NoIMAPPreauth = noimappreauth
 
 		err = store.TLSPublicKeyAdd(ctx, &tlspubkey)
 		xctl.xcheck(err, "adding tls public key")
@@ -1214,7 +1030,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 
 	case "tlspubkeyrm":
 		/* protocol:
-		> "tlspubkeyadd"
+		> "tlspubkeyrm"
 		> fingerprint
 		< "ok" or error
 		*/
@@ -1278,16 +1094,14 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< "ok" or error
 		< stream
 		*/
-		domain := xctl.xread()
-		d, err := dns.ParseDomain(domain)
-		xctl.xcheck(err, "parsing domain")
-		dc, ok := mox.Conf.Domain(d)
+		dc, ok := mox.Conf.Domain(xctl.xreaddomain())
 		if !ok {
-			xctl.xcheck(errors.New("no such domain"), "listing aliases")
+			xctl.xerror("no such domain")
 		}
 		xctl.xwriteok()
 		xw := xctl.writer()
-		for _, a := range dc.Aliases {
+		for _, name := range slices.Sorted(maps.Keys(dc.Aliases)) {
+			a := dc.Aliases[name]
 			lp, err := smtp.ParseLocalpart(a.LocalpartStr)
 			xctl.xcheck(err, "parsing alias localpart")
 			fmt.Fprintln(xw, smtp.NewAddress(lp, a.Domain).Pack(true))
@@ -1304,9 +1118,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		address := xctl.xread()
 		_, alias, ok := mox.Conf.AccountDestination(address)
 		if !ok {
-			xctl.xcheck(errors.New("no such address"), "looking up alias")
+			xctl.xerror("no such address")
 		} else if alias == nil {
-			xctl.xcheck(errors.New("address not an alias"), "looking up alias")
+			xctl.xerror("address not an alias")
 		}
 		xctl.xwriteok()
 		xw := xctl.writer()
@@ -1326,13 +1140,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		> json alias
 		< "ok" or error
 		*/
-		address := xctl.xread()
-		line := xctl.xread()
-		addr, err := smtp.ParseAddress(address)
-		xctl.xcheck(err, "parsing address")
-		var alias config.Alias
-		xparseJSON(xctl, line, &alias)
-		err = admin.AliasAdd(ctx, addr, alias)
+		addr := xctl.xreadaddress()
+		alias := xreadJSON[config.Alias](xctl)
+		err := admin.AliasAdd(ctx, addr, alias)
 		xctl.xcheck(err, "adding alias")
 		xctl.xwriteok()
 
@@ -1340,43 +1150,41 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		/* protocol:
 		> "aliasupdate"
 		> alias
-		> "true" or "false" for postpublic
-		> "true" or "false" for listmembers
-		> "true" or "false" for allowmsgfrom
+		> "true", "false" or "" (unchanged) for postpublic
+		> "true", "false" or "" (unchanged) for listmembers
+		> "true", "false" or "" (unchanged) for allowmsgfrom
 		< "ok" or error
 		*/
-		address := xctl.xread()
-		postpublic := xctl.xread()
-		listmembers := xctl.xread()
-		allowmsgfrom := xctl.xread()
-		addr, err := smtp.ParseAddress(address)
-		xctl.xcheck(err, "parsing address")
-		err = admin.DomainSave(ctx, addr.Domain.Name(), func(d *config.Domain) error {
+		addr := xctl.xreadaddress()
+		xreadopt := func() *bool {
+			v := xctl.xread()
+			if v != "" && v != "true" && v != "false" {
+				xctl.xerror(fmt.Sprintf("invalid boolean %q", v))
+			}
+			if v == "" {
+				return nil
+			}
+			b := v == "true"
+			return &b
+		}
+		postpublic := xreadopt()
+		listmembers := xreadopt()
+		allowmsgfrom := xreadopt()
+		err := admin.DomainSave(ctx, addr.Domain.Name(), func(d *config.Domain) error {
 			a, ok := d.Aliases[addr.Localpart.String()]
 			if !ok {
 				return fmt.Errorf("alias does not exist")
 			}
 
-			switch postpublic {
-			case "false":
-				a.PostPublic = false
-			case "true":
-				a.PostPublic = true
+			update := func(b *bool, v *bool) {
+				if v != nil {
+					*b = *v
+				}
 			}
-			switch listmembers {
-			case "false":
-				a.ListMembers = false
-			case "true":
-				a.ListMembers = true
-			}
-			switch allowmsgfrom {
-			case "false":
-				a.AllowMsgFrom = false
-			case "true":
-				a.AllowMsgFrom = true
-			}
+			update(&a.PostPublic, postpublic)
+			update(&a.ListMembers, listmembers)
+			update(&a.AllowMsgFrom, allowmsgfrom)
 
-			d.Aliases = maps.Clone(d.Aliases)
 			d.Aliases[addr.Localpart.String()] = a
 			return nil
 		})
@@ -1389,10 +1197,8 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		> alias
 		< "ok" or error
 		*/
-		address := xctl.xread()
-		addr, err := smtp.ParseAddress(address)
-		xctl.xcheck(err, "parsing address")
-		err = admin.AliasRemove(ctx, addr)
+		addr := xctl.xreadaddress()
+		err := admin.AliasRemove(ctx, addr)
 		xctl.xcheck(err, "removing alias")
 		xctl.xwriteok()
 
@@ -1403,13 +1209,9 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		> addresses as json
 		< "ok" or error
 		*/
-		address := xctl.xread()
-		line := xctl.xread()
-		addr, err := smtp.ParseAddress(address)
-		xctl.xcheck(err, "parsing address")
-		var addresses []string
-		xparseJSON(xctl, line, &addresses)
-		err = admin.AliasAddressesAdd(ctx, addr, addresses)
+		addr := xctl.xreadaddress()
+		addresses := xreadJSON[[]string](xctl)
+		err := admin.AliasAddressesAdd(ctx, addr, addresses)
 		xctl.xcheck(err, "adding addresses to alias")
 		xctl.xwriteok()
 
@@ -1420,14 +1222,10 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		> addresses as json
 		< "ok" or error
 		*/
-		address := xctl.xread()
-		line := xctl.xread()
-		addr, err := smtp.ParseAddress(address)
-		xctl.xcheck(err, "parsing address")
-		var addresses []string
-		xparseJSON(xctl, line, &addresses)
-		err = admin.AliasAddressesRemove(ctx, addr, addresses)
-		xctl.xcheck(err, "removing addresses to alias")
+		addr := xctl.xreadaddress()
+		addresses := xreadJSON[[]string](xctl)
+		err := admin.AliasAddressesRemove(ctx, addr, addresses)
+		xctl.xcheck(err, "removing addresses from alias")
 		xctl.xwriteok()
 
 	case "loglevels":
@@ -1437,21 +1235,16 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		< stream
 		*/
 		xctl.xwriteok()
+		xw := xctl.writer()
 		l := mox.Conf.LogLevels()
-		keys := []string{}
-		for k := range l {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		var s strings.Builder
-		for _, k := range keys {
-			ks := k
-			if ks == "" {
-				ks = "(default)"
+		for _, k := range slices.Sorted(maps.Keys(l)) {
+			name := k
+			if name == "" {
+				name = "(default)"
 			}
-			s.WriteString(ks + ": " + mlog.LevelStrings[l[k]] + "\n")
+			fmt.Fprintf(xw, "%s: %s\n", name, mlog.LevelStrings[l[k]])
 		}
-		xctl.xstreamfrom(strings.NewReader(s.String()))
+		xw.xclose()
 
 	case "setloglevels":
 		/* protocol:
@@ -1474,382 +1267,19 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		xctl.xwriteok()
 
 	case "retrain":
-		/* protocol:
-		> "retrain"
-		> account or empty
-		< "ok" or error
-		*/
-		account := xctl.xread()
-
-		xretrain := func(name string) {
-			acc, err := store.OpenAccount(log, name, false)
-			xctl.xcheck(err, "open account")
-			defer func() {
-				if acc != nil {
-					err := acc.Close()
-					log.Check(err, "closing account after retraining")
-				}
-			}()
-
-			// todo: can we retrain an account without holding a write lock? perhaps by writing a junkfilter to a new location, and staying informed of message changes while we go through all messages in the account?
-
-			acc.WithWLock(func() {
-				conf, _ := acc.Conf()
-				if conf.JunkFilter == nil {
-					xctl.xcheck(store.ErrNoJunkFilter, "looking for junk filter")
-				}
-
-				// Remove existing junk filter files.
-				basePath := mox.DataDirPath("accounts")
-				dbPath := filepath.Join(basePath, acc.Name, "junkfilter.db")
-				bloomPath := filepath.Join(basePath, acc.Name, "junkfilter.bloom")
-				err := os.Remove(dbPath)
-				log.Check(err, "removing old junkfilter database file", slog.String("path", dbPath))
-				err = os.Remove(bloomPath)
-				log.Check(err, "removing old junkfilter bloom filter file", slog.String("path", bloomPath))
-
-				// Open junk filter, this creates new files.
-				jf, _, err := acc.OpenJunkFilter(ctx, log)
-				xctl.xcheck(err, "open new junk filter")
-				defer func() {
-					if jf == nil {
-						return
-					}
-					err := jf.CloseDiscard()
-					log.Check(err, "closing junk filter during cleanup")
-				}()
-
-				// Read through messages with either junk or nonjunk flag set, and train them.
-				var total, trained int
-				err = acc.DB.Write(ctx, func(tx *bstore.Tx) error {
-					q := bstore.QueryTx[store.Message](tx)
-					q.FilterEqual("Expunged", false)
-					return q.ForEach(func(m store.Message) error {
-						total++
-						if m.Junk == m.Notjunk {
-							return nil
-						}
-						ok, err := acc.TrainMessage(ctx, log, jf, m.Notjunk, m)
-						if ok {
-							trained++
-						}
-						if m.TrainedJunk == nil || *m.TrainedJunk != m.Junk {
-							m.TrainedJunk = &m.Junk
-							if err := tx.Update(&m); err != nil {
-								return fmt.Errorf("marking message as trained: %v", err)
-							}
-						}
-						return err
-					})
-				})
-				xctl.xcheck(err, "training messages")
-				log.Info("retrained messages", slog.Int("total", total), slog.Int("trained", trained))
-
-				// Close junk filter, marking success.
-				err = jf.Close()
-				jf = nil
-				xctl.xcheck(err, "closing junk filter")
-			})
-		}
-
-		if account == "" {
-			for _, name := range mox.Conf.Accounts() {
-				xretrain(name)
-			}
-		} else {
-			xretrain(account)
-		}
-		xctl.xwriteok()
+		xretrainctl(ctx, xctl)
 
 	case "recalculatemailboxcounts":
-		/* protocol:
-		> "recalculatemailboxcounts"
-		> account
-		< "ok" or error
-		< stream
-		*/
-		account := xctl.xread()
-		acc, err := store.OpenAccount(log, account, false)
-		xctl.xcheck(err, "open account")
-		defer func() {
-			if acc != nil {
-				err := acc.Close()
-				log.Check(err, "closing account after recalculating mailbox counts")
-			}
-		}()
-		xctl.xwriteok()
-
-		xw := xctl.writer()
-
-		acc.WithWLock(func() {
-			var changes []store.Change
-			err = acc.DB.Write(ctx, func(tx *bstore.Tx) error {
-				var totalSize int64
-				err := bstore.QueryTx[store.Mailbox](tx).FilterEqual("Expunged", false).ForEach(func(mb store.Mailbox) error {
-					mc, err := mb.CalculateCounts(tx)
-					if err != nil {
-						return fmt.Errorf("calculating counts for mailbox %q: %w", mb.Name, err)
-					}
-					totalSize += mc.Size
-
-					if mc != mb.MailboxCounts {
-						fmt.Fprintf(xw, "for %s setting new counts %s (was %s)\n", mb.Name, mc, mb.MailboxCounts)
-						mb.HaveCounts = true
-						mb.MailboxCounts = mc
-						if err := tx.Update(&mb); err != nil {
-							return fmt.Errorf("storing new counts for %q: %v", mb.Name, err)
-						}
-						changes = append(changes, mb.ChangeCounts())
-					}
-					return nil
-				})
-				if err != nil {
-					return err
-				}
-
-				du := store.DiskUsage{ID: 1}
-				if err := tx.Get(&du); err != nil {
-					return fmt.Errorf("get disk usage: %v", err)
-				}
-				if du.MessageSize != totalSize {
-					fmt.Fprintf(xw, "setting new total message size %d (was %d)\n", totalSize, du.MessageSize)
-					du.MessageSize = totalSize
-					if err := tx.Update(&du); err != nil {
-						return fmt.Errorf("update disk usage: %v", err)
-					}
-				}
-				return nil
-			})
-			xctl.xcheck(err, "write transaction for mailbox counts")
-
-			store.BroadcastChanges(acc, changes)
-		})
-		xw.xclose()
+		xrecalculatectl(ctx, xctl)
 
 	case "fixmsgsize":
-		/* protocol:
-		> "fixmsgsize"
-		> account or empty
-		< "ok" or error
-		< stream
-		*/
-
-		accountOpt := xctl.xread()
-		xctl.xwriteok()
-		xw := xctl.writer()
-
-		var foundProblem bool
-		const batchSize = 10000
-
-		xfixmsgsize := func(accName string) {
-			acc, err := store.OpenAccount(log, accName, false)
-			xctl.xcheck(err, "open account")
-			defer func() {
-				err := acc.Close()
-				log.Check(err, "closing account after fixing message sizes")
-			}()
-
-			total := 0
-			var lastID int64
-			for {
-				var n int
-
-				acc.WithRLock(func() {
-					mailboxCounts := map[int64]store.Mailbox{} // For broadcasting.
-
-					// Don't process all message in one transaction, we could block the account for too long.
-					err := acc.DB.Write(ctx, func(tx *bstore.Tx) error {
-						q := bstore.QueryTx[store.Message](tx)
-						q.FilterEqual("Expunged", false)
-						q.FilterGreater("ID", lastID)
-						q.Limit(batchSize)
-						q.SortAsc("ID")
-						return q.ForEach(func(m store.Message) error {
-							lastID = m.ID
-							n++
-
-							p := acc.MessagePath(m.ID)
-							st, err := os.Stat(p)
-							if err != nil {
-								mb := store.Mailbox{ID: m.MailboxID}
-								if xerr := tx.Get(&mb); xerr != nil {
-									fmt.Fprintf(xw, "get mailbox id %d for message with file error: %v\n", mb.ID, xerr)
-								}
-								fmt.Fprintf(xw, "checking file %s for message %d in mailbox %q (id %d): %v (continuing)\n", p, m.ID, mb.Name, mb.ID, err)
-								return nil
-							}
-							filesize := st.Size()
-							correctSize := int64(len(m.MsgPrefix)) + filesize
-							if m.Size == correctSize {
-								return nil
-							}
-
-							foundProblem = true
-
-							mb := store.Mailbox{ID: m.MailboxID}
-							if err := tx.Get(&mb); err != nil {
-								fmt.Fprintf(xw, "get mailbox id %d for message with file size mismatch: %v\n", mb.ID, err)
-								return nil
-							}
-							if mb.Expunged {
-								fmt.Fprintf(xw, "message %d is in expunged mailbox %q (id %d) (continuing)\n", m.ID, mb.Name, mb.ID)
-							}
-							fmt.Fprintf(xw, "fixing message %d in mailbox %q (id %d) with incorrect size %d, should be %d (len msg prefix %d + on-disk file %s size %d)\n", m.ID, mb.Name, mb.ID, m.Size, correctSize, len(m.MsgPrefix), p, filesize)
-
-							// We assume that the original message size was accounted as stored in the mailbox
-							// total size. If this isn't correct, the user can always run
-							// recalculatemailboxcounts.
-							mb.Size -= m.Size
-							mb.Size += correctSize
-							if err := tx.Update(&mb); err != nil {
-								return fmt.Errorf("update mailbox counts: %v", err)
-							}
-							mailboxCounts[mb.ID] = mb
-
-							m.Size = correctSize
-
-							mr := acc.MessageReader(m)
-							part, err := message.EnsurePart(log.Logger, false, mr, m.Size)
-							if err != nil {
-								fmt.Fprintf(xw, "parsing message %d again: %v (continuing)\n", m.ID, err)
-							}
-							m.ParsedBuf, err = json.Marshal(part)
-							if err != nil {
-								return fmt.Errorf("marshal parsed message: %v", err)
-							}
-							total++
-							if err := tx.Update(&m); err != nil {
-								return fmt.Errorf("update message: %v", err)
-							}
-							return nil
-						})
-					})
-					xctl.xcheck(err, "find and fix wrong message sizes")
-
-					var changes []store.Change
-					for _, mb := range mailboxCounts {
-						changes = append(changes, mb.ChangeCounts())
-					}
-					store.BroadcastChanges(acc, changes)
-				})
-				if n < batchSize {
-					break
-				}
-			}
-			fmt.Fprintf(xw, "%d message size(s) fixed for account %s\n", total, accName)
-		}
-
-		if accountOpt != "" {
-			xfixmsgsize(accountOpt)
-		} else {
-			for i, accName := range mox.Conf.Accounts() {
-				var line string
-				if i > 0 {
-					line = "\n"
-				}
-				fmt.Fprintf(xw, "%sFixing message sizes in account %s...\n", line, accName)
-				xfixmsgsize(accName)
-			}
-		}
-		if foundProblem {
-			fmt.Fprint(xw, moxvar.Rename("\nProblems were found and fixed. You should invalidate messages stored at imap clients with the \"mox bumpuidvalidity account [mailbox]\" command.\n"))
-		}
-
-		xw.xclose()
+		xfixmsgsizectl(ctx, xctl)
 
 	case "reparse":
-		/* protocol:
-		> "reparse"
-		> account or empty
-		< "ok" or error
-		< stream
-		*/
-
-		accountOpt := xctl.xread()
-		xctl.xwriteok()
-		xw := xctl.writer()
-
-		xreparseAccount := func(accName string) {
-			acc, err := store.OpenAccount(log, accName, false)
-			xctl.xcheck(err, "open account")
-			defer func() {
-				err := acc.Close()
-				log.Check(err, "closing account after reparsing messages")
-			}()
-
-			start := time.Now()
-			total, err := acc.ReparseMessages(ctx, log)
-			xctl.xcheck(err, "reparse messages")
-
-			fmt.Fprintf(xw, "%d message(s) reparsed for account %s in %dms\n", total, accName, time.Since(start)/time.Millisecond)
-		}
-
-		if accountOpt != "" {
-			xreparseAccount(accountOpt)
-		} else {
-			for i, accName := range mox.Conf.Accounts() {
-				var line string
-				if i > 0 {
-					line = "\n"
-				}
-				fmt.Fprintf(xw, "%sReparsing account %s...\n", line, accName)
-				xreparseAccount(accName)
-			}
-		}
-		xw.xclose()
+		xreparsectl(ctx, xctl)
 
 	case "reassignthreads":
-		/* protocol:
-		> "reassignthreads"
-		> account or empty
-		< "ok" or error
-		< stream
-		*/
-
-		accountOpt := xctl.xread()
-		xctl.xwriteok()
-		xw := xctl.writer()
-
-		xreassignThreads := func(accName string) {
-			acc, err := store.OpenAccount(log, accName, false)
-			xctl.xcheck(err, "open account")
-			defer func() {
-				err := acc.Close()
-				log.Check(err, "closing account after reassigning threads")
-			}()
-
-			// We don't want to step on an existing upgrade process.
-			err = acc.ThreadingWait(log)
-			xctl.xcheck(err, "waiting for threading upgrade to finish")
-			// todo: should we try to continue if the threading upgrade failed? only if there is a chance it will succeed this time...
-
-			// todo: reassigning isn't atomic (in a single transaction), ideally it would be (bstore would need to be able to handle large updates).
-			const batchSize = 50000
-			total, err := acc.ResetThreading(ctx, log, batchSize, true)
-			xctl.xcheck(err, "resetting threading fields")
-			fmt.Fprintf(xw, "New thread base subject assigned to %d message(s), starting to reassign threads...\n", total)
-
-			// Assign threads again. Ideally we would do this in a single transaction, but
-			// bstore/boltdb cannot handle so many pending changes, so we set a high batchsize.
-			err = acc.AssignThreads(ctx, log, nil, 0, 50000, xw)
-			xctl.xcheck(err, "reassign threads")
-
-			fmt.Fprint(xw, moxvar.Rename("Threads reassigned. You should invalidate messages stored at imap clients with the \"mox bumpuidvalidity account [mailbox]\" command.\n"))
-		}
-
-		if accountOpt != "" {
-			xreassignThreads(accountOpt)
-		} else {
-			for i, accName := range mox.Conf.Accounts() {
-				var line string
-				if i > 0 {
-					line = "\n"
-				}
-				fmt.Fprintf(xw, "%sReassigning threads for account %s...\n", line, accName)
-				xreassignThreads(accName)
-			}
-		}
-		xw.xclose()
+		xreassignthreadsctl(ctx, xctl)
 
 	case "backup":
 		xbackupctl(ctx, xctl)

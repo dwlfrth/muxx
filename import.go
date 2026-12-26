@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,7 +17,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/dwlfrth/muxx/config"
-	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxio"
@@ -124,11 +121,11 @@ func xcmdXImport(mbox bool, c *cmd) {
 	defer store.Switchboard()()
 
 	cconn, sconn := net.Pipe()
-	clientctl := ctl{conn: cconn, r: bufio.NewReader(cconn), log: c.log}
-	serverctl := ctl{conn: sconn, r: bufio.NewReader(sconn), log: c.log}
-	go servectlcmd(context.Background(), &serverctl, 0, func() {})
+	clientctl := newCtl(cconn, c.log)
+	serverctl := newCtl(sconn, c.log)
+	go servectlcmd(context.Background(), serverctl, 0, func() {})
 
-	ctlcmdImport(&clientctl, mbox, account, args[1], args[2])
+	ctlcmdImport(clientctl, mbox, account, args[1], args[2])
 }
 
 func ctlcmdImport(xctl *ctl, mbox bool, account, mailbox, src string) {
@@ -270,7 +267,7 @@ func ximportctl(ctx context.Context, xctl *ctl, mbox bool) {
 			for _, id := range newIDs {
 				p := a.MessagePath(id)
 				err := os.Remove(p)
-				xctl.log.Check(err, "closing message file after import error", slog.String("path", p))
+				xctl.log.Check(err, "removing message file after import error", slog.String("path", p))
 			}
 			newIDs = nil
 
@@ -297,8 +294,6 @@ func ximportctl(ctx context.Context, xctl *ctl, mbox bool) {
 			}
 		}()
 
-		conf, _ := a.Conf()
-
 		maxSize := a.QuotaMessageSize()
 		var addSize int64
 		du := store.DiskUsage{ID: 1}
@@ -315,38 +310,6 @@ func ximportctl(ctx context.Context, xctl *ctl, mbox bool) {
 				xctl.xcheck(fmt.Errorf("account over maximum total message size %d", maxSize), "checking quota")
 			}
 
-			// Parse message and store parsed information for later fast retrieval.
-			p, err := message.EnsurePart(xctl.log.Logger, false, msgf, m.Size)
-			if err != nil {
-				xctl.log.Infox("parsing message, continuing", err, slog.String("path", origPath))
-			}
-			m.ParsedBuf, err = json.Marshal(p)
-			xctl.xcheck(err, "marshal parsed message structure")
-
-			// Set fields needed for future threading. By doing it now, MessageAdd won't
-			// have to parse the Part again.
-			p.SetReaderAt(store.FileMsgReader(m.MsgPrefix, msgf))
-			m.PrepareThreading(xctl.log, &p)
-
-			if m.Received.IsZero() {
-				if p.Envelope != nil && !p.Envelope.Date.IsZero() {
-					m.Received = p.Envelope.Date
-				} else {
-					m.Received = time.Now()
-				}
-			}
-
-			m.JunkFlagsForMailbox(mb, conf)
-			if jf != nil && m.NeedsTraining() {
-				if words, err := jf.ParseMessage(p); err != nil {
-					xctl.log.Infox("parsing message for updating junk filter", err, slog.String("parse", ""), slog.String("path", origPath))
-				} else {
-					err = jf.Train(ctx, !m.Junk, words)
-					xctl.xcheck(err, "training junk filter")
-					m.TrainedJunk = &m.Junk
-				}
-			}
-
 			if modseq == 0 {
 				var err error
 				modseq, err = a.NextModSeq(tx)
@@ -354,22 +317,11 @@ func ximportctl(ctx context.Context, xctl *ctl, mbox bool) {
 				mb.ModSeq = modseq
 			}
 
-			m.MailboxID = mb.ID
-			m.MailboxOrigID = mb.ID
-			m.CreateSeq = modseq
-			m.ModSeq = modseq
-
-			// todo: possibly set dmarcdomain to the domain of the from address? at least for non-spams that have been seen. otherwise user would start without any reputations. the assumption would be that the user has accepted email and deemed it legit, coming from the indicated sender.
-			opts := store.AddOpts{
-				SkipDirSync:         true,
-				SkipTraining:        true,
-				SkipThreads:         true, // We do this efficiently when we have all messages.
-				SkipUpdateDiskUsage: true, // We do this once at the end.
-				SkipCheckQuota:      true, // We check before.
-				SkipPreview:         true, // We'll do this on-demand when messages are requested. Saves time.
+			problem, err := a.ImportMessageAdd(ctx, xctl.log, tx, jf, &mb, m, msgf, modseq)
+			if problem != nil {
+				xctl.log.Infox("importing message, continuing", problem, slog.String("path", origPath))
 			}
-			err = a.MessageAdd(xctl.log, tx, &mb, m, msgf, opts)
-			xctl.xcheck(err, "delivering message")
+			xctl.xcheck(err, "importing message")
 			newIDs = append(newIDs, m.ID)
 			changes = append(changes, m.ChangeAddUID(mb))
 

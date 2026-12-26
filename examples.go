@@ -23,6 +23,22 @@ func cmdExample(c *cmd) {
 	c.params = "[$name]"
 	c.help = `List available examples, or print a specific example.`
 
+	printExample(c, examples)
+}
+
+func cmdConfigExample(c *cmd) {
+	c.params = "[$name]"
+	c.help = `List available config examples, or print a specific example.`
+
+	printExample(c, configExamples)
+}
+
+type example struct {
+	Name string
+	Get  func() string
+}
+
+func printExample(c *cmd, examples []example) {
 	args := c.Parse()
 	if len(args) > 1 {
 		c.Usage()
@@ -45,36 +61,7 @@ func cmdExample(c *cmd) {
 	fmt.Print(moxvar.Rename(match()))
 }
 
-func cmdConfigExample(c *cmd) {
-	c.params = "[$name]"
-	c.help = `List available config examples, or print a specific example.`
-
-	args := c.Parse()
-	if len(args) > 1 {
-		c.Usage()
-	}
-
-	var match func() string
-	for _, ex := range configExamples {
-		if len(args) == 0 {
-			fmt.Println(ex.Name)
-		} else if args[0] == ex.Name {
-			match = ex.Get
-		}
-	}
-	if len(args) == 0 {
-		return
-	}
-	if match == nil {
-		log.Fatalln("not found")
-	}
-	fmt.Print(moxvar.Rename(match()))
-}
-
-var configExamples = []struct {
-	Name string
-	Get  func() string
-}{
+var configExamples = []example{
 	{
 		"webhandlers",
 		func() string {
@@ -233,10 +220,7 @@ Routes:
 
 var exampleTime = time.Date(2024, time.March, 27, 0, 0, 0, 0, time.UTC)
 
-var examples = []struct {
-	Name string
-	Get  func() string
-}{
+var examples = []example{
 	{
 		"webhook-outgoing-delivered",
 		func() string {

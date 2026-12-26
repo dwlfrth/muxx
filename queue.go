@@ -4,9 +4,8 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
-	"log"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,9 +35,7 @@ and not scheduled for delivery.
 func ctlcmdQueueHoldrulesList(ctl *ctl) {
 	ctl.xwrite("queueholdruleslist")
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueHoldrulesAdd(c *cmd) {
@@ -90,19 +87,41 @@ func ctlcmdQueueHoldrulesRemove(ctl *ctl, id int64) {
 	ctl.xreadok()
 }
 
-// flagFilterSort is used by many of the queue commands to accept flags for
-// filtering the messages the operation applies to.
-func flagFilterSort(fs *flag.FlagSet, f *queue.Filter, s *queue.Sort) {
-	fs.Func("ids", "comma-separated list of message IDs", func(v string) error {
+// parseIDs returns a flag function that parses comma-separated IDs.
+func parseIDs(ids *[]int64) func(v string) error {
+	return func(v string) error {
 		for s := range strings.SplitSeq(v, ",") {
 			id, err := strconv.ParseInt(s, 10, 64)
 			if err != nil {
 				return err
 			}
-			f.IDs = append(f.IDs, id)
+			*ids = append(*ids, id)
+		}
+		return nil
+	}
+}
+
+// flagSort adds flags for sorting, by name for field defField by default, or by
+// "queued" for queuedField.
+func flagSort(fs *flag.FlagSet, field *string, asc *bool, name, defField, queuedField string) {
+	fs.Func("sort", fmt.Sprintf(`field to sort by, "%s" (default) or "queued"`, name), func(v string) error {
+		switch v {
+		case name:
+			*field = defField
+		case "queued":
+			*field = queuedField
+		default:
+			return fmt.Errorf("unknown value %q", v)
 		}
 		return nil
 	})
+	fs.BoolVar(asc, "asc", false, "sort ascending instead of descending (default)")
+}
+
+// flagFilterSort is used by many of the queue commands to accept flags for
+// filtering the messages the operation applies to.
+func flagFilterSort(fs *flag.FlagSet, f *queue.Filter, s *queue.Sort) {
+	fs.Func("ids", "comma-separated list of message IDs", parseIDs(&f.IDs))
 	fs.IntVar(&f.Max, "n", 0, "number of messages to return")
 	fs.StringVar(&f.Account, "account", "", "account that queued the message")
 	fs.StringVar(&f.From, "from", "", `from address of message, use "@example.com" to match all messages for a domain`)
@@ -114,45 +133,21 @@ func flagFilterSort(fs *flag.FlagSet, f *queue.Filter, s *queue.Sort) {
 		return nil
 	})
 	fs.Func("hold", "true or false, whether to match only messages that are (not) on hold", func(v string) error {
-		var hold bool
-		if v == "true" {
-			hold = true
-		} else if v == "false" {
-			hold = false
-		} else {
+		if v != "true" && v != "false" {
 			return fmt.Errorf("bad value %q", v)
 		}
+		hold := v == "true"
 		f.Hold = &hold
 		return nil
 	})
 	if s != nil {
-		fs.Func("sort", `field to sort by, "nextattempt" (default) or "queued"`, func(v string) error {
-			switch v {
-			case "nextattempt":
-				s.Field = "NextAttempt"
-			case "queued":
-				s.Field = "Queued"
-			default:
-				return fmt.Errorf("unknown value %q", v)
-			}
-			return nil
-		})
-		fs.BoolVar(&s.Asc, "asc", false, "sort ascending instead of descending (default)")
+		flagSort(fs, &s.Field, &s.Asc, "nextattempt", "NextAttempt", "Queued")
 	}
 }
 
 // flagRetiredFilterSort has filters for retired messages.
 func flagRetiredFilterSort(fs *flag.FlagSet, f *queue.RetiredFilter, s *queue.RetiredSort) {
-	fs.Func("ids", "comma-separated list of retired message IDs", func(v string) error {
-		for s := range strings.SplitSeq(v, ",") {
-			id, err := strconv.ParseInt(s, 10, 64)
-			if err != nil {
-				return err
-			}
-			f.IDs = append(f.IDs, id)
-		}
-		return nil
-	})
+	fs.Func("ids", "comma-separated list of retired message IDs", parseIDs(&f.IDs))
 	fs.IntVar(&f.Max, "n", 0, "number of messages to return")
 	fs.StringVar(&f.Account, "account", "", "account that queued the message")
 	fs.StringVar(&f.From, "from", "", `from address of message, use "@example.com" to match all messages for a domain`)
@@ -177,18 +172,7 @@ func flagRetiredFilterSort(fs *flag.FlagSet, f *queue.RetiredFilter, s *queue.Re
 		return nil
 	})
 	if s != nil {
-		fs.Func("sort", `field to sort by, "lastactivity" (default) or "queued"`, func(v string) error {
-			switch v {
-			case "lastactivity":
-				s.Field = "LastActivity"
-			case "queued":
-				s.Field = "Queued"
-			default:
-				return fmt.Errorf("unknown value %q", v)
-			}
-			return nil
-		})
-		fs.BoolVar(&s.Asc, "asc", false, "sort ascending instead of descending (default)")
+		flagSort(fs, &s.Field, &s.Asc, "lastactivity", "LastActivity", "Queued")
 	}
 }
 
@@ -213,9 +197,7 @@ func ctlcmdQueueList(ctl *ctl, f queue.Filter, s queue.Sort) {
 	xctlwriteJSON(ctl, f)
 	xctlwriteJSON(ctl, s)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueHold(c *cmd) {
@@ -253,17 +235,9 @@ delivery attempt. See the "queue schedule" command.
 func ctlcmdQueueHoldSet(ctl *ctl, f queue.Filter, hold bool) {
 	ctl.xwrite("queueholdset")
 	xctlwriteJSON(ctl, f)
-	if hold {
-		ctl.xwrite("true")
-	} else {
-		ctl.xwrite("false")
-	}
-	line := ctl.xread()
-	if line == "ok" {
-		fmt.Printf("%s messages changed\n", ctl.xread())
-	} else {
-		log.Fatalf("%s", line)
-	}
+	ctl.xwrite(fmt.Sprintf("%v", hold))
+	ctl.xreadok()
+	fmt.Printf("%s messages changed\n", ctl.xread())
 }
 
 func cmdQueueSchedule(c *cmd) {
@@ -299,12 +273,8 @@ func ctlcmdQueueSchedule(ctl *ctl, f queue.Filter, fromNow bool, d time.Duration
 		ctl.xwrite("")
 	}
 	ctl.xwrite(d.String())
-	line := ctl.xread()
-	if line == "ok" {
-		fmt.Printf("%s message(s) rescheduled\n", ctl.xread())
-	} else {
-		log.Fatalf("%s", line)
-	}
+	ctl.xreadok()
+	fmt.Printf("%s message(s) rescheduled\n", ctl.xread())
 }
 
 func cmdQueueTransport(c *cmd) {
@@ -330,12 +300,8 @@ func ctlcmdQueueTransport(ctl *ctl, f queue.Filter, transport string) {
 	ctl.xwrite("queuetransport")
 	xctlwriteJSON(ctl, f)
 	ctl.xwrite(transport)
-	line := ctl.xread()
-	if line == "ok" {
-		fmt.Printf("%s message(s) changed\n", ctl.xread())
-	} else {
-		log.Fatalf("%s", line)
-	}
+	ctl.xreadok()
+	fmt.Printf("%s message(s) changed\n", ctl.xread())
 }
 
 func cmdQueueRequireTLS(c *cmd) {
@@ -378,20 +344,12 @@ func ctlcmdQueueRequireTLS(ctl *ctl, f queue.Filter, tlsreq *bool) {
 	ctl.xwrite("queuerequiretls")
 	xctlwriteJSON(ctl, f)
 	var req string
-	if tlsreq == nil {
-		req = ""
-	} else if *tlsreq {
-		req = "true"
-	} else {
-		req = "false"
+	if tlsreq != nil {
+		req = fmt.Sprintf("%v", *tlsreq)
 	}
 	ctl.xwrite(req)
-	line := ctl.xread()
-	if line == "ok" {
-		fmt.Printf("%s message(s) changed\n", ctl.xread())
-	} else {
-		log.Fatalf("%s", line)
-	}
+	ctl.xreadok()
+	fmt.Printf("%s message(s) changed\n", ctl.xread())
 }
 
 func cmdQueueFail(c *cmd) {
@@ -414,12 +372,8 @@ contains a line saying the message was canceled by the admin.
 func ctlcmdQueueFail(ctl *ctl, f queue.Filter) {
 	ctl.xwrite("queuefail")
 	xctlwriteJSON(ctl, f)
-	line := ctl.xread()
-	if line == "ok" {
-		fmt.Printf("%s message(s) marked as failed\n", ctl.xread())
-	} else {
-		log.Fatalf("%s", line)
-	}
+	ctl.xreadok()
+	fmt.Printf("%s message(s) marked as failed\n", ctl.xread())
 }
 
 func cmdQueueDrop(c *cmd) {
@@ -441,12 +395,8 @@ the message, use "queue dump" before removing.
 func ctlcmdQueueDrop(ctl *ctl, f queue.Filter) {
 	ctl.xwrite("queuedrop")
 	xctlwriteJSON(ctl, f)
-	line := ctl.xread()
-	if line == "ok" {
-		fmt.Printf("%s message(s) dropped\n", ctl.xread())
-	} else {
-		log.Fatalf("%s", line)
-	}
+	ctl.xreadok()
+	fmt.Printf("%s message(s) dropped\n", ctl.xread())
 }
 
 func cmdQueueDump(c *cmd) {
@@ -467,9 +417,7 @@ func ctlcmdQueueDump(ctl *ctl, id string) {
 	ctl.xwrite("queuedump")
 	ctl.xwrite(id)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueSuppressList(c *cmd) {
@@ -489,9 +437,7 @@ func ctlcmdQueueSuppressList(ctl *ctl, account string) {
 	ctl.xwrite("queuesuppresslist")
 	ctl.xwrite(account)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueSuppressAdd(c *cmd) {
@@ -548,9 +494,7 @@ func ctlcmdQueueSuppressLookup(ctl *ctl, account, address string) {
 	ctl.xwrite(account)
 	ctl.xwrite(address)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueRetiredList(c *cmd) {
@@ -574,9 +518,7 @@ func ctlcmdQueueRetiredList(ctl *ctl, f queue.RetiredFilter, s queue.RetiredSort
 	xctlwriteJSON(ctl, f)
 	xctlwriteJSON(ctl, s)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueRetiredPrint(c *cmd) {
@@ -597,94 +539,47 @@ func ctlcmdQueueRetiredPrint(ctl *ctl, id string) {
 	ctl.xwrite("queueretiredprint")
 	ctl.xwrite(id)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
-// note: outgoing hook events are in queue/hooks.go, mox-/config.go, queue.go and webapi/gendoc.sh. keep in sync.
+// note: outgoing hook events are in queue/hooks.go, mox-/configdynamic.go, queue.go and webapi/gendoc.sh. keep in sync.
+
+func flagHookEvent(fs *flag.FlagSet, event *string) {
+	events := []string{"incoming", "delivered", "suppressed", "delayed", "failed", "relayed", "expanded", "canceled", "unrecognized"}
+	fs.Func("event", "event this webhook is about: "+strings.Join(events, ", "), func(v string) error {
+		if !slices.Contains(events, v) {
+			return fmt.Errorf("invalid parameter %q", v)
+		}
+		*event = v
+		return nil
+	})
+}
 
 // flagHookFilterSort is used by many of the queue commands to accept flags for
 // filtering the webhooks the operation applies to.
 func flagHookFilterSort(fs *flag.FlagSet, f *queue.HookFilter, s *queue.HookSort) {
-	fs.Func("ids", "comma-separated list of webhook IDs", func(v string) error {
-		for s := range strings.SplitSeq(v, ",") {
-			id, err := strconv.ParseInt(s, 10, 64)
-			if err != nil {
-				return err
-			}
-			f.IDs = append(f.IDs, id)
-		}
-		return nil
-	})
+	fs.Func("ids", "comma-separated list of webhook IDs", parseIDs(&f.IDs))
 	fs.IntVar(&f.Max, "n", 0, "number of webhooks to return")
 	fs.StringVar(&f.Account, "account", "", "account that queued the message/webhook")
 	fs.StringVar(&f.Submitted, "submitted", "", `filter by time of submission relative to now, value must start with "<" (before now) or ">" (after now)`)
 	fs.StringVar(&f.NextAttempt, "nextattempt", "", `filter by time of next delivery attempt relative to now, value must start with "<" (before now) or ">" (after now)`)
-	fs.Func("event", `event this webhook is about: incoming, delivered, suppressed, delayed, failed, relayed, expanded, canceled, unrecognized`, func(v string) error {
-		switch v {
-		case "incoming", "delivered", "suppressed", "delayed", "failed", "relayed", "expanded", "canceled", "unrecognized":
-			f.Event = v
-		default:
-			return fmt.Errorf("invalid parameter %q", v)
-		}
-		return nil
-	})
+	flagHookEvent(fs, &f.Event)
 	if s != nil {
-		fs.Func("sort", `field to sort by, "nextattempt" (default) or "queued"`, func(v string) error {
-			switch v {
-			case "nextattempt":
-				s.Field = "NextAttempt"
-			case "queued":
-				s.Field = "Queued"
-			default:
-				return fmt.Errorf("unknown value %q", v)
-			}
-			return nil
-		})
-		fs.BoolVar(&s.Asc, "asc", false, "sort ascending instead of descending (default)")
+		flagSort(fs, &s.Field, &s.Asc, "nextattempt", "NextAttempt", "Submitted")
 	}
 }
 
 // flagHookRetiredFilterSort is used by many of the queue commands to accept flags
 // for filtering the webhooks the operation applies to.
 func flagHookRetiredFilterSort(fs *flag.FlagSet, f *queue.HookRetiredFilter, s *queue.HookRetiredSort) {
-	fs.Func("ids", "comma-separated list of retired webhook IDs", func(v string) error {
-		for s := range strings.SplitSeq(v, ",") {
-			id, err := strconv.ParseInt(s, 10, 64)
-			if err != nil {
-				return err
-			}
-			f.IDs = append(f.IDs, id)
-		}
-		return nil
-	})
+	fs.Func("ids", "comma-separated list of retired webhook IDs", parseIDs(&f.IDs))
 	fs.IntVar(&f.Max, "n", 0, "number of webhooks to return")
 	fs.StringVar(&f.Account, "account", "", "account that queued the message/webhook")
 	fs.StringVar(&f.Submitted, "submitted", "", `filter by time of submission relative to now, value must start with "<" (before now) or ">" (after now)`)
 	fs.StringVar(&f.LastActivity, "lastactivity", "", `filter by time of last activity relative to now, value must start with "<" (before now) or ">" (after now)`)
-	fs.Func("event", `event this webhook is about: incoming, delivered, suppressed, delayed, failed, relayed, expanded, canceled, unrecognized`, func(v string) error {
-		switch v {
-		case "incoming", "delivered", "suppressed", "delayed", "failed", "relayed", "expanded", "canceled", "unrecognized":
-			f.Event = v
-		default:
-			return fmt.Errorf("invalid parameter %q", v)
-		}
-		return nil
-	})
+	flagHookEvent(fs, &f.Event)
 	if s != nil {
-		fs.Func("sort", `field to sort by, "lastactivity" (default) or "queued"`, func(v string) error {
-			switch v {
-			case "lastactivity":
-				s.Field = "LastActivity"
-			case "queued":
-				s.Field = "Queued"
-			default:
-				return fmt.Errorf("unknown value %q", v)
-			}
-			return nil
-		})
-		fs.BoolVar(&s.Asc, "asc", false, "sort ascending instead of descending (default)")
+		flagSort(fs, &s.Field, &s.Asc, "lastactivity", "LastActivity", "Submitted")
 	}
 }
 
@@ -709,20 +604,18 @@ func ctlcmdQueueHookList(ctl *ctl, f queue.HookFilter, s queue.HookSort) {
 	xctlwriteJSON(ctl, f)
 	xctlwriteJSON(ctl, s)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueHookSchedule(c *cmd) {
-	c.params = "[filterflags] $duration"
+	c.params = "[filterflags] [-now] $duration"
 	c.help = `Change next delivery attempt for matching webhooks.
 
 The next delivery attempt is adjusted by the duration parameter. If the -now
 flag is set, the new delivery attempt is set to the duration added to the
 current time, instead of added to the current scheduled time.
 
-Schedule immediate delivery with "mox queue schedule -now 0".
+Schedule immediate delivery with "mox queue webhook schedule -now 0".
 `
 	var fromNow bool
 	c.flag.BoolVar(&fromNow, "now", false, "schedule for duration relative to current time instead of relative to current next delivery attempt for webhooks")
@@ -747,12 +640,8 @@ func ctlcmdQueueHookSchedule(ctl *ctl, f queue.HookFilter, fromNow bool, d time.
 		ctl.xwrite("")
 	}
 	ctl.xwrite(d.String())
-	line := ctl.xread()
-	if line == "ok" {
-		fmt.Printf("%s webhook(s) rescheduled\n", ctl.xread())
-	} else {
-		log.Fatalf("%s", line)
-	}
+	ctl.xreadok()
+	fmt.Printf("%s webhook(s) rescheduled\n", ctl.xread())
 }
 
 func cmdQueueHookCancel(c *cmd) {
@@ -770,12 +659,8 @@ func cmdQueueHookCancel(c *cmd) {
 func ctlcmdQueueHookCancel(ctl *ctl, f queue.HookFilter) {
 	ctl.xwrite("queuehookcancel")
 	xctlwriteJSON(ctl, f)
-	line := ctl.xread()
-	if line == "ok" {
-		fmt.Printf("%s webhook(s)s marked as canceled\n", ctl.xread())
-	} else {
-		log.Fatalf("%s", line)
-	}
+	ctl.xreadok()
+	fmt.Printf("%s webhook(s) marked as canceled\n", ctl.xread())
 }
 
 func cmdQueueHookPrint(c *cmd) {
@@ -796,9 +681,7 @@ func ctlcmdQueueHookPrint(ctl *ctl, id string) {
 	ctl.xwrite("queuehookprint")
 	ctl.xwrite(id)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueHookRetiredList(c *cmd) {
@@ -822,9 +705,7 @@ func ctlcmdQueueHookRetiredList(ctl *ctl, f queue.HookRetiredFilter, s queue.Hoo
 	xctlwriteJSON(ctl, f)
 	xctlwriteJSON(ctl, s)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
 
 func cmdQueueHookRetiredPrint(c *cmd) {
@@ -845,7 +726,5 @@ func ctlcmdQueueHookRetiredPrint(ctl *ctl, id string) {
 	ctl.xwrite("queuehookretiredprint")
 	ctl.xwrite(id)
 	ctl.xreadok()
-	if _, err := io.Copy(os.Stdout, ctl.reader()); err != nil {
-		log.Fatalf("%s", err)
-	}
+	ctl.xstreamto(os.Stdout)
 }
