@@ -381,7 +381,8 @@ func OIDCCallback(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, ki
 		emailClaim = "email"
 	}
 	email, _ := claims[emailClaim].(string)
-	if verified, ok := claims["email_verified"].(bool); ok && !verified {
+	// Some providers send it as a string.
+	if v, ok := claims["email_verified"]; ok && v != true && v != "true" {
 		fail(http.StatusForbidden, "email address not verified at identity provider", nil)
 		return
 	}
@@ -454,7 +455,7 @@ func OIDCCallback(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, ki
 		return
 	}
 
-	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accName, email, groups, true)
+	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accName, email, groups, true, start)
 	if err != nil {
 		fail(http.StatusInternalServerError, "adding session", err)
 		return

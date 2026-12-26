@@ -512,7 +512,7 @@ type Comm struct {
 // Register starts a Comm for the account. Unregister must be called.
 func RegisterComm(acc *Account) *Comm {
 	c := &Comm{
-		Pending: make(chan struct{}, 1), // Bufferend so Switchboard can just do a non-blocking send.
+		Pending: make(chan struct{}, 1), // Buffered so Switchboard can just do a non-blocking send.
 		acc:     acc,
 	}
 	register <- c
@@ -554,7 +554,7 @@ func (c *Comm) RemovalSeen(ch ChangeRemoveUIDs) {
 	applied <- removalApplied{c.acc, ch.MsgIDs}
 }
 
-// BroadcastChanges ensures changes are sent to all listeners on the accoount.
+// BroadcastChanges ensures changes are sent to all listeners on the account.
 func BroadcastChanges(acc *Account, ch []Change) {
 	if len(ch) == 0 {
 		return

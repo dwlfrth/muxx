@@ -3,6 +3,8 @@ package store
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +16,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mjl-/bstore"
+
+	"github.com/dwlfrth/muxx/junk"
+	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 )
 
@@ -194,51 +200,7 @@ func (mr *MboxReader) Next() (*Message, *os.File, string, error) {
 			line = importCRLF(line)
 
 			if start && mr.header {
-				// See https://doc.dovecot.org/admin_manual/mailbox_formats/mbox/
-				if bytes.HasPrefix(line, []byte("Status:")) {
-					s := strings.TrimSpace(strings.SplitN(string(line), ":", 2)[1])
-					for _, c := range s {
-						switch c {
-						case 'R':
-							flags.Seen = true
-						}
-					}
-				} else if bytes.HasPrefix(line, []byte("X-Status:")) {
-					s := strings.TrimSpace(strings.SplitN(string(line), ":", 2)[1])
-					for _, c := range s {
-						switch c {
-						case 'A':
-							flags.Answered = true
-						case 'F':
-							flags.Flagged = true
-						case 'T':
-							flags.Draft = true
-						case 'D':
-							flags.Deleted = true
-						}
-					}
-				} else if bytes.HasPrefix(line, []byte("X-Keywords:")) {
-					s := strings.TrimSpace(strings.SplitN(string(line), ":", 2)[1])
-					for t := range strings.SplitSeq(s, ",") {
-						word := strings.ToLower(strings.TrimSpace(t))
-						switch word {
-						case "forwarded", "$forwarded":
-							flags.Forwarded = true
-						case "junk", "$junk":
-							flags.Junk = true
-						case "notjunk", "$notjunk", "nonjunk", "$nonjunk":
-							flags.Notjunk = true
-						case "phishing", "$phishing":
-							flags.Phishing = true
-						case "mdnsent", "$mdnsent":
-							flags.MDNSent = true
-						default:
-							if err := CheckKeyword(word); err == nil {
-								keywords[word] = true
-							}
-						}
-					}
-				}
+				mboxHeaderFlags(line, &flags, keywords)
 			}
 			if start && bytes.Equal(line, []byte("\r\n")) {
 				mr.header = false
@@ -274,24 +236,96 @@ func (mr *MboxReader) Next() (*Message, *os.File, string, error) {
 		return nil, nil, mr.Position(), fmt.Errorf("%w: %d bytes, more than %d", ErrImportMessageTooLarge, size, mr.MaxMessageSize)
 	}
 
-	m := &Message{Flags: flags, Keywords: slices.Sorted(maps.Keys(keywords)), Size: size}
-
-	if t := strings.SplitN(fromLine, " ", 3); len(t) == 3 {
-		layouts := []string{time.ANSIC, time.UnixDate, time.RubyDate}
-		for _, l := range layouts {
-			t, err := time.Parse(l, t[2])
-			if err == nil {
-				m.Received = t
-				break
-			}
-		}
-	}
+	m := &Message{Received: mboxReceived(fromLine), Flags: flags, Keywords: slices.Sorted(maps.Keys(keywords)), Size: size}
 
 	// Prevent cleanup by defer.
 	mf := f
 	f = nil
 
 	return m, mf, mr.Position(), nil
+}
+
+// mboxReceived returns the time from the "From "-line of a message in an mbox file,
+// zero if absent.
+func mboxReceived(fromLine string) time.Time {
+	t := strings.SplitN(fromLine, " ", 3)
+	if len(t) != 3 {
+		return time.Time{}
+	}
+	for _, layout := range []string{time.ANSIC, time.UnixDate, time.RubyDate} {
+		if tm, err := time.Parse(layout, t[2]); err == nil {
+			return tm
+		}
+	}
+	return time.Time{}
+}
+
+// mboxHeaderFlags sets the flags and keywords that programs writing mbox files
+// store in message headers.
+// See https://doc.dovecot.org/admin_manual/mailbox_formats/mbox/
+func mboxHeaderFlags(line []byte, flags *Flags, keywords map[string]bool) {
+	k, v, _ := strings.Cut(string(line), ":")
+	switch k {
+	case "Status":
+		flags.Seen = flags.Seen || strings.Contains(v, "R")
+	case "X-Status":
+		flags.Answered = flags.Answered || strings.Contains(v, "A")
+		flags.Flagged = flags.Flagged || strings.Contains(v, "F")
+		flags.Draft = flags.Draft || strings.Contains(v, "T")
+		flags.Deleted = flags.Deleted || strings.Contains(v, "D")
+	case "X-Keywords":
+		for word := range strings.SplitSeq(v, ",") {
+			ImportKeyword(flags, keywords, strings.ToLower(strings.TrimSpace(word)))
+		}
+	}
+}
+
+// ImportKeyword sets the flag for a lower-case word from a mailbox file, or adds it
+// to keywords if it is another valid keyword. Invalid keywords are ignored.
+func ImportKeyword(flags *Flags, keywords map[string]bool, word string) {
+	switch word {
+	case "forwarded", "$forwarded":
+		flags.Forwarded = true
+	case "junk", "$junk":
+		flags.Junk = true
+	case "notjunk", "$notjunk", "nonjunk", "$nonjunk":
+		flags.Notjunk = true
+	case "phishing", "$phishing":
+		flags.Phishing = true
+	case "mdnsent", "$mdnsent":
+		flags.MDNSent = true
+	default:
+		if err := CheckKeyword(word); err == nil {
+			keywords[word] = true
+		}
+	}
+}
+
+// ParseMaildirFlags returns the flags in the name of a file in a maildir, and the
+// letters a-z for its keywords, by their position in the dovecot-keywords file.
+// See https://cr.yp.to/proto/maildir.html.
+func ParseMaildirFlags(filename string) (flags Flags, keywords string) {
+	_, info, _ := strings.Cut(filename, ":2,")
+	for _, c := range info {
+		switch c {
+		case 'R':
+			flags.Answered = true
+		case 'S':
+			flags.Seen = true
+		case 'T':
+			flags.Deleted = true
+		case 'D':
+			flags.Draft = true
+		case 'F':
+			flags.Flagged = true
+		default:
+			// Includes P for passed, which doesn't map to a common IMAP flag.
+			if c >= 'a' && c <= 'z' {
+				keywords += string(c)
+			}
+		}
+	}
+	return flags, keywords
 }
 
 // Close is currently a no op, for interface MsgSource.
@@ -449,7 +483,7 @@ func (mr *MaildirReader) Next() (*Message, *os.File, string, error) {
 	}
 	defer func() {
 		err := sf.Close()
-		mr.log.Check(err, "closing message file after error")
+		mr.log.Check(err, "closing message file")
 	}()
 	f, err := mr.createTemp(mr.log, "maildirreader")
 	if err != nil {
@@ -466,48 +500,11 @@ func (mr *MaildirReader) Next() (*Message, *os.File, string, error) {
 		return nil, nil, p, err
 	}
 
-	// Parse flags. See https://cr.yp.to/proto/maildir.html.
-	flags := Flags{}
+	flags, letters := ParseMaildirFlags(file.Name)
 	keywords := map[string]bool{}
-	t := strings.SplitN(file.Name, ":2,", 2)
-	if len(t) == 2 {
-		for _, c := range t[1] {
-			switch c {
-			case 'P':
-				// Passed, doesn't map to a common IMAP flag.
-			case 'R':
-				flags.Answered = true
-			case 'S':
-				flags.Seen = true
-			case 'T':
-				flags.Deleted = true
-			case 'D':
-				flags.Draft = true
-			case 'F':
-				flags.Flagged = true
-			default:
-				if c >= 'a' && c <= 'z' {
-					index := int(c - 'a')
-					if index >= len(mr.dovecotFlags) {
-						continue
-					}
-					kw := mr.dovecotFlags[index]
-					switch kw {
-					case "$forwarded", "forwarded":
-						flags.Forwarded = true
-					case "$junk", "junk":
-						flags.Junk = true
-					case "$notjunk", "notjunk", "nonjunk":
-						flags.Notjunk = true
-					case "$mdnsent", "mdnsent":
-						flags.MDNSent = true
-					case "$phishing", "phishing":
-						flags.Phishing = true
-					default:
-						keywords[kw] = true
-					}
-				}
-			}
+	for _, c := range letters {
+		if index := int(c - 'a'); index < len(mr.dovecotFlags) {
+			ImportKeyword(&flags, keywords, mr.dovecotFlags[index])
 		}
 	}
 
@@ -520,8 +517,7 @@ func (mr *MaildirReader) Next() (*Message, *os.File, string, error) {
 	return m, mf, p, nil
 }
 
-// Close closes internal state. It does not close dirNew and dirCur passed to
-// NewMaildirReader.
+// Close closes the opened directories.
 func (mr *MaildirReader) Close() error {
 	var err0, err1 error
 	if mr.rootCur != nil {
@@ -593,4 +589,78 @@ func ParseDovecotKeywordsFlags(r io.Reader, log mlog.Log) ([]string, error) {
 		err = errors.New(strings.Join(errs, "; "))
 	}
 	return keywords[:end], err
+}
+
+// ImportMessageAdd adds a message to a mailbox as part of an import: it is parsed,
+// gets a received time if it has none and flags for the mailbox, and is trained if
+// jf is not nil. The caller checks the quota, and when all messages have been added,
+// assigns threads, updates the disk usage and syncs the directories of the messages.
+//
+// Problem is a failure to parse the message or to train the junk filter with it,
+// the message has been added.
+func (a *Account) ImportMessageAdd(ctx context.Context, log mlog.Log, tx *bstore.Tx, jf *junk.Filter, mb *Mailbox, m *Message, f *os.File, modseq ModSeq) (problem, rerr error) {
+	conf, _ := a.Conf()
+
+	p, err := message.EnsurePart(log.Logger, false, f, m.Size)
+	if err != nil {
+		problem = fmt.Errorf("parsing message: %w", err)
+	}
+	m.ParsedBuf, err = json.Marshal(p)
+	if err != nil {
+		return problem, fmt.Errorf("marshal parsed message structure: %w", err)
+	}
+
+	// Set fields needed for future threading. By doing it now, MessageAdd won't
+	// have to parse the Part again.
+	p.SetReaderAt(FileMsgReader(m.MsgPrefix, f))
+	m.PrepareThreading(log, &p)
+
+	if m.Received.IsZero() {
+		if p.Envelope != nil && !p.Envelope.Date.IsZero() {
+			m.Received = p.Envelope.Date
+		} else {
+			m.Received = time.Now()
+		}
+	}
+
+	// We set the flags that MessageAdd would set now and train ourselves: it would
+	// open the junk filter and write it back to disk for each message.
+	m.JunkFlagsForMailbox(*mb, conf)
+	if jf != nil && m.NeedsTraining() {
+		if err := m.ImportTrain(ctx, jf, p); err != nil {
+			problem = errors.Join(problem, err)
+		}
+	}
+
+	m.MailboxID = mb.ID
+	m.MailboxOrigID = mb.ID
+	m.CreateSeq = modseq
+	m.ModSeq = modseq
+
+	// todo: possibly set dmarcdomain to the domain of the from address? at least for non-spams that have been seen. otherwise user would start without any reputations. the assumption would be that the user has accepted email and deemed it legit, coming from the indicated sender.
+	opts := AddOpts{
+		SkipDirSync:         true,
+		SkipTraining:        true,
+		SkipThreads:         true,
+		SkipUpdateDiskUsage: true,
+		SkipCheckQuota:      true,
+		SkipPreview:         true, // Done on-demand when messages are requested. Saves time.
+	}
+	if err := a.MessageAdd(log, tx, mb, m, f, opts); err != nil {
+		return problem, fmt.Errorf("delivering message: %w", err)
+	}
+	return problem, nil
+}
+
+// ImportTrain trains an open junk filter with a message, by its junk flag.
+func (m *Message) ImportTrain(ctx context.Context, jf *junk.Filter, p message.Part) error {
+	words, err := jf.ParseMessage(p)
+	if err != nil {
+		return fmt.Errorf("parsing message for updating junk filter: %w", err)
+	}
+	if err := jf.Train(ctx, !m.Junk, words); err != nil {
+		return fmt.Errorf("training junk filter: %w", err)
+	}
+	m.TrainedJunk = &m.Junk
+	return nil
 }

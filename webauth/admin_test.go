@@ -50,7 +50,7 @@ func TestAdminSessionEndsWithAccount(t *testing.T) {
 	}
 	groups := []string{"mail-admins"}
 
-	token, _, err := Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", groups, false)
+	token, _, err := Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", groups, false, time.Now())
 	tcheck(t, err, "add admin session")
 	tcheck(t, use(token), "use admin session")
 	err = acc.SetPassword(log, "newpassword")
@@ -59,7 +59,7 @@ func TestAdminSessionEndsWithAccount(t *testing.T) {
 		t.Fatalf("admin session valid after password change")
 	}
 
-	token, _, err = Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", groups, false)
+	token, _, err = Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", groups, false, time.Now())
 	tcheck(t, err, "add admin session")
 	tcheck(t, use(token), "use admin session")
 	err = acc.SessionsClear(ctxbg, log) // As done when the login is disabled.
@@ -69,7 +69,7 @@ func TestAdminSessionEndsWithAccount(t *testing.T) {
 	}
 
 	// Logout ends the account session too.
-	token, _, err = Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", groups, false)
+	token, _, err = Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", groups, false, time.Now())
 	tcheck(t, err, "add admin session")
 	Admin.(*adminSessionAuth).Lock()
 	accountSession := Admin.(*adminSessionAuth).sessions[token].accountSession
@@ -98,7 +98,7 @@ func TestAdminSessionGroupsExpire(t *testing.T) {
 		a.Unlock()
 	}
 
-	token, _, err := Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", []string{"mail-admins"}, true)
+	token, _, err := Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", []string{"mail-admins"}, true, time.Now())
 	tcheck(t, err, "add admin session")
 	_, err = Admin.use(ctxbg, log, "mjl☺", token, "")
 	tcheck(t, err, "use admin session")
@@ -111,7 +111,7 @@ func TestAdminSessionGroupsExpire(t *testing.T) {
 	accConf, _ := mox.Conf.Account("mjl☺")
 	accConf.Admin = true
 	mox.Conf.Dynamic.Accounts["mjl☺"] = accConf
-	token, _, err = Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", []string{"mail-admins"}, true)
+	token, _, err = Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", []string{"mail-admins"}, true, time.Now())
 	tcheck(t, err, "add admin session")
 	expireGroups(token)
 	_, err = Admin.use(ctxbg, log, "mjl☺", token, "")
@@ -131,9 +131,9 @@ func TestAdminSessionCheckUnlocked(t *testing.T) {
 	mox.Conf.Static.OpenFGA = &config.OpenFGA{URL: fga.URL, StoreID: "s", Object: "server:mox"}
 	defer func() { mox.Conf.Static.OpenFGA = nil }()
 
-	accToken, _, err := Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", nil, false)
+	accToken, _, err := Admin.add(ctxbg, log, "mjl☺", "mjl☺@mox.example", nil, false, time.Now())
 	tcheck(t, err, "add account session")
-	pwToken, _, err := Admin.add(ctxbg, log, adminPasswordName, "", nil, false)
+	pwToken, _, err := Admin.add(ctxbg, log, adminPasswordName, "", nil, false, time.Now())
 	tcheck(t, err, "add admin password session")
 
 	slow := make(chan error)
@@ -158,4 +158,57 @@ func TestAdminSessionCheckUnlocked(t *testing.T) {
 	close(release)
 	err = <-slow
 	tcheck(t, err, "use account session after openfga allowed")
+}
+
+// TestAdminSessionsMax checks that the oldest admin session ends when there are
+// more than the maximum.
+func TestAdminSessionsMax(t *testing.T) {
+	log := adminTestSetup(t)
+	a := &adminSessionAuth{sessions: map[store.SessionToken]adminSession{}}
+	var tokens []store.SessionToken
+	for range adminSessionsMax + 1 {
+		token, _, err := a.add(ctxbg, log, adminPasswordName, "", nil, false, time.Now())
+		tcheck(t, err, "add session")
+		tokens = append(tokens, token)
+	}
+	if len(a.sessions) != adminSessionsMax {
+		t.Fatalf("%d admin sessions, expected at most %d", len(a.sessions), adminSessionsMax)
+	}
+	if _, ok := a.sessions[tokens[0]]; ok {
+		t.Fatalf("oldest admin session still valid")
+	}
+}
+
+// TestCheckUnknownAccount checks that failed session checks are recorded without
+// account for a name that does not exist: the cookie is the client's, and up to
+// 10000 records are kept for each account name.
+func TestCheckUnknownAccount(t *testing.T) {
+	log := adminTestSetup(t)
+	mox.LimitersInit()
+	BadAuthDelay = 0
+	for _, name := range []string{"bogus", "mjl%E2%98%BA"} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.AddCookie(&http.Cookie{Name: "webmailsession", Value: "token " + name})
+		if _, _, _, ok := Check(ctxbg, log, Accounts, "webmail", false, httptest.NewRecorder(), r, false, false, false); ok {
+			t.Fatalf("session valid")
+		}
+	}
+	// Login attempts are written in the background.
+	var l []store.LoginAttempt
+	for range 100 {
+		var err error
+		l, err = store.LoginAttemptList(ctxbg, "", 0)
+		tcheck(t, err, "list login attempts")
+		if len(l) == 2 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	names := map[string]bool{}
+	for _, la := range l {
+		names[la.AccountName] = true
+	}
+	if len(names) != 2 || !names["-"] || !names["mjl☺"] {
+		t.Fatalf("got login attempts for accounts %v, expected - and mjl☺", names)
+	}
 }

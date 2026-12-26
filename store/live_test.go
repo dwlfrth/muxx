@@ -59,7 +59,7 @@ func TestLiveLogins(t *testing.T) {
 		liveLoginsEnd("mjl", func(*liveLogin) bool { return true }) // Clean up for the next case.
 	}
 
-	session, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false)
+	session, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false, time.Now())
 	tcheck(t, err, "add session")
 	add(session)
 	err = acc.SessionsClear(ctxbg, log)
@@ -143,9 +143,9 @@ func TestLiveLogins(t *testing.T) {
 	}
 	addApps() // For the logins below, which must not end on their own.
 
-	session, _, err = SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false)
+	session, _, err = SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false, time.Now())
 	tcheck(t, err, "add session")
-	other, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false)
+	other, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false, time.Now())
 	tcheck(t, err, "add session")
 	add(other)
 	err = SessionRemove(ctxbg, log, "mjl", session)
@@ -155,7 +155,7 @@ func TestLiveLogins(t *testing.T) {
 	err = SessionRemove(ctxbg, log, "mjl", other)
 	tcheck(t, err, "logout")
 	expect("logout of another session", logins{})
-	third, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false)
+	third, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false, time.Now())
 	tcheck(t, err, "add session")
 	add(third)
 	err = SessionRemove(ctxbg, log, "mjl", third)
@@ -164,9 +164,9 @@ func TestLiveLogins(t *testing.T) {
 
 	// Switching the account to single sign-on: password logins end, and password
 	// sessions are refused; single sign-on sessions keep working.
-	pwSession, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false)
+	pwSession, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false, time.Now())
 	tcheck(t, err, "add session")
-	ssoSession, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", true)
+	ssoSession, _, err := SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", true, time.Now())
 	tcheck(t, err, "add session")
 	add(pwSession)
 	liveCheckOIDC()

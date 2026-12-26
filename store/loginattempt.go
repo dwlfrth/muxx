@@ -47,7 +47,7 @@ type LoginAttempt struct {
 	TLSPubKeyFingerprint string
 	Protocol             string // "submission", "imap", "webmail", "webaccount", "webadmin"
 	UserAgent            string // From HTTP header, or IMAP ID command.
-	AuthMech             string // "plain", "login", "cram-md5", "scram-sha-256-plus", "(unrecognized)", etc
+	AuthMech             string // "plain", "login", "external", "websession", "weblogin", "oidc", "(unrecognized)", etc
 	Result               AuthResult
 
 	log mlog.Log // For passing the logger to the goroutine that writes and logs.
@@ -108,6 +108,18 @@ func startLoginAttemptWriter() {
 	writeLoginAttemptStop = make(chan chan struct{})
 
 	process := func(la *LoginAttempt) {
+		// Keep going after a panic: without this writer, logins block once the channel is
+		// full.
+		defer func() {
+			x := recover()
+			if x == nil {
+				return
+			}
+			mlog.New("store", nil).Error("unhandled panic writing login attempts", slog.Any("err", x))
+			debug.PrintStack()
+			metrics.PanicInc(metrics.Store)
+		}()
+
 		var l []LoginAttempt
 		if la != nil {
 			l = []LoginAttempt{*la}
@@ -129,17 +141,6 @@ func startLoginAttemptWriter() {
 	}
 
 	go func() {
-		defer func() {
-			x := recover()
-			if x == nil {
-				return
-			}
-
-			mlog.New("store", nil).Error("unhandled panic in LoginAttemptAdd", slog.Any("err", x))
-			debug.PrintStack()
-			metrics.PanicInc(metrics.Store)
-		}()
-
 		for {
 			select {
 			case stopc := <-writeLoginAttemptStop:

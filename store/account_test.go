@@ -3,11 +3,14 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -562,4 +565,121 @@ func TestJunkFilterWords(t *testing.T) {
 	if d := time.Since(t0); d > time.Second {
 		t.Fatalf("reading words took %v, waiting for the database", d)
 	}
+}
+
+// An account that is open already must not be opened again for a disabled login.
+func TestOpenAccountLoginDisabled(t *testing.T) {
+	acc := openTestAccount(t)
+	conf := mox.Conf.Dynamic.Accounts[acc.Name]
+	orig := conf
+	conf.LoginDisabled = "testing"
+	mox.Conf.Dynamic.Accounts[acc.Name] = conf
+	defer func() { mox.Conf.Dynamic.Accounts[acc.Name] = orig }()
+
+	if xacc, err := OpenAccount(pkglog, acc.Name, true); !errors.Is(err, ErrLoginDisabled) {
+		if err == nil {
+			xacc.Close()
+		}
+		t.Fatalf("got error %v, expected ErrLoginDisabled", err)
+	}
+	xacc, err := OpenAccount(pkglog, acc.Name, false)
+	tcheck(t, err, "open account without checking for disabled login")
+	err = xacc.Close()
+	tcheck(t, err, "close account")
+}
+
+// Several mailboxes can have the same missing parent.
+func TestUpgradeMailboxParentID(t *testing.T) {
+	acc := openTestAccount(t)
+	err := acc.DB.Write(ctxbg, func(tx *bstore.Tx) error {
+		names := []string{"Lists/a", "Lists/b", "Lists/c/d"}
+		for i, name := range names {
+			mb := Mailbox{Name: name, UIDValidity: uint32(1000 + i), UIDNext: 1, ModSeq: 1, CreateSeq: 1, HaveCounts: true}
+			err := tx.Insert(&mb)
+			tcheck(t, err, "insert mailbox")
+		}
+		err := acc.upgradeMailboxParentID(tx)
+		tcheck(t, err, "upgrade")
+
+		mbs := map[string]Mailbox{}
+		err = bstore.QueryTx[Mailbox](tx).ForEach(func(mb Mailbox) error {
+			if _, ok := mbs[mb.Name]; ok {
+				t.Fatalf("mailbox %q created twice", mb.Name)
+			}
+			mbs[mb.Name] = mb
+			return nil
+		})
+		tcheck(t, err, "list mailboxes")
+		for _, name := range append(names, "Lists/c") {
+			if parent := mbs["Lists"]; name != "Lists/c/d" && (parent.ID == 0 || mbs[name].ParentID != parent.ID) {
+				t.Fatalf("mailbox %q has parent id %d, expected %d", name, mbs[name].ParentID, parent.ID)
+			}
+		}
+		if id := mbs["Lists/c/d"].ParentID; id == 0 || id != mbs["Lists/c"].ID {
+			t.Fatalf("got parent id %d, expected %d", id, mbs["Lists/c"].ID)
+		}
+		return nil
+	})
+	tcheck(t, err, "transaction")
+}
+
+func TestInitialMailboxes(t *testing.T) {
+	os.RemoveAll("../testdata/store/data")
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/store/mox.conf")
+	mox.MustLoadConfig(true, false)
+
+	test := func(defaults []string, initial config.InitialMailboxes, exp map[string]SpecialUse) {
+		t.Helper()
+		mox.Conf.Static.DefaultMailboxes, mox.Conf.Static.InitialMailboxes = defaults, initial
+		db, err := bstore.Open(ctxbg, filepath.Join(t.TempDir(), "index.db"), nil, DBTypes...)
+		tcheck(t, err, "open database")
+		defer db.Close()
+		err = initAccount(db)
+		tcheck(t, err, "init account")
+		got := map[string]SpecialUse{}
+		err = bstore.QueryDB[Mailbox](ctxbg, db).ForEach(func(mb Mailbox) error {
+			if err := db.Get(ctxbg, &Subscription{mb.Name}); err != nil || !mb.HaveCounts || mb.ParentID != 0 {
+				t.Fatalf("mailbox %v, subscription error %v", mb, err)
+			}
+			got[mb.Name] = mb.SpecialUse
+			return nil
+		})
+		tcheck(t, err, "list mailboxes")
+		if !maps.Equal(got, exp) {
+			t.Fatalf("got mailboxes %v, expected %v", got, exp)
+		}
+	}
+
+	none, archive, junk := SpecialUse{}, SpecialUse{Archive: true}, SpecialUse{Junk: true}
+	test(nil, config.InitialMailboxes{}, map[string]SpecialUse{"Inbox": none, "Sent": {Sent: true}, "Archive": archive, "Trash": {Trash: true}, "Drafts": {Draft: true}, "Junk": junk})
+	test([]string{"INBOX", "Archive2", "Junk", "Other"}, config.InitialMailboxes{}, map[string]SpecialUse{"Inbox": none, "Archive2": archive, "Junk": junk, "Other": none})
+	test(nil, config.InitialMailboxes{SpecialUse: config.SpecialUseMailboxes{Junk: "Spam"}, Regular: []string{"Other"}}, map[string]SpecialUse{"Inbox": none, "Spam": junk, "Other": none})
+}
+
+// A new mailbox takes the special-use role from the mailbox that had it. Its
+// parents, created with it, don't get the role.
+func TestMailboxCreateSpecialUse(t *testing.T) {
+	acc := openTestAccount(t)
+	err := acc.DB.Write(ctxbg, func(tx *bstore.Tx) error {
+		mb, changes, created, exists, err := acc.MailboxCreate(tx, "a/b/Junk2", SpecialUse{Junk: true})
+		tcheck(t, err, "create mailbox")
+		if exists || !mb.Junk || mb.Name != "a/b/Junk2" || !slices.Equal(created, []string{"a", "a/b", "a/b/Junk2"}) {
+			t.Fatalf("got mailbox %v, created %v, exists %v", mb, created, exists)
+		}
+		var uses []string
+		for _, c := range changes {
+			if c, ok := c.(ChangeMailboxSpecialUse); ok {
+				uses = append(uses, fmt.Sprintf("%s %v", c.MailboxName, c.SpecialUse.Junk))
+			}
+		}
+		if !slices.Equal(uses, []string{"Junk false", "a/b/Junk2 true"}) {
+			t.Fatalf("got special-use changes %v", uses)
+		}
+		_, _, _, exists, err = acc.MailboxCreate(tx, "a/b", SpecialUse{})
+		if err == nil || !exists {
+			t.Fatalf("creating existing mailbox: got exists %v, err %v", exists, err)
+		}
+		return nil
+	})
+	tcheck(t, err, "transaction")
 }

@@ -200,6 +200,7 @@ func TestOIDC(t *testing.T) {
 	for _, claims := range []map[string]any{
 		{"email": "nobody@mox.example"},
 		{"email": "mjl☺@mox.example", "email_verified": false},
+		{"email": "mjl☺@mox.example", "email_verified": "false"},
 		{"email": "mjl☺@mox.example", "nonce": "other"},
 		{"email": "mjl☺@mox.example", "aud": "other"},
 		{"email": "disabled@mox.example"},

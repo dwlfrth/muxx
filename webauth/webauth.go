@@ -69,8 +69,9 @@ type SessionAuth interface {
 	login(ctx context.Context, log mlog.Log, username, password, code string) (valid bool, disabled bool, accountName string, rerr error)
 
 	// Add a new session for account and login address. Groups are those from the
-	// identity provider for single sign-on, for permission checks.
-	add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error)
+	// identity provider for single sign-on, for permission checks. Checked is a time
+	// before the credentials were checked, see store.SessionAdd.
+	add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool, checked time.Time) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error)
 
 	// Use an existing session. If csrfToken is empty, no CSRF check must be done.
 	// Otherwise the CSRF token must be associated with the session token, as returned
@@ -190,6 +191,10 @@ func Check(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind stri
 
 	loginAddress, err = sessionAuth.use(ctx, log, accountName, sessionToken, csrfToken)
 	if err != nil {
+		if _, ok := mox.Conf.Account(accountName); !ok && accountName != adminPasswordName {
+			// Anyone can put any name in the cookie, and records are kept per name.
+			la.AccountName = ""
+		}
 		la.Result = store.AuthBadCredentials
 		time.Sleep(BadAuthDelay)
 		respondAuthError("user:badAuth", err.Error())
@@ -364,8 +369,11 @@ func Login(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind, coo
 	if pending != nil {
 		groups = pending.Groups
 	}
-	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accountName, username, groups, pending != nil)
-	if err != nil {
+	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accountName, username, groups, pending != nil, start)
+	if errors.Is(err, store.ErrUnknownCredentials) {
+		la.Result = store.AuthBadCredentials
+		return "", &sherpa.Error{Code: "user:loginFailed", Message: "invalid credentials"}
+	} else if err != nil {
 		la.Result = store.AuthError
 		log.Errorx("adding session after login", err)
 		return "", fmt.Errorf("adding session: %v", err)

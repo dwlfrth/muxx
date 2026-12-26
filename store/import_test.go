@@ -1,11 +1,14 @@
 package store
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/moxio"
@@ -176,5 +179,86 @@ func TestMboxMaxMessageSize(t *testing.T) {
 	defer CloseRemoveTempFile(pkglog, mf, "test")
 	if m.Size != int64(len("Subject: b\r\n\r\nb\r\n")) {
 		t.Fatalf("message after skipped message: size %d", m.Size)
+	}
+}
+
+// Flags survive an export and import, in both formats.
+func TestExportImportFlags(t *testing.T) {
+	acc := openTestAccount(t)
+	m := deliverTest(t, acc, "Inbox", "Status: O\nSubject: x\n\ntest\nFrom me\n>From you\n")
+	orig := m
+	defer func() {
+		// The changes below don't match the mailbox counts.
+		err := acc.DB.Update(ctxbg, &orig)
+		tcheck(t, err, "restore message")
+	}()
+	flags := Flags{Seen: true, Answered: true, Flagged: true, Forwarded: true, Notjunk: true, Deleted: true, Draft: true, Phishing: true, MDNSent: true}
+	m.Flags = flags
+	m.Received = time.Unix(1700000000, 0)
+	m.MailFrom = "sender@x.example"
+	acc.WithWLock(func() {
+		err := acc.DB.Update(ctxbg, &m)
+		tcheck(t, err, "update message")
+	})
+
+	check := func(mr MsgSource, expMsg string) {
+		t.Helper()
+		defer mr.Close()
+		nm, f, _, err := mr.Next()
+		tcheck(t, err, "next message")
+		defer CloseRemoveTempFile(pkglog, f, "message")
+		if nm.Flags != flags || len(nm.Keywords) != 0 || !nm.Received.Equal(m.Received) {
+			t.Fatalf("got flags %v, keywords %v, received %v, expected %v, none, %v", nm.Flags, nm.Keywords, nm.Received, flags, m.Received)
+		}
+		buf, err := os.ReadFile(f.Name())
+		tcheck(t, err, "read message")
+		if string(buf) != strings.ReplaceAll(expMsg, "\n", "\r\n") {
+			t.Fatalf("got message %q, expected %q", buf, expMsg)
+		}
+		if _, _, _, err := mr.Next(); err != io.EOF {
+			t.Fatalf("got err %v, expected eof", err)
+		}
+	}
+
+	dir := t.TempDir()
+	err := ExportMessages(ctxbg, pkglog, acc.DB, acc.Dir, DirArchiver{dir}, true, "Inbox", nil, false)
+	tcheck(t, err, "export maildir")
+	mdr, err := NewMaildirReader(pkglog, CreateMessageTemp, filepath.Join(dir, "Inbox"))
+	tcheck(t, err, "maildir reader")
+	check(mdr, "Status: O\nSubject: x\n\ntest\nFrom me\n>From you\n")
+
+	// The date in an mbox file has no timezone.
+	m.Received = time.Date(2023, 11, 14, 22, 13, 20, 0, time.UTC)
+	err = acc.DB.Update(ctxbg, &m)
+	tcheck(t, err, "update message")
+	var mbox bytes.Buffer
+	err = ExportMessages(ctxbg, pkglog, acc.DB, acc.Dir, &MboxArchiver{Writer: &mbox}, false, "Inbox", nil, false)
+	tcheck(t, err, "export mbox")
+	text := strings.Replace(mbox.String(), m.Received.Local().Format(time.ANSIC), m.Received.Format(time.ANSIC), 1)
+	mbr, err := NewMboxReader(pkglog, CreateMessageTemp, "test.mbox", strings.NewReader(text))
+	tcheck(t, err, "mbox reader")
+	// With the exported flags, and the empty line that ends each message in an mbox file.
+	check(mbr, "Status: R\nX-Status: AFTD\nX-Keywords: $Forwarded,$NotJunk,$Phishing,$MDNSent\nSubject: x\n\ntest\nFrom me\n>From you\n\n")
+}
+
+// A letter without line in dovecot-keywords isn't a keyword.
+func TestMaildirKeywordGap(t *testing.T) {
+	dir := t.TempDir()
+	for _, d := range []string{"cur", "new"} {
+		err := os.Mkdir(filepath.Join(dir, d), 0700)
+		tcheck(t, err, "mkdir")
+	}
+	err := os.WriteFile(filepath.Join(dir, "cur", "1.1.x:2,Pabcz"), []byte("Subject: x\n\n"), 0600)
+	tcheck(t, err, "write message")
+	err = os.WriteFile(filepath.Join(dir, "dovecot-keywords"), []byte("0 custom\n2 $NonJunk\n"), 0600)
+	tcheck(t, err, "write keywords")
+	mr, err := NewMaildirReader(pkglog, CreateMessageTemp, dir)
+	tcheck(t, err, "maildir reader")
+	defer mr.Close()
+	m, f, _, err := mr.Next()
+	tcheck(t, err, "next message")
+	defer CloseRemoveTempFile(pkglog, f, "message")
+	if m.Flags != (Flags{Notjunk: true}) || strings.Join(m.Keywords, ",") != "custom" {
+		t.Fatalf("got flags %v, keywords %q", m.Flags, m.Keywords)
 	}
 }
