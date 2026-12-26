@@ -436,9 +436,13 @@ func TLSFailureDetails(err error) (ResultType, string) {
 }
 
 // Parse parses a Report.
-// The maximum size is 20MB.
+// The maximum size is 20MB, with at most 100,000 commas.
 func Parse(r io.Reader) (*ReportJSON, error) {
 	r = &moxio.LimitReader{R: r, Limit: 20 * 1024 * 1024}
+	// An empty policy takes 3 bytes, and 120 bytes parsed: a report of a few KB
+	// compressed took 3.7 GB. The 1,000 failure details tlsrptdb stores have about
+	// 8,000 commas.
+	r = &moxio.CharLimitReader{R: r, Chars: ",", Limit: 100_000}
 	var report ReportJSON
 	if err := json.NewDecoder(r).Decode(&report); err != nil {
 		return nil, err

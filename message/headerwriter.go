@@ -45,7 +45,7 @@ func (w *HeaderWriter) Add(separator string, texts ...string) {
 func (w *HeaderWriter) AddWrap(buf []byte, text bool) {
 	for len(buf) > 0 {
 		line := buf
-		n := 76 - w.lineLen
+		n := max(76-w.lineLen, 0) // Text added with Add can be longer than a line.
 		if len(buf) > n {
 			if text {
 				if i := bytes.LastIndexAny(buf[:n], " \t"); i > 0 {
@@ -57,10 +57,9 @@ func (w *HeaderWriter) AddWrap(buf []byte, text bool) {
 			line, buf = buf[:n], buf[n:]
 		} else {
 			buf = nil
-			n = len(buf)
 		}
 		w.b.Write(line)
-		w.lineLen += n
+		w.lineLen += len(line)
 		if len(buf) > 0 {
 			w.b.WriteString("\r\n\t")
 			w.lineLen = 1

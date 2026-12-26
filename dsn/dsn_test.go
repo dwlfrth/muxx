@@ -78,8 +78,6 @@ func tcompareReader(t *testing.T, r io.Reader, exp []byte) {
 }
 
 func TestDSN(t *testing.T) {
-	log := mlog.New("dsn", nil)
-
 	now := time.Now()
 
 	// An ascii-only message.
@@ -108,7 +106,7 @@ func TestDSN(t *testing.T) {
 
 		Original: []byte("Subject: test\r\n"),
 	}
-	msgbuf, err := m.Compose(log, false)
+	msgbuf, err := m.Compose(false)
 	if err != nil {
 		t.Fatalf("composing dsn: %v", err)
 	}
@@ -123,7 +121,7 @@ func TestDSN(t *testing.T) {
 	tcompare(t, pmsg.Recipients[0].FinalRecipient, m.Recipients[0].FinalRecipient)
 	// todo: test more fields
 
-	msgbufutf8, err := m.Compose(log, true)
+	msgbufutf8, err := m.Compose(true)
 	if err != nil {
 		t.Fatalf("composing dsn with utf-8: %v", err)
 	}
@@ -161,20 +159,20 @@ func TestDSN(t *testing.T) {
 
 		Original: []byte("Subject: tést\r\n"),
 	}
-	msgbuf, err = m.Compose(log, false)
+	msgbuf, err = m.Compose(false)
 	if err != nil {
 		t.Fatalf("composing utf-8 dsn without utf-8 support: %v", err)
 	}
 	pmsg, part = tparseMessage(t, msgbuf, 3)
 	tcheckType(t, part, "multipart", "report", "")
-	tcheckType(t, &part.Parts[0], "text", "plain", "7bit")
+	tcheckType(t, &part.Parts[0], "text", "plain", "8bit")
 	tcheckType(t, &part.Parts[1], "message", "delivery-status", "7bit")
 	tcheckType(t, &part.Parts[2], "text", "rfc822-headers", "base64")
 	tcompare(t, part.Parts[2].ContentTypeParams["charset"], "utf-8")
 	tcompareReader(t, part.Parts[2].Reader(), m.Original)
 	tcompare(t, pmsg.Recipients[0].FinalRecipient, m.Recipients[0].FinalRecipient)
 
-	msgbufutf8, err = m.Compose(log, true)
+	msgbufutf8, err = m.Compose(true)
 	if err != nil {
 		t.Fatalf("composing utf-8 dsn with utf-8 support: %v", err)
 	}
@@ -189,7 +187,7 @@ func TestDSN(t *testing.T) {
 
 	// Now a message without 3rd multipart.
 	m.Original = nil
-	msgbufutf8, err = m.Compose(log, true)
+	msgbufutf8, err = m.Compose(true)
 	if err != nil {
 		t.Fatalf("composing utf-8 dsn with utf-8 support: %v", err)
 	}
@@ -212,4 +210,35 @@ func TestDecodeTooLarge(t *testing.T) {
 	if _, err := Decode(strings.NewReader(large), false); err == nil {
 		t.Fatalf("decoding dsn of %d bytes, expected error", len(large))
 	}
+}
+
+// Text of a remote server stays on the line of its field, and the parts are what
+// their content-type says.
+func TestRemoteText(t *testing.T) {
+	m := Message{
+		From:         smtp.Path{Localpart: "postmaster", IPDomain: xparseIPDomain("mox.example")},
+		To:           smtp.Path{Localpart: "mjl", IPDomain: xparseIPDomain("remote.example")},
+		Subject:      "dsn",
+		MessageID:    "test@localhost",
+		TextBody:     "refusé\n",
+		ReportingMTA: "mox.example",
+		ArrivalDate:  time.Now(),
+		Recipients: []Recipient{{
+			FinalRecipient:     smtp.Path{Localpart: "mjl", IPDomain: xparseIPDomain("remote.example")},
+			Action:             Failed,
+			Status:             "5.0.0",
+			StatusComment:      "a\rb",
+			DiagnosticCodeSMTP: "550 refusé\r\nFinal-Log-ID: injected",
+		}},
+	}
+	buf, err := m.Compose(false)
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	pm, p := tparseMessage(t, buf, 2)
+	tcheckType(t, &p.Parts[0], "text", "plain", "8bit")
+	tcompare(t, p.Parts[0].ContentTypeParams["charset"], "utf-8")
+	tcompare(t, pm.Recipients[0].StatusComment, "a b")
+	tcompare(t, pm.Recipients[0].DiagnosticCodeSMTP, "550 refus?  Final-Log-ID: injected")
+	tcompare(t, pm.Recipients[0].FinalLogID, "")
 }

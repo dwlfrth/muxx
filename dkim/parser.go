@@ -56,7 +56,9 @@ func (p *parser) xtaken(n int) string {
 	return r
 }
 
-func (p *parser) xtakefn(ignoreFWS bool, fn func(c rune, i int) bool) string {
+// xtakefn takes characters as long as fn returns true. Whitespace that fn refuses is
+// taken but not returned.
+func (p *parser) xtakefn(fn func(c rune, i int) bool) string {
 	var r strings.Builder
 	for i, c := range p.s[p.o:] {
 		if !fn(c, i) {
@@ -83,7 +85,8 @@ func (p *parser) xnonempty() {
 	}
 }
 
-func (p *parser) xtakefn1(ignoreFWS bool, fn func(c rune, i int) bool) string {
+// xtakefn1 is like xtakefn, but requires at least 1 character.
+func (p *parser) xtakefn1(fn func(c rune, i int) bool) string {
 	var r strings.Builder
 	p.xnonempty()
 	for i, c := range p.s[p.o:] {
@@ -100,11 +103,12 @@ func (p *parser) xtakefn1(ignoreFWS bool, fn func(c rune, i int) bool) string {
 		}
 		r.WriteRune(c)
 	}
-	return p.xtaken(len(p.s) - p.o)
+	p.xtaken(len(p.s) - p.o)
+	return r.String()
 }
 
 func (p *parser) wsp() {
-	p.xtakefn(false, func(c rune, i int) bool {
+	p.xtakefn(func(c rune, i int) bool {
 		return c == ' ' || c == '\t'
 	})
 }
@@ -144,7 +148,7 @@ func (p *parser) take(s string) bool {
 
 // ../rfc/6376:657
 func (p *parser) xtagName() string {
-	return p.xtakefn1(false, func(c rune, i int) bool {
+	return p.xtakefn1(func(c rune, i int) bool {
 		return isalpha(c) || i > 0 && (isdigit(c) || c == '_')
 	})
 }
@@ -154,9 +158,13 @@ func (p *parser) xalgorithm() (string, string) {
 	xtagx := func(c rune, i int) bool {
 		return isalpha(c) || i > 0 && isdigit(c)
 	}
-	algk := p.xtakefn1(false, xtagx)
+	algk := p.xtakefn1(xtagx)
 	p.xtake("-")
-	algv := p.xtakefn1(false, xtagx)
+	algv := p.xtakefn1(xtagx)
+	// These end up in headers we add to the message.
+	if len(algk)+len(algv) > 64 {
+		p.xerrorf("algorithm too long")
+	}
 	return algk, algv
 }
 
@@ -165,7 +173,7 @@ func (p *parser) xalgorithm() (string, string) {
 // ../rfc/6376:1076
 func (p *parser) xbase64() []byte {
 	var s strings.Builder
-	p.xtakefn(false, func(c rune, i int) bool {
+	p.xtakefn(func(c rune, i int) bool {
 		if isalphadigit(c) || c == '+' || c == '/' || c == '=' {
 			s.WriteRune(c)
 			return true
@@ -207,9 +215,12 @@ func (p *parser) xdomainselector(isselector bool) dns.Domain {
 		return isalphadigit(c) || (i > 0 && (c == '-' || isselector && !Pedantic && c == '_') && p.o+1 < len(p.s))
 	}
 	var s strings.Builder
-	s.WriteString(p.xtakefn1(false, subdomain))
+	s.WriteString(p.xtakefn1(subdomain))
 	for p.hasPrefix(".") {
-		s.WriteString(p.xtake(".") + p.xtakefn1(false, subdomain))
+		s.WriteString(p.xtake(".") + p.xtakefn1(subdomain))
+	}
+	if s.Len() > 253 {
+		p.xerrorf("domain name too long")
 	}
 	if isselector {
 		// Not to be interpreted as IDNA.
@@ -230,24 +241,23 @@ func (p *parser) xselector() dns.Domain {
 	return p.xdomainselector(true)
 }
 
-func (p *parser) xhdrName(ignoreFWS bool) string {
+func (p *parser) xhdrName() string {
 	// ../rfc/6376:473
 	// ../rfc/5322:1689
 	// BNF for hdr-name (field-name) allows ";", but DKIM disallows unencoded semicolons. ../rfc/6376:643
-	// ignoreFWS is needed for "z=", which can have FWS anywhere. ../rfc/6376:1372
-	return p.xtakefn1(ignoreFWS, func(c rune, i int) bool {
+	return p.xtakefn1(func(c rune, i int) bool {
 		return c > ' ' && c < 0x7f && c != ':' && c != ';'
 	})
 }
 
 func (p *parser) xsignedHeaderFields() []string {
 	// ../rfc/6376:1157
-	l := []string{p.xhdrName(false)}
+	l := []string{p.xhdrName()}
 	for p.peekfws(":") {
 		p.fws()
 		p.xtake(":")
 		p.fws()
-		l = append(l, p.xhdrName(false))
+		l = append(l, p.xhdrName())
 	}
 	return l
 }
@@ -272,15 +282,17 @@ func (p *parser) xlocalpart() smtp.Localpart {
 	if p.hasPrefix(`"`) {
 		s = p.xquotedString()
 	} else {
-		s = p.xatom()
+		var b strings.Builder
+		b.WriteString(p.xatom())
 		for p.take(".") {
-			s += "." + p.xatom()
+			b.WriteString("." + p.xatom())
 		}
+		s = b.String()
 	}
 	// In the wild, some services use large localparts for generated (bounce) addresses.
 	if Pedantic && len(s) > 64 || len(s) > 128 {
 		// ../rfc/5321:3486
-		p.xerrorf("localpart longer than 64 octets")
+		p.xerrorf("localpart too long, %d octets", len(s))
 	}
 	return smtp.Localpart(norm.NFC.String(s))
 }
@@ -339,7 +351,7 @@ func (p *parser) xchar() rune {
 }
 
 func (p *parser) xatom() string {
-	return p.xtakefn1(false, func(c rune, i int) bool {
+	return p.xtakefn1(func(c rune, i int) bool {
 		switch c {
 		case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '/', '=', '?', '^', '_', '`', '{', '|', '}', '~':
 			return true
@@ -397,7 +409,7 @@ func (p *parser) xqtagmethod() string {
 	if strings.EqualFold(s, "dns") && len(rem) >= len("/txt") && strings.EqualFold(rem[:len("/txt")], "/txt") {
 		s += p.xtaken(4)
 	} else if p.take("/") {
-		s += "/" + p.xqp(true, true, false)
+		s += "/" + p.xqp(true, true)
 	}
 	return s
 }
@@ -416,27 +428,25 @@ func isalphadigit(c rune) bool {
 
 // ../rfc/6376:469
 func (p *parser) xhyphenatedWord() string {
-	return p.xtakefn1(false, func(c rune, i int) bool {
+	return p.xtakefn1(func(c rune, i int) bool {
 		return isalpha(c) || i > 0 && isdigit(c) || i > 0 && c == '-' && p.o+i+1 < len(p.s) && isalphadigit(rune(p.s[p.o+i+1]))
 	})
 }
 
 // ../rfc/6376:474
-func (p *parser) xqphdrvalue(ignoreFWS bool) string {
-	return p.xqp(true, false, ignoreFWS)
+func (p *parser) xqphdrvalue() string {
+	return p.xqp(true, false)
 }
 
 func (p *parser) xqpSection() string {
-	return p.xqp(false, false, false)
+	return p.xqp(false, false)
 }
 
 // dkim-quoted-printable (pipeEncoded true) or qp-section.
 //
 // It is described in terms of (lots of) modifications to MIME quoted-printable,
 // but it may be simpler to just ignore that reference.
-//
-// ignoreFWS is required for "z=", which can have FWS anywhere.
-func (p *parser) xqp(pipeEncoded, colonEncoded, ignoreFWS bool) string {
+func (p *parser) xqp(pipeEncoded, colonEncoded bool) string {
 	// ../rfc/6376:494 ../rfc/2045:1260
 
 	hex := func(c byte) rune {
@@ -456,8 +466,8 @@ func (p *parser) xqp(pipeEncoded, colonEncoded, ignoreFWS bool) string {
 			break
 		}
 		if p.take("=") {
-			h := p.xtakefn(ignoreFWS, func(c rune, i int) bool {
-				return i < 2 && (c >= '0' && c <= '9' || c >= 'A' && c <= 'Z')
+			h := p.xtakefn(func(c rune, i int) bool {
+				return i < 2 && (c >= '0' && c <= '9' || c >= 'A' && c <= 'F')
 			})
 			if len(h) != 2 {
 				p.xerrorf("expected qp-hdr-value")
@@ -466,7 +476,7 @@ func (p *parser) xqp(pipeEncoded, colonEncoded, ignoreFWS bool) string {
 			s.WriteString(string(c))
 			continue
 		}
-		x := p.xtakefn(ignoreFWS, func(c rune, i int) bool {
+		x := p.xtakefn(func(c rune, i int) bool {
 			return c > ' ' && c < 0x7f && c != ';' && c != '=' && !(pipeEncoded && c == '|')
 		})
 		if x == "" {
@@ -496,9 +506,9 @@ func (p *parser) xcopiedHeaderFields() []string {
 func (p *parser) xztagcopy() string {
 	// ABNF does not mention FWS (unlike for other fields), but FWS is allowed everywhere in the value...
 	// ../rfc/6376:1386 ../rfc/6376:1372
-	f := p.xhdrName(true)
+	f := p.xhdrName()
 	p.fws()
 	p.xtake(":")
-	v := p.xqphdrvalue(true)
+	v := p.xqphdrvalue()
 	return f + ":" + v
 }

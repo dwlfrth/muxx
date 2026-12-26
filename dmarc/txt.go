@@ -114,7 +114,7 @@ func (r Record) String() string {
 		write(true, "fo", strings.Join(r.FailureReportingOptions, ":"))
 	}
 	if len(r.ReportingFormat) > 1 || len(r.ReportingFormat) == 1 && !strings.EqualFold(r.ReportingFormat[0], "afrf") {
-		write(true, "rf", strings.Join(r.FailureReportingOptions, ":"))
+		write(true, "rf", strings.Join(r.ReportingFormat, ":"))
 	}
 	write(r.Percentage != 100, "pct", fmt.Sprintf("%d", r.Percentage))
 

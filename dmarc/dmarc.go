@@ -126,7 +126,7 @@ func lookupRecord(ctx context.Context, resolver dns.Resolver, domain dns.Domain)
 	}
 	var record *Record
 	var text string
-	var rerr error = ErrNoRecord
+	rerr := ErrNoRecord
 	for _, txt := range txts {
 		r, isdmarc, err := ParseRecord(txt)
 		if !isdmarc {
@@ -155,7 +155,7 @@ func lookupReportsRecord(ctx context.Context, resolver dns.Resolver, dmarcDomain
 	}
 	var records []*Record
 	var texts []string
-	var rerr error = ErrNoRecord
+	rerr := ErrNoRecord
 	for _, txt := range txts {
 		r, isdmarc, err := ParseRecordNoRequired(txt)
 		// Examples in the RFC use "v=DMARC1", even though it isn't a valid DMARC record.

@@ -15,8 +15,8 @@ func (e parseErr) Error() string {
 
 // ParseRecord parses a DMARC TXT record.
 //
-// Fields and values are are case-insensitive in DMARC are returned in lower case
-// for easy comparison.
+// Keywords are case-insensitive in DMARC, and returned in lower case for easy
+// comparison. Addresses keep their case.
 //
 // DefaultRecord provides default values for tags not present in s.
 //
@@ -257,21 +257,16 @@ func (p *parser) xtakelist(l ...string) string {
 	panic("not reached")
 }
 
+// xtakefn1case takes at least one byte for which fn is true, in original case.
 func (p *parser) xtakefn1case(fn func(byte, int) bool) string {
-	for i, b := range []byte(p.lower[p.o:]) {
-		if !fn(b, i) {
-			if i == 0 {
-				p.xerrorf("expected at least one char")
-			}
-			return p.xtaken(i)
-		}
+	o := p.o
+	for !p.empty() && fn(p.s[p.o], p.o-o) {
+		p.o++
 	}
-	if p.empty() {
-		p.xerrorf("expected at least 1 char")
+	if p.o == o {
+		p.xerrorf("expected at least one char")
 	}
-	r := p.s[p.o:]
-	p.o += len(r)
-	return r
+	return p.s[o:p.o]
 }
 
 // used for the tag keys.
@@ -340,9 +335,9 @@ func (p *parser) xkeyword() string {
 	// ../rfc/7489:1195, keyword is imported from smtp.
 	// ../rfc/5321:2287
 	n := len(p.s) - p.o
-	return p.xtakefn1case(func(b byte, i int) bool {
-		return isalphadigit(b) || (b == '-' && i < n-1 && isalphadigit(p.s[p.o+i+1]))
-	})
+	return strings.ToLower(p.xtakefn1case(func(b byte, i int) bool {
+		return isalphadigit(b) || (b == '-' && i < n-1 && isalphadigit(p.s[p.o+1]))
+	}))
 }
 
 func isdigit(b byte) bool {

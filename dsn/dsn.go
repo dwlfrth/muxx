@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/dwlfrth/muxx/message"
-	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/smtp"
 )
 
@@ -135,8 +134,8 @@ type Recipient struct {
 // supports smtputf8. This influences the message media (sub)types used for the
 // DSN.
 //
-// Called may want to add DKIM-Signature headers.
-func (m *Message) Compose(log mlog.Log, smtputf8 bool) ([]byte, error) {
+// Callers may want to add DKIM-Signature headers.
+func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 	// ../rfc/3462:119
 	// ../rfc/3464:377
 	// We'll make a multipart/report with 2 or 3 parts:
@@ -152,8 +151,7 @@ func (m *Message) Compose(log mlog.Log, smtputf8 bool) ([]byte, error) {
 		smtputf8 = false
 	}
 
-	// We check for errors once after all the writes.
-	msgw := &errWriter{w: &bytes.Buffer{}}
+	msgw := &bytes.Buffer{}
 
 	header := func(k, v string) {
 		fmt.Fprintf(msgw, "%s: %s\r\n", k, v)
@@ -183,7 +181,7 @@ func (m *Message) Compose(log mlog.Log, smtputf8 bool) ([]byte, error) {
 
 	// First part, human-readable message.
 	msgHdr := textproto.MIMEHeader{}
-	if smtputf8 {
+	if smtputf8 || strings.ContainsFunc(m.TextBody, func(c rune) bool { return c > 0x7f }) {
 		msgHdr.Set("Content-Type", "text/plain; charset=utf-8")
 		msgHdr.Set("Content-Transfer-Encoding", "8BIT")
 	} else {
@@ -218,6 +216,16 @@ func (m *Message) Compose(log mlog.Log, smtputf8 bool) ([]byte, error) {
 	// type fields: ../rfc/3464:536 https://www.iana.org/assignments/dsn-types/dsn-types.xhtml
 
 	status := func(k, v string) {
+		// Errors can hold text of a remote server: keep them on the line, and ASCII if
+		// needed.
+		v = strings.Map(func(c rune) rune {
+			if c < ' ' || c == 0x7f {
+				return ' '
+			} else if c > 0x7f && !smtputf8 {
+				return '?'
+			}
+			return c
+		}, v)
 		fmt.Fprintf(statusp, "%s: %s\r\n", k, v)
 	}
 
@@ -233,7 +241,7 @@ func (m *Message) Compose(log mlog.Log, smtputf8 bool) ([]byte, error) {
 	}
 	if !m.ReceivedFromMTA.IsZero() {
 		// ../rfc/3464:735
-		status("Received-From-MTA", fmt.Sprintf("dns;%s (%s)", m.ReceivedFromMTA.Name, smtp.AddressLiteral(m.ReceivedFromMTA.ConnIP)))
+		status("Received-From-MTA", fmt.Sprintf("dns;%s (%s)", m.ReceivedFromMTA.Name.XString(smtputf8), smtp.AddressLiteral(m.ReceivedFromMTA.ConnIP)))
 	}
 	status("Arrival-Date", m.ArrivalDate.Format(message.RFC5322Z)) // ../rfc/3464:758
 	if m.FutureReleaseRequest != "" {
@@ -357,24 +365,5 @@ func (m *Message) Compose(log mlog.Log, smtputf8 bool) ([]byte, error) {
 		return nil, err
 	}
 
-	if msgw.err != nil {
-		return nil, err
-	}
-
-	data := msgw.w.Bytes()
-	return data, nil
-}
-
-type errWriter struct {
-	w   *bytes.Buffer
-	err error
-}
-
-func (w *errWriter) Write(buf []byte) (int, error) {
-	if w.err != nil {
-		return -1, w.err
-	}
-	n, err := w.w.Write(buf)
-	w.err = err
-	return n, err
+	return msgw.Bytes(), nil
 }

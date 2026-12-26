@@ -83,6 +83,11 @@ func quotedString(s string) string {
 	return w.String()
 }
 
+// cut limits text from the sender's DNS records, which can be 64 KB.
+func cut(s string, n int) string {
+	return s[:min(len(s), n)]
+}
+
 // Header returns a Received-SPF header including trailing crlf that can be
 // prepended to an incoming message.
 func (r Received) Header() string {
@@ -102,15 +107,10 @@ func (r Received) Header() string {
 	}
 	w.Addf(" ", "helo=%s;", receivedValueEncode(helo))
 	if r.Problem != "" {
-		s := r.Problem
-		max := 77 - len("problem=; ")
-		if len(s) > max {
-			s = s[:max]
-		}
-		w.Addf(" ", "problem=%s;", receivedValueEncode(s))
+		w.Addf(" ", "problem=%s;", receivedValueEncode(cut(r.Problem, 77-len("problem=; "))))
 	}
 	if r.Mechanism != "" {
-		w.Addf(" ", "mechanism=%s;", receivedValueEncode(r.Mechanism))
+		w.Addf(" ", "mechanism=%s;", receivedValueEncode(cut(r.Mechanism, 255)))
 	}
 	w.Addf(" ", "receiver=%s;", receivedValueEncode(r.Receiver))
 	w.Addf(" ", "identity=%s", receivedValueEncode(string(r.Identity)))

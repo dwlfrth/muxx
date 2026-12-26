@@ -149,7 +149,6 @@ func (s *Sig) Header() (string, error) {
 	if len(s.Signature) > 0 {
 		w.AddWrap([]byte(base64.StdEncoding.EncodeToString(s.Signature)), false)
 	}
-	w.Add("\r\n")
 	return w.String(), nil
 }
 
@@ -213,7 +212,7 @@ func parseSignature(buf []byte, smtputf8 bool) (sig *Sig, verifySig []byte, err 
 	ds := newSigWithDefaults()
 	seen := map[string]struct{}{}
 	p := parser{s: string(buf), smtputf8: smtputf8}
-	name := p.xhdrName(false)
+	name := p.xhdrName()
 	if !strings.EqualFold(name, "DKIM-Signature") {
 		xerrorf("%w", errSigHeader)
 	}

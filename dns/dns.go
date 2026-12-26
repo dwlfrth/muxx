@@ -21,6 +21,8 @@ var (
 	errUnderscore  = errors.New("domain name with underscore")
 	errIDNA        = errors.New("idna")
 	errIPNotName   = errors.New("ip address while name required")
+	errTooLong     = errors.New("domain name longer than 253 bytes")
+	errLabelLength = errors.New("domain name with empty label or label longer than 63 bytes")
 )
 
 // Domain is a domain name, with one or more labels, with at least an ASCII
@@ -106,6 +108,19 @@ func ParseDomain(s string) (Domain, error) {
 	ascii, err := idna.Lookup.ToASCII(s)
 	if err != nil {
 		return Domain{}, fmt.Errorf("%w: to ascii: %v", errIDNA, err)
+	}
+	// Longer names cannot exist in DNS. Names from messages are added to headers.
+	if len(ascii) > 253 {
+		return Domain{}, errTooLong
+	}
+	// Also catches a trailing dot in another spelling, e.g. "。". An empty name is
+	// valid here, callers use it for "no domain".
+	if ascii != "" {
+		for label := range strings.SplitSeq(ascii, ".") {
+			if label == "" || len(label) > 63 {
+				return Domain{}, errLabelLength
+			}
+		}
 	}
 	unicode, err := idna.Lookup.ToUnicode(s)
 	if err != nil {

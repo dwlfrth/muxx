@@ -159,3 +159,32 @@ func FuzzReader(f *testing.F) {
 		io.ReadAll(NewDataReader(bufio.NewReader(strings.NewReader(data))))
 	})
 }
+
+// TestDataBufferBoundary checks carriage returns around the end of the read
+// buffers: a valid line with its CR as the last byte of the buffer was refused, and
+// a bare CR as the last byte was sent.
+func TestDataBufferBoundary(t *testing.T) {
+	for n := 4090; n <= 4100; n++ {
+		msg := strings.Repeat("a", n) + "\r\nx\r\n"
+		buf, err := io.ReadAll(NewDataReader(bufio.NewReader(strings.NewReader(msg + ".\r\n"))))
+		if err != nil || string(buf) != msg {
+			t.Fatalf("reading line of %d bytes: err %v, %d bytes read", n, err, len(buf))
+		}
+		_, err = io.ReadAll(NewDataReader(bufio.NewReader(strings.NewReader(strings.Repeat("a", n) + "\rb\r\n.\r\n"))))
+		if !errors.Is(err, ErrCRLF) {
+			t.Fatalf("reading bare cr after %d bytes: got %v, expected ErrCRLF", n, err)
+		}
+	}
+	for n := 8185; n <= 8195; n++ {
+		msg := strings.Repeat("a", n) + "\r\n.x\r\n"
+		var sb strings.Builder
+		if err := DataWrite(&sb, strings.NewReader(msg)); err != nil || sb.String() != strings.Repeat("a", n)+"\r\n..x\r\n.\r\n" {
+			t.Fatalf("writing line of %d bytes: err %v", n, err)
+		}
+		for _, bad := range []string{"\rb\r\n", "\nb\r\n"} {
+			if err := DataWrite(io.Discard, strings.NewReader(strings.Repeat("a", n)+bad)); !errors.Is(err, ErrCRLF) {
+				t.Fatalf("writing %q after %d bytes: got %v, expected ErrCRLF", bad, n, err)
+			}
+		}
+	}
+}

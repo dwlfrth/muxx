@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseHeaderFields(t *testing.T) {
@@ -29,6 +30,7 @@ func TestParseHeaderFields(t *testing.T) {
 	}
 
 	check("", []string{"subject"}, textproto.MIMEHeader(nil), nil)
+	check("Subject: test", []string{"subject"}, textproto.MIMEHeader{"Subject": []string{"test"}}, nil)
 	check("Subject: test\n", []string{"subject"}, textproto.MIMEHeader{"Subject": []string{"test"}}, nil)
 	check("References: <id@host>\nOther: ignored\nSubject: first\nSubject: test\n\tcontinuation\n", []string{"subject", "REFERENCES"}, textproto.MIMEHeader{"References": []string{"<id@host>"}, "Subject": []string{"first", "test continuation"}}, nil)
 	check(":\n", []string{"subject"}, textproto.MIMEHeader(nil), nil)
@@ -37,4 +39,15 @@ func TestParseHeaderFields(t *testing.T) {
 	check("subject: test\n", []string{"subject"}, textproto.MIMEHeader{"Subject": []string{"test"}}, nil)
 	check("subject \t: test\n", []string{"subject"}, textproto.MIMEHeader(nil), nil) // Note: In go1.20, this would be interpreted as valid "Subject" header. Not in go1.21.
 	// note: in go1.20, missing end of line would cause it to be ignored, in go1.21 it is used.
+}
+
+// TestParseHeaderFieldsLinear checks that a header with many lines without a colon
+// takes time linear in its size: for each, the rest of the header was searched.
+func TestParseHeaderFieldsLinear(t *testing.T) {
+	header := []byte(strings.Repeat("a\r\n", 1024*1024) + "Subject: test\r\n\r\n")
+	t0 := time.Now()
+	h, err := ParseHeaderFields(header, nil, [][]byte{[]byte("subject")})
+	if d := time.Since(t0); err != nil || h.Get("Subject") != "test" || d > 5*time.Second {
+		t.Fatalf("got header %v, err %v, in %s", h, err, d)
+	}
 }

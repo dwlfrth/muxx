@@ -1,6 +1,7 @@
 package message
 
 import (
+	"fmt"
 	"io"
 	"strings"
 
@@ -11,9 +12,16 @@ import (
 // charset is empty, us-ascii, utf-8 or unknown, the original reader is
 // returned and no decoding takes place.
 func DecodeReader(charset string, r io.Reader) io.Reader {
+	dr, _ := charsetReader(charset, r)
+	return dr
+}
+
+// charsetReader is like DecodeReader, but also returns an error for an unknown
+// charset, with the original reader.
+func charsetReader(charset string, r io.Reader) (io.Reader, error) {
 	switch strings.ToLower(charset) {
 	case "", "us-ascii", "utf-8":
-		return r
+		return r, nil
 	}
 	enc, _ := ianaindex.MIME.Encoding(charset)
 	if enc == nil {
@@ -21,7 +29,7 @@ func DecodeReader(charset string, r io.Reader) io.Reader {
 	}
 	// todo: ianaindex doesn't know all encodings, e.g. gb2312. should we transform them, with which code?
 	if enc == nil {
-		return r
+		return r, fmt.Errorf("unknown charset %q", charset)
 	}
-	return enc.NewDecoder().Reader(r)
+	return enc.NewDecoder().Reader(r), nil
 }

@@ -154,3 +154,32 @@ func TestParseMessageReuse(t *testing.T) {
 		t.Fatalf("words after a large message %v, expected Subject:quarterly", words)
 	}
 }
+
+// TestHTMLHidden checks that text a mail client shows is read: an element that
+// ends SVG or MathML content for a browser, such as <br>, did not end it for the
+// filter, which skipped the text after it. CSS and scripts are still skipped.
+func TestHTMLHidden(t *testing.T) {
+	f := &Filter{Params: Params{Onegrams: true}, log: mlog.New("junk", nil)}
+	for _, tc := range []struct {
+		html  string
+		shown bool
+	}{
+		{"<p>lottery</p>", true},
+		{"<svg><br>lottery", true},
+		{"<svg><img src=x>lottery", true},
+		{"<svg><style><br>lottery", true},
+		{"<math><style><img src=x>lottery", true},
+		{"<svg><script><br>lottery", true},
+		{"<style>lottery</style>", false},
+		{"<script>lottery</script>", false},
+		{"<svg></svg><style>lottery</style>", false},
+	} {
+		words := map[string]struct{}{}
+		if err := f.tokenizeHTML(strings.NewReader(tc.html), words); err != nil {
+			t.Fatalf("tokenize: %v", err)
+		}
+		if _, ok := words["lottery"]; ok != tc.shown {
+			t.Errorf("%s: word read %v, expected %v", tc.html, ok, tc.shown)
+		}
+	}
+}

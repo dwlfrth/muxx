@@ -33,37 +33,22 @@ func DataWrite(w io.Writer, r io.Reader) error {
 						return err
 					}
 				}
-				// Look for the next newline, or end of buffer.
+				// Look for the next newline, or end of buffer, keeping track of the last two
+				// bytes, also of an earlier buffer.
 				n := 0
-				firstcr := -1
 				for n < len(p) {
 					c := p[n]
-					if c == '\n' {
-						if firstcr < 0 {
-							if n > 0 || last != '\r' {
-								// Bare newline.
-								return ErrCRLF
-							}
-						} else if firstcr != n-1 {
-							// Bare carriage return.
-							return ErrCRLF
-						}
-						n++
-						break
-					} else if c == '\r' && firstcr < 0 {
-						firstcr = n
-					}
 					n++
+					if (last == '\r') != (c == '\n') {
+						return ErrCRLF // Bare carriage return or newline.
+					}
+					prevlast, last = last, c
+					if c == '\n' {
+						break
+					}
 				}
-
 				if _, err := w.Write(p[:n]); err != nil {
 					return err
-				}
-				// Keep track of the last two bytes we've written.
-				if n == 1 {
-					prevlast, last = last, p[0]
-				} else {
-					prevlast, last = p[n-2], p[n-1]
 				}
 				p = p[n:]
 			}
@@ -133,11 +118,13 @@ func (r *DataReader) Read(p []byte) (int, error) {
 			}
 		}
 		if len(r.buf) > 0 {
-			// Reject bare \r.
-			for i, c := range r.buf {
-				if c == '\r' && (i == len(r.buf)-1 || r.buf[i+1] != '\n') {
+			// Reject bare \r, which can also be the last byte of the previous buffer.
+			prev := r.last
+			for _, c := range r.buf {
+				if prev == '\r' && c != '\n' {
 					r.badcrlf = true
 				}
+				prev = c
 			}
 
 			// We require crlf. A bare LF is not a line ending for the end of the SMTP

@@ -14,7 +14,7 @@ var (
 		},
 		[]string{
 			"kind",    // submission, imap, webmail, webapi, webaccount, webadmin (formerly httpaccount, httpadmin)
-			"variant", // login, plain, scram-sha-256, scram-sha-1, cram-md5, weblogin, websessionuse, httpbasic, tlsclientauth.
+			"variant", // login, plain, external, tlsclientauth, weblogin, websession, oidc, httpbasic, (unrecognized).
 			// todo: we currently only use badcreds, but known baduser can be helpful
 			"result", // ok, baduser, badpassword, badcreds, badchanbind, error, aborted, badprotocol, logindisabled; see ../store/loginattempt.go:/AuthResult.
 		},
@@ -26,7 +26,7 @@ var (
 			Help: "Authentication attempts that were refused due to rate limiting.",
 		},
 		[]string{
-			"kind", // submission, imap, httpaccount, httpadmin
+			"kind", // submission, imap, webmail, webapi, webaccount, webadmin
 		},
 	)
 )
