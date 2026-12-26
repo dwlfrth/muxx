@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httputil"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -49,13 +50,10 @@ func WebHandle(w *loggingWriter, r *http.Request, host dns.IPDomain) (handled bo
 	redirects := conf.WebDNSDomainRedirects
 	handlers := conf.WebHandlers
 
-	for from, to := range redirects {
-		if host.Domain != from {
-			continue
-		}
-		u := r.URL
+	if to, ok := redirects[host.Domain]; ok {
+		u := *r.URL
 		u.Scheme = "https"
-		u.Host = to.Name()
+		u.Host = to.ASCII
 		w.Handler = "(domainredirect)"
 		http.Redirect(w, r, u.String(), http.StatusPermanentRedirect)
 		return true
@@ -73,11 +71,13 @@ func WebHandle(w *loggingWriter, r *http.Request, host dns.IPDomain) (handled bo
 		e := loc[1]
 		path := r.URL.Path[s:e]
 
+		// Set before handling: metrics are updated when the response status is written.
+		w.Handler = h.Name
+
 		if r.TLS == nil && !h.DontRedirectPlainHTTP {
 			u := *r.URL
 			u.Scheme = "https"
-			u.Host = h.DNSDomain.Name()
-			w.Handler = h.Name
+			u.Host = h.DNSDomain.ASCII
 			w.Compress = h.Compress
 			http.Redirect(w, r, u.String(), http.StatusPermanentRedirect)
 			return true
@@ -86,22 +86,21 @@ func WebHandle(w *loggingWriter, r *http.Request, host dns.IPDomain) (handled bo
 		// We don't want the loggingWriter to override the static handler's decisions to compress.
 		w.Compress = h.Compress
 		if h.WebStatic != nil && HandleStatic(h.WebStatic, h.Compress, w, r) {
-			w.Handler = h.Name
 			return true
 		}
 		if h.WebRedirect != nil && HandleRedirect(h.WebRedirect, w, r) {
-			w.Handler = h.Name
 			return true
 		}
-		if h.WebForward != nil && HandleForward(h.WebForward, w, r, path) {
-			w.Handler = h.Name
+		if h.WebForward != nil {
+			HandleForward(h.WebForward, w, r, path)
 			return true
 		}
-		if h.WebInternal != nil && HandleInternal(h.WebInternal, w, r) {
-			w.Handler = h.Name
+		if h.WebInternal != nil {
+			h.WebInternal.Handler.ServeHTTP(w, r)
 			return true
 		}
 	}
+	w.Handler = ""
 	w.Compress = false
 	return false
 }
@@ -199,7 +198,7 @@ func HandleStatic(h *config.WebStatic, compress bool, w http.ResponseWriter, r *
 		// file instead, and return an error to ServeContent so it stops. We still have all
 		// the useful behaviour (status code and headers) from ServeContent.
 		xw := w
-		if compress && acceptsGzip(r) && compressibleContent(content) {
+		if compress && mox.AcceptsGzip(r) && compressibleContent(content) {
 			xw = &staticgzcacheReplacer{w, r, content.Name(), content, fi.ModTime(), fi.Size(), 0, false}
 		} else {
 			w.(*loggingWriter).Compress = false
@@ -260,7 +259,8 @@ func HandleStatic(h *config.WebStatic, compress bool, w http.ResponseWriter, r *
 	}
 	// Redirect if the local path is a directory.
 	if fi.IsDir() && !strings.HasSuffix(r.URL.Path, "/") {
-		http.Redirect(w, r, r.URL.Path+"/", http.StatusTemporaryRedirect)
+		u := url.URL{Path: r.URL.Path + "/", RawQuery: r.URL.RawQuery}
+		http.Redirect(w, r, u.String(), http.StatusTemporaryRedirect)
 		return true
 	} else if !fi.IsDir() && strings.HasSuffix(r.URL.Path, "/") {
 		if h.ContinueNotFound {
@@ -327,8 +327,7 @@ func HandleStatic(h *config.WebStatic, compress bool, w http.ResponseWriter, r *
 						size = fmt.Sprintf("%.2f", mb)
 					}
 				}
-				const dateTime = "2006-01-02 15:04:05" // time.DateTime, but only since go1.20.
-				modified := e.ModTime().UTC().Format(dateTime)
+				modified := e.ModTime().UTC().Format(time.DateTime)
 				f := File{e.Name(), e.Size(), size, sizepad, modified}
 				if e.IsDir() {
 					f.Name += "/"
@@ -394,6 +393,10 @@ func HandleRedirect(h *config.WebRedirect, w http.ResponseWriter, r *http.Reques
 			u.RawQuery += r.URL.RawQuery
 		}
 	}
+	if u.Host == "" {
+		// With more slashes at the start, what follows would be read as a hostname.
+		dstpath = "/" + strings.TrimLeft(dstpath, "/")
+	}
 	u.Path = dstpath
 	code := http.StatusPermanentRedirect
 	if h.StatusCode != 0 {
@@ -416,17 +419,11 @@ func HandleRedirect(h *config.WebRedirect, w http.ResponseWriter, r *http.Reques
 	return true
 }
 
-// HandleInternal passes the request to an internal service.
-func HandleInternal(h *config.WebInternal, w http.ResponseWriter, r *http.Request) (handled bool) {
-	h.Handler.ServeHTTP(w, r)
-	return true
-}
-
 // HandleForward handles a request by forwarding it to another webserver and
 // passing the response on. I.e. a reverse proxy. It handles websocket
 // connections by monitoring the websocket handshake and then just passing along the
 // websocket frames.
-func HandleForward(h *config.WebForward, w http.ResponseWriter, r *http.Request, path string) (handled bool) {
+func HandleForward(h *config.WebForward, w http.ResponseWriter, r *http.Request, path string) {
 	log := func() mlog.Log {
 		return pkglog.WithContext(r.Context())
 	}
@@ -443,7 +440,9 @@ func HandleForward(h *config.WebForward, w http.ResponseWriter, r *http.Request,
 		r.URL = &u
 	}
 
-	// Remove any forwarded headers passed in by client.
+	// Remove any forwarded headers passed in by client. We add our own
+	// X-Forwarded-{For,Host,Proto} headers below.
+	// todo: add Forwarded header? is anyone using it?
 	hdr := http.Header{}
 	for k, vl := range r.Header {
 		if k == "Forwarded" || k == "X-Forwarded" || strings.HasPrefix(k, "X-Forwarded-") {
@@ -453,23 +452,11 @@ func HandleForward(h *config.WebForward, w http.ResponseWriter, r *http.Request,
 	}
 	r.Header = hdr
 
-	// Add our own X-Forwarded headers. ReverseProxy will add X-Forwarded-For.
-	r.Header["X-Forwarded-Host"] = []string{r.Host}
-	proto := "http"
-	if r.TLS != nil {
-		proto = "https"
-	}
-	r.Header["X-Forwarded-Proto"] = []string{proto}
-	// note: We are not using "ws" or "wss" for websocket. The request we are
-	// forwarding is http(s), and we don't yet know if the backend even supports
-	// websockets.
-
-	// todo: add Forwarded header? is anyone using it?
-
 	// If we see an Upgrade: websocket, we're going to assume the client needs
 	// websocket and only attempt to talk websocket with the backend. If the backend
-	// doesn't do websocket, we'll send back a "bad request" response. For other values
-	// of Upgrade, we don't do anything special.
+	// doesn't do websocket, we'll send back a "bad request" response. We don't forward
+	// other values of Upgrade, e.g. "h2c": it would give the client a direct connection
+	// to the backend, for requests we no longer check against the WebHandlers.
 	// https://www.iana.org/assignments/http-upgrade-tokens/http-upgrade-tokens.xhtml
 	// Upgrade: ../rfc/9110:2798
 	// Upgrade headers are not for http/1.0, ../rfc/9110:2880
@@ -479,14 +466,20 @@ func HandleForward(h *config.WebForward, w http.ResponseWriter, r *http.Request,
 		// Websockets have case-insensitive string "websocket".
 		for s := range strings.SplitSeq(upgrade, ",") {
 			if strings.EqualFold(textproto.TrimString(s), "websocket") {
-				forwardWebsocket(h, w, r, path)
-				return true
+				forwardWebsocket(h, w, r)
+				return
 			}
 		}
 	}
+	r.Header.Del("Upgrade")
 
-	// ReverseProxy will append any remaining path to the configured target URL.
-	proxy := newSingleHostReverseProxy(h.TargetURL)
+	// The request path is appended to the path of the configured target URL.
+	proxy := httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			rewriteRequestURL(pr.In.URL, pr.Out, h.TargetURL)
+			pr.SetXForwarded()
+		},
+	}
 	proxy.FlushInterval = time.Duration(-1) // Flush after each write.
 	proxy.ErrorLog = golog.New(mlog.LogWriter(mlog.New("net/http/httputil", nil).WithContext(r.Context()), mlog.LevelDebug, "reverseproxy error"), "", 0)
 	proxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
@@ -506,7 +499,6 @@ func HandleForward(h *config.WebForward, w http.ResponseWriter, r *http.Request,
 		whdr.Add(k, v)
 	}
 	proxy.ServeHTTP(w, r)
-	return true
 }
 
 var errResponseNotWebsocket = errors.New("not a valid websocket response to request")
@@ -521,7 +513,7 @@ var errNotImplemented = errors.New("functionality not yet implemented")
 // monitor the frames too, and check if they are valid, but it's quite a bit of
 // work for little benefit. Besides, the whole point of websockets is to exchange
 // bytes without HTTP being in the way, so let's do that.
-func forwardWebsocket(h *config.WebForward, w http.ResponseWriter, r *http.Request, path string) (handled bool) {
+func forwardWebsocket(h *config.WebForward, w http.ResponseWriter, r *http.Request) {
 	log := func() mlog.Log {
 		return pkglog.WithContext(r.Context())
 	}
@@ -539,14 +531,14 @@ func forwardWebsocket(h *config.WebForward, w http.ResponseWriter, r *http.Reque
 		w.Header().Set("Sec-WebSocket-Version", "13")
 		http.Error(w, "400 - bad request - websockets only supported with version 13"+recvid(r), http.StatusBadRequest)
 		lw.error(fmt.Errorf("Sec-WebSocket-Version %q not supported", wsversion))
-		return true
+		return
 	}
 
 	// ../rfc/6455:1143
 	if r.Method != "GET" {
 		http.Error(w, "400 - bad request - websockets only allowed with method GET"+recvid(r), http.StatusBadRequest)
 		lw.error(fmt.Errorf("websocket request only allowed with method GET"))
-		return true
+		return
 	}
 
 	// ../rfc/6455:1153
@@ -560,7 +552,7 @@ func forwardWebsocket(h *config.WebForward, w http.ResponseWriter, r *http.Reque
 	if !connectionUpgrade {
 		http.Error(w, "400 - bad request - connection header must be \"upgrade\""+recvid(r), http.StatusBadRequest)
 		lw.error(fmt.Errorf(`connection header is %q, must be "upgrade"`, r.Header.Get("Connection")))
-		return true
+		return
 	}
 
 	// ../rfc/6455:1156
@@ -569,7 +561,7 @@ func forwardWebsocket(h *config.WebForward, w http.ResponseWriter, r *http.Reque
 	if err != nil || len(key) != 16 {
 		http.Error(w, "400 - bad request - websockets requires  Sec-WebSocket-Key with 16 bytes base64-encoded value"+recvid(r), http.StatusBadRequest)
 		lw.error(fmt.Errorf("bad Sec-WebSocket-Key %q, must be 16 byte base64-encoded value", wskey))
-		return true
+		return
 	}
 
 	// ../rfc/6455:1162
@@ -691,7 +683,7 @@ func forwardWebsocket(h *config.WebForward, w http.ResponseWriter, r *http.Reque
 	// continue with logging.
 	<-errc
 	cconn = nil
-	return true
+	beconn = nil
 }
 
 func websocketTransact(ctx context.Context, targetURL *url.URL, r *http.Request) (rresp *http.Response, rconn net.Conn, rerr error) {
@@ -728,15 +720,6 @@ func websocketTransact(ctx context.Context, targetURL *url.URL, r *http.Request)
 	if err != nil {
 		return nil, nil, fmt.Errorf("dial: %w", err)
 	}
-	if targetURL.Scheme == "https" {
-		tlsconn := tls.Client(conn, transport.TLSClientConfig)
-		ctx, cancel := context.WithTimeout(r.Context(), transport.TLSHandshakeTimeout)
-		defer cancel()
-		if err := tlsconn.HandshakeContext(ctx); err != nil {
-			return nil, nil, fmt.Errorf("tls handshake: %w", err)
-		}
-		conn = tlsconn
-	}
 	defer func() {
 		if rerr != nil {
 			if xerr := conn.Close(); xerr != nil {
@@ -744,6 +727,21 @@ func websocketTransact(ctx context.Context, targetURL *url.URL, r *http.Request)
 			}
 		}
 	}()
+	if targetURL.Scheme == "https" {
+		tlsConfig := &tls.Config{}
+		if transport.TLSClientConfig != nil {
+			tlsConfig = transport.TLSClientConfig.Clone()
+		}
+		tlsConfig.ServerName = host
+		tlsConfig.NextProtos = nil // Websocket is over HTTP/1.1.
+		tlsconn := tls.Client(conn, tlsConfig)
+		ctx, cancel := context.WithTimeout(r.Context(), transport.TLSHandshakeTimeout)
+		defer cancel()
+		if err := tlsconn.HandshakeContext(ctx); err != nil {
+			return nil, nil, fmt.Errorf("tls handshake: %w", err)
+		}
+		conn = tlsconn
+	}
 
 	// todo: make timeout configurable?
 	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
@@ -754,6 +752,11 @@ func websocketTransact(ctx context.Context, targetURL *url.URL, r *http.Request)
 	removeHopByHopHeaders(r.Header)
 	r.Header.Set("Connection", "Upgrade")
 	r.Header.Set("Upgrade", "websocket")
+	(&httputil.ProxyRequest{In: r, Out: r}).SetXForwarded()
+
+	u := *r.URL
+	r.URL = &u
+	rewriteRequestURL(&u, r, targetURL)
 
 	// Write the websocket request to the backend.
 	if err := r.Write(conn); err != nil {

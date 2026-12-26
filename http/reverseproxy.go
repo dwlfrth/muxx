@@ -5,27 +5,21 @@ package http
 
 import (
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"strings"
 )
 
-func newSingleHostReverseProxy(target *url.URL) *httputil.ReverseProxy {
-	director := func(req *http.Request) {
-		rewriteRequestURL(req, target)
-	}
-	return &httputil.ReverseProxy{Director: director}
-}
-
-func rewriteRequestURL(req *http.Request, target *url.URL) {
+// rewriteRequestURL makes req, a copy of a request for URL in, a request to target.
+// The query comes from in: ReverseProxy removes parameters it can't parse.
+func rewriteRequestURL(in *url.URL, req *http.Request, target *url.URL) {
 	targetQuery := target.RawQuery
 	req.URL.Scheme = target.Scheme
 	req.URL.Host = target.Host
 	req.URL.Path, req.URL.RawPath = joinURLPath(target, req.URL)
-	if targetQuery == "" || req.URL.RawQuery == "" {
-		req.URL.RawQuery = targetQuery + req.URL.RawQuery
+	if targetQuery == "" || in.RawQuery == "" {
+		req.URL.RawQuery = targetQuery + in.RawQuery
 	} else {
-		req.URL.RawQuery = targetQuery + "&" + req.URL.RawQuery
+		req.URL.RawQuery = targetQuery + "&" + in.RawQuery
 	}
 }
 

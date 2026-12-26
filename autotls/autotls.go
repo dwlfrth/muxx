@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -93,8 +94,10 @@ type Manager struct {
 // can be used to deliver a specific (e.g. always the same) private key for a
 // host, or a newly generated key.
 //
+// If there is no ACME key file yet, a new key is only written to it with saveKey.
+//
 // When shutdown is closed, no new TLS connections can be created.
-func Load(log mlog.Log, name, acmeDir, contactEmail, directoryURL string, eabKeyID string, eabKey []byte, getPrivateKey func(host string, keyType autocert.KeyType) (crypto.Signer, error), shutdown <-chan struct{}) (*Manager, error) {
+func Load(log mlog.Log, name, acmeDir, contactEmail, directoryURL string, eabKeyID string, eabKey []byte, getPrivateKey func(host string, keyType autocert.KeyType) (crypto.Signer, error), saveKey bool, shutdown <-chan struct{}) (*Manager, error) {
 	if directoryURL == "" {
 		return nil, fmt.Errorf("empty ACME directory URL")
 	}
@@ -131,8 +134,10 @@ func Load(log mlog.Log, name, acmeDir, contactEmail, directoryURL string, eabKey
 		b := &bytes.Buffer{}
 		if err := pem.Encode(b, block); err != nil {
 			return nil, fmt.Errorf("pem encode: %s", err)
-		} else if err := os.WriteFile(p, b.Bytes(), 0660); err != nil {
-			return nil, fmt.Errorf("writing identity key: %s", err)
+		} else if saveKey {
+			if err := os.WriteFile(p, b.Bytes(), 0660); err != nil {
+				return nil, fmt.Errorf("writing identity key: %s", err)
+			}
 		}
 	} else if err != nil {
 		return nil, fmt.Errorf("open identity key file: %s", err)
@@ -153,7 +158,7 @@ func Load(log mlog.Log, name, acmeDir, contactEmail, directoryURL string, eabKey
 		case *rsa.PrivateKey:
 			key = k
 		default:
-			return nil, fmt.Errorf("unsupported private key type %T", key)
+			return nil, fmt.Errorf("unsupported private key type %T", privKey)
 		}
 	}
 
@@ -207,50 +212,24 @@ func (m *Manager) loggingGetCertificate(hello *tls.ClientHelloInfo, fallbackHost
 	// "unrecognized name", which can be interpreted by clients as a hint that they are
 	// using the wrong hostname, or a certificate is missing. ../rfc/9325:578
 
-	// IP addresses for ServerName are not allowed, but happen in practice. If we
-	// should be lenient (fallbackUnknownSNI), we switch to the fallback hostname,
-	// otherwise we return an error. We don't want to pass IP addresses to
-	// GetCertificate because it will return an error for IPv6 addresses.
-	// ../rfc/6066:367 ../rfc/4366:535
-	if net.ParseIP(hello.ServerName) != nil {
-		if fallbackUnknownSNI {
-			hello.ServerName = fallbackHostname.ASCII
-			log = log.With(slog.String("servername", hello.ServerName))
-		} else {
-			log.Debug("tls request with ip for server name, rejecting")
-			return nil, fmt.Errorf("invalid ip address for sni server name")
-		}
-	}
-
 	if hello.ServerName == "" && fallbackNoSNI {
 		hello.ServerName = fallbackHostname.ASCII
 		log = log.With(slog.String("servername", hello.ServerName))
 	}
-
-	// Handle missing SNI to prevent logging an error below.
 	if hello.ServerName == "" {
 		metricMissingServerName.Inc()
 		log.Debug("tls request without sni server name, rejecting")
 		return nil, nil
 	}
 
-	// Names without dot (e.g. "443" as seen in practice) are rejected with an error by
-	// autocert, so handle it early instead of causing error logging/alerting.
-	if !strings.Contains(strings.Trim(hello.ServerName, "."), ".") {
-		if fallbackUnknownSNI {
-			hello.ServerName = fallbackHostname.ASCII
-			log = log.With(slog.String("servername", hello.ServerName))
-		} else {
-			log.Debug("tls request for server name without dot, rejecting")
-			return nil, fmt.Errorf("invalid sni server name without dot")
-		}
-	}
-
-	cert, err := m.Manager.GetCertificate(hello)
-	if err != nil && errors.Is(err, errHostNotAllowed) {
+	// Check the name before asking autocert, which returns an error for names we don't
+	// serve, for IP addresses (not allowed as server name, but seen in practice,
+	// ../rfc/6066:367 ../rfc/4366:535) and for invalid names, e.g. "443". Clients choose
+	// the name, so these are not errors to log or count as failed certificate requests.
+	if err := m.checkHost(hello.ServerName); err != nil {
 		if !fallbackUnknownSNI {
 			metricUnknownServerName.Inc()
-			log.Debugx("requesting certificate", err)
+			log.Debugx("tls request for unknown sni server name, rejecting", err)
 			return nil, nil
 		}
 
@@ -258,18 +237,15 @@ func (m *Manager) loggingGetCertificate(hello *tls.ClientHelloInfo, fallbackHost
 		// domain instead of the MX hostname. We "should" return an error, but that would
 		// break email delivery, so we use the fallback name if it is configured.
 		// ../rfc/9325:589
-
 		hello.ServerName = fallbackHostname.ASCII
 		log = log.With(slog.String("servername", hello.ServerName))
-		log.Debug("certificate for unknown hostname, using fallback hostname")
-		cert, err = m.Manager.GetCertificate(hello)
-		if err != nil {
-			metricCertRequestErrors.Inc()
-			log.Errorx("requesting certificate for fallback hostname", err)
-		} else {
-			log.Debug("using certificate for fallback hostname")
-		}
-		return cert, err
+		log.Debugx("unknown sni server name, using fallback hostname", err)
+	}
+
+	cert, err := m.Manager.GetCertificate(hello)
+	if err != nil && slices.Equal(hello.SupportedProtos, []string{acme.ALPNProto}) {
+		// Anyone can ask for the certificate of an ACME challenge that isn't pending.
+		log.Infox("no certificate for acme challenge", err)
 	} else if err != nil {
 		metricCertRequestErrors.Inc()
 		log.Errorx("requesting certificate", err)
@@ -422,12 +398,16 @@ func (m *Manager) HostPolicy(ctx context.Context, host string) (rerr error) {
 	default:
 	}
 
-	xhost, _, err := net.SplitHostPort(host)
-	if err == nil {
+	if xhost, _, err := net.SplitHostPort(host); err == nil {
 		// For http-01, host may include a port number.
 		host = xhost
 	}
+	return m.checkHost(host)
+}
 
+// checkHost returns an error if host is not one of the hosts set with
+// SetAllowedHostnames.
+func (m *Manager) checkHost(host string) error {
 	d, err := dns.ParseDomain(host)
 	if err != nil {
 		return fmt.Errorf("invalid host: %v", err)

@@ -12,20 +12,19 @@ import (
 	golog "log"
 	"log/slog"
 	"maps"
+	"math"
 	"net"
 	"net/http"
 	"os"
 	"path"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "embed"
 	_ "net/http/pprof"
-
-	"golang.org/x/net/http2"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -228,6 +227,11 @@ func (w *loggingWriter) WriteHeader(statusCode int) {
 	if w.StatusCode != 0 {
 		return
 	}
+	if statusCode < 200 && statusCode != http.StatusSwitchingProtocols {
+		// Informational, e.g. "100 Continue" from a backend. The actual status follows.
+		w.W.WriteHeader(statusCode)
+		return
+	}
 
 	w.setStatusCode(statusCode)
 
@@ -239,7 +243,7 @@ func (w *loggingWriter) WriteHeader(statusCode int) {
 	// - Not already compressed, or any other Content-Encoding header (including "identity").
 	// - Client accepts gzip encoded responses.
 	// - The response has a content-type that is compressible (text/*, */*+{json,xml}, and a few common files (e.g. json, xml, javascript).
-	if w.Compress && !w.WebsocketRequest && statusCode == http.StatusOK && w.W.Header().Values("Content-Encoding") == nil && acceptsGzip(w.R) && compressibleContentType(w.W.Header().Get("Content-Type")) {
+	if w.Compress && !w.WebsocketRequest && statusCode == http.StatusOK && w.W.Header().Values("Content-Encoding") == nil && mox.AcceptsGzip(w.R) && compressibleContentType(w.W.Header().Get("Content-Type")) {
 		// todo: we should gather the first kb of data, see if it is compressible. if not, just return original. should set timer so we flush if it takes too long to gather 1kb. for smaller data we shouldn't compress at all.
 
 		// We track the gzipped output for the access log.
@@ -249,26 +253,6 @@ func (w *loggingWriter) WriteHeader(statusCode int) {
 		w.W.Header().Del("Content-Length") // No longer valid, set again for small responses by net/http.
 	}
 	w.W.WriteHeader(statusCode)
-}
-
-// acceptsGzip returns whether the request accepts a gzip-encoded response: it
-// lists gzip, without q=0 (RFC 9110, section 12.5.3).
-func acceptsGzip(r *http.Request) bool {
-	for e := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
-		coding, params, _ := strings.Cut(e, ";")
-		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
-			continue
-		}
-		for p := range strings.SplitSeq(params, ";") {
-			if q, ok := strings.CutPrefix(strings.TrimSpace(p), "q="); ok {
-				if v, err := strconv.ParseFloat(q, 64); err == nil && v == 0 {
-					return false
-				}
-			}
-		}
-		return true
-	}
-	return false
 }
 
 var compressibleTypes = map[string]bool{
@@ -506,7 +490,7 @@ func (s *serve) ServeHTTP(xw http.ResponseWriter, r *http.Request) {
 			metricRequest.WithLabelValues("(ratelimited)", proto, method, "429").Observe(0)
 			// No logging, that's just noise.
 
-			http.Error(xw, "429 - too many auth attempts", http.StatusTooManyRequests)
+			http.Error(xw, "429 - too many requests", http.StatusTooManyRequests)
 			return
 		}
 	}
@@ -612,7 +596,7 @@ func Listen() {
 				// serving.
 				nextProto := maps.Clone(srv.NextProto)
 
-				listen1(ip, port, srv.TLSConfig, name, srv.Kinds, srv, nextProto)
+				listen1(ip, port, name, srv, nextProto)
 			}
 		}
 	}
@@ -645,7 +629,7 @@ func portServes(name string, l config.Listener) map[int]*serve {
 	ensureServe = func(https, forwarded, rateLimitDisabled bool, port int, kind string, favicon bool) *serve {
 		s := portServe[port]
 		if s == nil {
-			s = &serve{nil, nil, tlsNextProtoMap{}, false, false, false, nil, false, nil}
+			s = &serve{NextProto: tlsNextProtoMap{}}
 			portServe[port] = s
 		}
 		s.Kinds = append(s.Kinds, kind)
@@ -686,16 +670,16 @@ func portServes(name string, l config.Listener) map[int]*serve {
 		port := config.Port(mox.Conf.Static.ACME[l.TLS.ACME].Port, 443)
 		ensureServe(true, false, false, port, "acme-tls-alpn-01", false)
 	}
+	maxMsgSize := l.SMTPMaxMessageSize
+	if maxMsgSize == 0 {
+		maxMsgSize = config.DefaultMaxMsgSize
+	}
+
 	if l.Submissions.Enabled && l.Submissions.EnabledOnHTTPS {
 		s := ensureServe(true, false, false, 443, "smtp-https", false)
 		hostname := mox.Conf.Static.HostnameDomain
 		if l.Hostname != "" {
 			hostname = l.HostnameDomain
-		}
-
-		maxMsgSize := l.SMTPMaxMessageSize
-		if maxMsgSize == 0 {
-			maxMsgSize = config.DefaultMaxMsgSize
 		}
 		requireTLS := !l.SMTP.NoRequireTLS
 
@@ -709,120 +693,49 @@ func portServes(name string, l config.Listener) map[int]*serve {
 			imapserver.ServeTLSConn(name, conn, s.TLSConfig)
 		}
 	}
-	if l.AccountHTTP.Enabled {
-		port := config.Port(l.AccountHTTP.Port, 80)
-		path := "/"
-		if l.AccountHTTP.Path != "" {
-			path = l.AccountHTTP.Path
+	servicePath := func(ws config.WebService, defaultPath string) string {
+		if ws.Path != "" {
+			return ws.Path
 		}
-		srv := ensureServe(false, l.AccountHTTP.Forwarded, false, port, "account-http at "+path, true)
-		handler := mox.SafeHeaders(http.StripPrefix(strings.TrimRight(path, "/"), http.HandlerFunc(webaccount.Handler(path, l.AccountHTTP.Forwarded))))
-		srv.ServiceHandle("account", accountHostMatch, path, handler)
-		redirectToTrailingSlash(srv, accountHostMatch, "account", path)
-		ensureACMEHTTP01(srv)
+		return defaultPath
 	}
-	if l.AccountHTTPS.Enabled {
-		port := config.Port(l.AccountHTTPS.Port, 443)
-		path := "/"
-		if l.AccountHTTPS.Path != "" {
-			path = l.AccountHTTPS.Path
+	webService := func(name string, https bool, ws config.WebService, defaultPath string, hostMatch func(dns.IPDomain) bool, newHandler func(path string) http.Handler) {
+		if !ws.Enabled {
+			return
 		}
-		srv := ensureServe(true, l.AccountHTTPS.Forwarded, false, port, "account-https at "+path, true)
-		handler := mox.SafeHeaders(http.StripPrefix(strings.TrimRight(path, "/"), http.HandlerFunc(webaccount.Handler(path, l.AccountHTTPS.Forwarded))))
-		srv.ServiceHandle("account", accountHostMatch, path, handler)
-		redirectToTrailingSlash(srv, accountHostMatch, "account", path)
-	}
-
-	if l.AdminHTTP.Enabled {
-		port := config.Port(l.AdminHTTP.Port, 80)
-		path := "/admin/"
-		if l.AdminHTTP.Path != "" {
-			path = l.AdminHTTP.Path
+		proto, port := "http", 80
+		if https {
+			proto, port = "https", 443
 		}
-		srv := ensureServe(false, l.AdminHTTP.Forwarded, false, port, "admin-http at "+path, true)
-		handler := mox.SafeHeaders(http.StripPrefix(strings.TrimRight(path, "/"), http.HandlerFunc(webadmin.Handler(path, l.AdminHTTP.Forwarded))))
-		srv.ServiceHandle("admin", listenerHostMatch, path, handler)
-		redirectToTrailingSlash(srv, listenerHostMatch, "admin", path)
-		ensureACMEHTTP01(srv)
-	}
-	if l.AdminHTTPS.Enabled {
-		port := config.Port(l.AdminHTTPS.Port, 443)
-		path := "/admin/"
-		if l.AdminHTTPS.Path != "" {
-			path = l.AdminHTTPS.Path
+		path := servicePath(ws, defaultPath)
+		srv := ensureServe(https, ws.Forwarded, false, config.Port(ws.Port, port), name+"-"+proto+" at "+path, true)
+		srv.ServiceHandle(name, hostMatch, path, http.StripPrefix(strings.TrimRight(path, "/"), newHandler(path)))
+		redirectToTrailingSlash(srv, hostMatch, name, path)
+		if !https {
+			ensureACMEHTTP01(srv)
 		}
-		srv := ensureServe(true, l.AdminHTTPS.Forwarded, false, port, "admin-https at "+path, true)
-		handler := mox.SafeHeaders(http.StripPrefix(strings.TrimRight(path, "/"), http.HandlerFunc(webadmin.Handler(path, l.AdminHTTPS.Forwarded))))
-		srv.ServiceHandle("admin", listenerHostMatch, path, handler)
-		redirectToTrailingSlash(srv, listenerHostMatch, "admin", path)
 	}
-
-	maxMsgSize := l.SMTPMaxMessageSize
-	if maxMsgSize == 0 {
-		maxMsgSize = config.DefaultMaxMsgSize
-	}
-
-	if l.WebAPIHTTP.Enabled {
-		port := config.Port(l.WebAPIHTTP.Port, 80)
-		path := "/webapi/"
-		if l.WebAPIHTTP.Path != "" {
-			path = l.WebAPIHTTP.Path
-		}
-		srv := ensureServe(false, l.WebAPIHTTP.Forwarded, false, port, "webapi-http at "+path, true)
-		handler := mox.SafeHeaders(http.StripPrefix(strings.TrimRight(path, "/"), webapisrv.NewServer(maxMsgSize, path, l.WebAPIHTTP.Forwarded)))
-		srv.ServiceHandle("webapi", accountHostMatch, path, handler)
-		redirectToTrailingSlash(srv, accountHostMatch, "webapi", path)
-		ensureACMEHTTP01(srv)
-	}
-	if l.WebAPIHTTPS.Enabled {
-		port := config.Port(l.WebAPIHTTPS.Port, 443)
-		path := "/webapi/"
-		if l.WebAPIHTTPS.Path != "" {
-			path = l.WebAPIHTTPS.Path
-		}
-		srv := ensureServe(true, l.WebAPIHTTPS.Forwarded, false, port, "webapi-https at "+path, true)
-		handler := mox.SafeHeaders(http.StripPrefix(strings.TrimRight(path, "/"), webapisrv.NewServer(maxMsgSize, path, l.WebAPIHTTPS.Forwarded)))
-		srv.ServiceHandle("webapi", accountHostMatch, path, handler)
-		redirectToTrailingSlash(srv, accountHostMatch, "webapi", path)
-	}
-
-	if l.WebmailHTTP.Enabled {
-		port := config.Port(l.WebmailHTTP.Port, 80)
-		path := "/webmail/"
-		if l.WebmailHTTP.Path != "" {
-			path = l.WebmailHTTP.Path
-		}
-		srv := ensureServe(false, l.WebmailHTTP.Forwarded, false, port, "webmail-http at "+path, true)
+	webServices := func(https bool, account, admin, webapi, webmailSvc config.WebService) {
+		webService("account", https, account, "/", accountHostMatch, func(path string) http.Handler {
+			return mox.SafeHeaders(http.HandlerFunc(webaccount.Handler(path, account.Forwarded)))
+		})
+		webService("admin", https, admin, "/admin/", listenerHostMatch, func(path string) http.Handler {
+			return mox.SafeHeaders(http.HandlerFunc(webadmin.Handler(path, admin.Forwarded)))
+		})
+		webService("webapi", https, webapi, "/webapi/", accountHostMatch, func(path string) http.Handler {
+			return mox.SafeHeaders(webapisrv.NewServer(maxMsgSize, path, webapi.Forwarded))
+		})
 		var accountPath string
-		if l.AccountHTTP.Enabled {
-			accountPath = "/"
-			if l.AccountHTTP.Path != "" {
-				accountPath = l.AccountHTTP.Path
-			}
+		if account.Enabled {
+			accountPath = servicePath(account, "/")
 		}
-		handler := http.StripPrefix(strings.TrimRight(path, "/"), http.HandlerFunc(webmail.Handler(maxMsgSize, path, l.WebmailHTTP.Forwarded, accountPath)))
-		srv.ServiceHandle("webmail", accountHostMatch, path, handler)
-		redirectToTrailingSlash(srv, accountHostMatch, "webmail", path)
-		ensureACMEHTTP01(srv)
+		// Without SafeHeaders: webmail sets its own, which differ per page.
+		webService("webmail", https, webmailSvc, "/webmail/", accountHostMatch, func(path string) http.Handler {
+			return http.HandlerFunc(webmail.Handler(maxMsgSize, path, webmailSvc.Forwarded, accountPath))
+		})
 	}
-	if l.WebmailHTTPS.Enabled {
-		port := config.Port(l.WebmailHTTPS.Port, 443)
-		path := "/webmail/"
-		if l.WebmailHTTPS.Path != "" {
-			path = l.WebmailHTTPS.Path
-		}
-		srv := ensureServe(true, l.WebmailHTTPS.Forwarded, false, port, "webmail-https at "+path, true)
-		var accountPath string
-		if l.AccountHTTPS.Enabled {
-			accountPath = "/"
-			if l.AccountHTTPS.Path != "" {
-				accountPath = l.AccountHTTPS.Path
-			}
-		}
-		handler := http.StripPrefix(strings.TrimRight(path, "/"), http.HandlerFunc(webmail.Handler(maxMsgSize, path, l.WebmailHTTPS.Forwarded, accountPath)))
-		srv.ServiceHandle("webmail", accountHostMatch, path, handler)
-		redirectToTrailingSlash(srv, accountHostMatch, "webmail", path)
-	}
+	webServices(false, l.AccountHTTP, l.AdminHTTP, l.WebAPIHTTP, l.WebmailHTTP)
+	webServices(true, l.AccountHTTPS, l.AdminHTTPS, l.WebAPIHTTPS, l.WebmailHTTPS)
 
 	if l.MetricsHTTP.Enabled {
 		port := config.Port(l.MetricsHTTP.Port, 8010)
@@ -893,7 +806,7 @@ func portServes(name string, l config.Listener) map[int]*serve {
 		if _, ok := portServe[port]; ok {
 			pkglog.Fatal("cannot serve pprof on same endpoint as other http services")
 		}
-		srv := &serve{[]string{"pprof-http"}, nil, nil, false, false, false, nil, false, nil}
+		srv := &serve{Kinds: []string{"pprof-http"}}
 		portServe[port] = srv
 		srv.SystemHandle("pprof", nil, "/", http.DefaultServeMux)
 	}
@@ -944,11 +857,16 @@ func portServes(name string, l config.Listener) map[int]*serve {
 		}
 	}
 
-	if s := portServe[443]; s != nil && s.TLSConfig != nil && len(s.NextProto) > 0 {
-		s.TLSConfig.NextProtos = append(s.TLSConfig.NextProtos, slices.Collect(maps.Keys(s.NextProto))...)
-	}
-
 	for _, srv := range portServe {
+		if srv.TLSConfig != nil {
+			protos := append([]string{"h2", "http/1.1"}, slices.Sorted(maps.Keys(srv.NextProto))...)
+			for _, proto := range protos {
+				// The config for ACME already has the HTTP protocols.
+				if !slices.Contains(srv.TLSConfig.NextProtos, proto) {
+					srv.TLSConfig.NextProtos = append(srv.TLSConfig.NextProtos, proto)
+				}
+			}
+		}
 		sortPathHandlers(srv.SystemHandlers)
 		sortPathHandlers(srv.ServiceHandlers)
 	}
@@ -982,71 +900,104 @@ var ensureManagerHosts = map[*autotls.Manager]map[dns.Domain]struct{}{}
 type tlsNextProtoMap = map[string]func(*http.Server, *tls.Conn, http.Handler)
 
 // listen prepares a listener, and adds it to "servers", to be launched (if not running as root) through Serve.
-func listen1(ip string, port int, tlsConfig *tls.Config, name string, kinds []string, handler http.Handler, nextProto tlsNextProtoMap) {
+func listen1(ip string, port int, name string, srv *serve, nextProto tlsNextProtoMap) {
 	addr := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
 
-	var protocol string
-	var ln net.Listener
-	var err error
-	if tlsConfig == nil {
-		protocol = "http"
-		if os.Getuid() == 0 {
-			pkglog.Print("http listener",
-				slog.String("name", name),
-				slog.String("kinds", strings.Join(kinds, ",")),
-				slog.String("address", addr))
-		}
-		ln, err = mox.Listen(mox.Network(ip), addr)
-		if err != nil {
-			pkglog.Fatalx("http: listen", err, slog.Any("addr", addr))
-		}
-	} else {
+	protocol := "http"
+	if srv.TLSConfig != nil {
 		protocol = "https"
-		if os.Getuid() == 0 {
-			pkglog.Print("https listener",
-				slog.String("name", name),
-				slog.String("kinds", strings.Join(kinds, ",")),
-				slog.String("address", addr))
-		}
-		ln, err = mox.Listen(mox.Network(ip), addr)
-		if err != nil {
-			pkglog.Fatalx("https: listen", err, slog.String("addr", addr))
-		}
-		ln = tls.NewListener(ln, tlsConfig)
 	}
-
-	server := &http.Server{
-		Handler:           handler,
-		TLSConfig:         tlsConfig,
-		ReadHeaderTimeout: 30 * time.Second,
-		IdleTimeout:       65 * time.Second, // Chrome closes connections after 60 seconds, firefox after 115 seconds.
-		ErrorLog:          golog.New(mlog.LogWriter(pkglog.With(slog.String("pkg", "net/http")), slog.LevelInfo, protocol+" error"), "", 0),
-		TLSNextProto:      nextProto,
+	if os.Getuid() == 0 {
+		pkglog.Print(protocol+" listener",
+			slog.String("name", name),
+			slog.String("kinds", strings.Join(srv.Kinds, ",")),
+			slog.String("address", addr))
 	}
-
-	// Set server.Protocols with http2 enabled or http2 won't work with go1.27 with
-	// http2.ConfigureServer and non-nil server.TLSNextProto.
-	if tlsConfig != nil {
-		var p http.Protocols
-		p.SetHTTP1(true)
-		p.SetHTTP2(true)
-		server.Protocols = &p
-	}
-
-	// By default, the Go 1.6 and above http.Server includes support for HTTP2.
-	// However, HTTP2 is negotiated via ALPN. Because we are configuring
-	// TLSNextProto above, we have to explicitly enable HTTP2 by importing http2
-	// and calling ConfigureServer.
-	err = http2.ConfigureServer(server, nil)
+	ln, err := mox.Listen(mox.Network(ip), addr)
 	if err != nil {
-		pkglog.Fatalx("https: unable to configure http2", err)
+		pkglog.Fatalx(protocol+": listen", err, slog.String("addr", addr))
 	}
+	server, ln := newServer(srv, ln, protocol, nextProto)
 
 	serve := func() {
 		err := server.Serve(ln)
 		pkglog.Fatalx(protocol+": serve", err)
 	}
 	servers = append(servers, serve)
+}
+
+// newServer returns a server for srv, and the listener for it to serve on: ln with a
+// limit on connections, and with TLS if configured.
+func newServer(srv *serve, ln net.Listener, protocol string, nextProto tlsNextProtoMap) (*http.Server, net.Listener) {
+	server := &http.Server{
+		Handler:           srv,
+		TLSConfig:         srv.TLSConfig,
+		ReadHeaderTimeout: 30 * time.Second,
+		IdleTimeout:       65 * time.Second, // Chrome closes connections after 60 seconds, firefox after 115 seconds.
+		ErrorLog:          golog.New(mlog.LogWriter(pkglog.With(slog.String("pkg", "net/http")), slog.LevelInfo, protocol+" error"), "", 0),
+		TLSNextProto:      nextProto,
+	}
+
+	// Behind a reverse proxy, all connections come from the address of the proxy.
+	if !srv.Forwarded && !srv.RateLimitDisabled {
+		ln = limitListener{ln}
+	}
+	if srv.TLSConfig != nil {
+		// Without explicit protocols, HTTP/2 is disabled if TLSNextProto is set.
+		server.Protocols = &http.Protocols{}
+		server.Protocols.SetHTTP1(true)
+		server.Protocols.SetHTTP2(true)
+
+		ln = tls.NewListener(ln, srv.TLSConfig)
+	}
+	return server, ln
+}
+
+// limiterConnections limits the open HTTP connections per address and network, so
+// one client cannot use up all file descriptors, which SMTP and IMAP need too. High
+// enough for many users behind one address, browsers use at most a few each.
+var limiterConnections = &ratelimit.Limiter{
+	WindowLimits: []ratelimit.WindowLimit{
+		{
+			Window: time.Duration(math.MaxInt64), // All of time.
+			Limits: [...]int64{1000, 3000, 9000},
+		},
+	},
+}
+
+// limitListener closes new connections from addresses over limiterConnections.
+type limitListener struct {
+	net.Listener
+}
+
+func (l limitListener) Accept() (net.Conn, error) {
+	for {
+		conn, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		addr, ok := conn.RemoteAddr().(*net.TCPAddr)
+		if !ok {
+			return conn, nil // Only during tests.
+		}
+		if limiterConnections.Add(addr.IP, time.Now(), 1) {
+			release := sync.OnceFunc(func() { limiterConnections.Add(addr.IP, time.Now(), -1) })
+			return limitConn{conn, release}, nil
+		}
+		pkglog.Debug("too many open http connections from ip or network, closing new connection", slog.Any("remoteip", addr.IP))
+		conn.Close()
+	}
+}
+
+// limitConn is a connection counted in limiterConnections until closed.
+type limitConn struct {
+	net.Conn
+	release func()
+}
+
+func (c limitConn) Close() error {
+	c.release()
+	return c.Conn.Close()
 }
 
 // Serve starts serving on the initialized listeners.

@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -385,8 +386,10 @@ func mobileconfigHandle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "405 - method not allowed - get required", http.StatusMethodNotAllowed)
 		return
 	}
-	addresses := r.FormValue("addresses")
-	fullName := r.FormValue("name")
+	// From the query only: FormValue would also read a request body, before login.
+	q := r.URL.Query()
+	addresses := q.Get("addresses")
+	fullName := q.Get("name")
 	var buf []byte
 	var err error
 	if addresses == "" {
@@ -405,7 +408,7 @@ func mobileconfigHandle(w http.ResponseWriter, r *http.Request) {
 	filename = strings.ReplaceAll(filename, ".", "-")
 	filename = strings.ReplaceAll(filename, "@", "-at-")
 	filename = "email-account-" + filename + ".mobileconfig"
-	h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	_, err = w.Write(buf)
 	log.Check(err, "writing mobileconfig response")
 }

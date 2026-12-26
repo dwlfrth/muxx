@@ -341,31 +341,6 @@ func TestWebsocket(t *testing.T) {
 	test("GET", wsreqhdrs, http.StatusSwitchingProtocols, wsresphdrs)
 }
 
-// TestAcceptsGzip checks Accept-Encoding with parameters: a single coding with a
-// parameter made acceptsGzip index past the list and panic, and q=0 was ignored.
-func TestAcceptsGzip(t *testing.T) {
-	for s, exp := range map[string]bool{
-		"":                false,
-		"gzip":            true,
-		"GZip":            true,
-		"br, gzip":        true,
-		"gzip;q=1":        true,
-		"gzip; q=0.5":     true,
-		"gzip;q=0":        false,
-		"gzip;q=0.000":    false,
-		"br;q=1":          false,
-		"br;q=0, gzip":    true,
-		"gzip;q=0, br":    false,
-		"identity, *;q=0": false,
-	} {
-		r := httptest.NewRequest("GET", "/", nil)
-		r.Header.Set("Accept-Encoding", s)
-		if got := acceptsGzip(r); got != exp {
-			t.Errorf("acceptsGzip(%q) = %v, expected %v", s, got, exp)
-		}
-	}
-}
-
 // TestStaticStripPrefix checks that a StripPrefix without trailing slash only
 // strips whole path elements: /files../secret.txt left ../secret.txt, which served
 // a file next to Root, and /files../ listed the directory above it.

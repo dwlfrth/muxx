@@ -2,9 +2,12 @@ package http
 
 import (
 	"encoding/xml"
+	"image/png"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -93,5 +96,42 @@ func TestAutoconfPreLogin(t *testing.T) {
 	}
 	if after := count(); after != before+1 {
 		t.Fatalf("autoconfig metric for mox.example went from %v to %v, expected one more", before, after)
+	}
+}
+
+// TestMobileconfigPreLogin checks that a request for a profile does not read a
+// request body, which form parsing did, writing file parts to temporary files, and
+// that a quote in the address does not end the filename.
+func TestMobileconfigPreLogin(t *testing.T) {
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/web/mox.conf")
+	mox.ConfigDynamicPath = filepath.Join(filepath.Dir(mox.ConfigStaticPath), "domains.conf")
+	mox.MustLoadConfig(true, false)
+	for name, l := range mox.Conf.Static.Listeners {
+		l.IMAPS.Enabled = true
+		l.Submissions.Enabled = true
+		mox.Conf.Static.Listeners[name] = l
+	}
+	defer mox.MustLoadConfig(true, false) // Without the listeners, for other tests.
+
+	cr := &countReader{r: strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x\"\r\n\r\n" + strings.Repeat("a", 1<<20) + "\r\n--b--\r\n")}
+	r := httptest.NewRequest("GET", "/profile.mobileconfig?name=mjl&addresses="+url.QueryEscape(`"m j;l"@mox.example`), cr)
+	r.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	rec := httptest.NewRecorder()
+	mobileconfigHandle(rec, r)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d, %s", rec.Code, rec.Body.String())
+	}
+	if cr.n != 0 {
+		t.Fatalf("read %d bytes of the request body", cr.n)
+	}
+	_, params, err := mime.ParseMediaType(rec.Header().Get("Content-Disposition"))
+	if err != nil || params["filename"] != `email-account-"m j;l"-at-mox-example.mobileconfig` {
+		t.Fatalf("content-disposition %q: %v", rec.Header().Get("Content-Disposition"), err)
+	}
+
+	rec = httptest.NewRecorder()
+	mobileconfigQRCodeHandle(rec, httptest.NewRequest("GET", "/profile.mobileconfig.qrcode.png?addresses=mjl%40mox.example", nil))
+	if _, err := png.Decode(rec.Body); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("qrcode: status %d, decoding png: %v", rec.Code, err)
 	}
 }
