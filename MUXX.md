@@ -18,12 +18,12 @@ release note has the details.
 | Spam filtering and training with rspamd, see [rspamd/README.md](rspamd/README.md) | `Rspamd` section in `muxx.conf` | [muxx-202611232229](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611232229) |
 | rspamd checks without password, so rspamd's greylisting, rate limits, neural network and reputation apply | `CheckURL` in the `Rspamd` section | [muxx-202611260055](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611260055) |
 | Shared addresses at external MX domains: aliases whose members send with the alias address | `Aliases` with `AllowMsgFrom` at an `ExternalMX` domain | [muxx-202612040237](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612040237) |
-| App passwords: one per device, 16 letters, limited to IMAP, submission and/or the web API, removable one by one, never valid for the web interface. Changing the account password removes them all. Each shows how many mail clients are connected with it now; removing one disconnects only those. Admins can list and remove an account's app passwords too, but not create them | "App passwords" on the account page and on the account's admin page | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
-| Passwords only by the normal method over TLS (PLAIN, LOGIN), like the large mail providers: no CRAM-MD5 or SCRAM. Client settings from autoconfig and the Apple profile ask for the normal password; a client set to "encrypted password" or CRAM-MD5 must be switched. CRAM-MD5 and SCRAM secrets stored by mox are deleted when the account is opened: the CRAM-MD5 one alone was enough to log in | Always | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
-| Two-factor authentication for webmail and the account page: a code from an authenticator app (TOTP), or one of 10 recovery codes. Once it is on, the account password no longer works for IMAP, submission and the web API: they need app passwords. Turning it on or off ends the account's other sessions and connected mail clients, which log in again. Admins can turn it off for an account | "Two-factor authentication" on the account page | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
-| Sessions end when credentials change: a password change, two-factor authentication on or off, a disabled login or a switch to single sign-on ends the account's web sessions and closes its connected mail clients (IMAP, SMTP) and webmail event streams, which log in again under the current rules; a removed app password or TLS client certificate closes only the mail clients using it. An admin can end them all, and also remove all app passwords so devices cannot log in again | "End sessions" on the account's admin page | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
-| Admins as accounts: an account with admin rights logs in to the admin pages with its email address, password and second factor, and its rights are checked again on each request. Rights come from the account configuration or from an OpenFGA server. The admin password can be refused, and stays available as emergency login | `Admin` on an account in `domains.conf`; `NoAdminPassword` and `OpenFGA` in `muxx.conf` | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
-| Single sign-on with an OpenID Connect provider (e.g. Keycloak, Authentik) for webmail, the account and the admin pages, with admin rights from provider groups. Per domain, single sign-on can be the accounts' second factor: their account password is then refused everywhere, and IMAP, submission and the web API use app passwords. Elsewhere, an account with two-factor authentication on also gives its code after single sign-on | `OIDC` in `muxx.conf`; `LoginOIDC` on a domain in `domains.conf` | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
+| App passwords: one per device, 16 letters, limited to IMAP, submission and/or the web API, removable one by one, never valid for the web interface. Changing the account password removes them all. Each shows how many mail clients are connected with it now; removing one disconnects only those. Admins can list and remove an account's app passwords too, but not create them | "App passwords" on the account page and on the account's admin page | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
+| Passwords only by the normal method over TLS (PLAIN, LOGIN), like the large mail providers: no CRAM-MD5 or SCRAM. Client settings from autoconfig and the Apple profile ask for the normal password; a client set to "encrypted password" or CRAM-MD5 must be switched. CRAM-MD5 and SCRAM secrets stored by mox are deleted when the account is opened: the CRAM-MD5 one alone was enough to log in | Always | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
+| Two-factor authentication for webmail and the account page: a code from an authenticator app (TOTP), or one of 10 recovery codes. Once it is on, the account password no longer works for IMAP, submission and the web API: they need app passwords. Turning it on or off ends the account's other sessions and connected mail clients, which log in again. Admins can turn it off for an account | "Two-factor authentication" on the account page | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
+| Sessions end when credentials change: a password change, two-factor authentication on or off, a disabled login or a switch to single sign-on ends the account's web sessions and closes its connected mail clients (IMAP, SMTP) and webmail event streams, which log in again under the current rules; a removed app password or TLS client certificate closes only the mail clients using it. An admin can end them all, and also remove all app passwords so devices cannot log in again | "End sessions" on the account's admin page | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
+| Admins as accounts: an account with admin rights logs in to the admin pages with its email address, password and second factor, and its rights are checked again on each request. Rights come from the account configuration or from an OpenFGA server. The admin password can be refused, and stays available as emergency login | `Admin` on an account in `domains.conf`; `NoAdminPassword` and `OpenFGA` in `muxx.conf` | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
+| Single sign-on with an OpenID Connect provider (e.g. Keycloak, Authentik) for webmail, the account and the admin pages, with admin rights from provider groups. Per domain, single sign-on can be the accounts' second factor: their account password is then refused everywhere, and IMAP, submission and the web API use app passwords. Elsewhere, an account with two-factor authentication on also gives its code after single sign-on | `OIDC` in `muxx.conf`; `LoginOIDC` on a domain in `domains.conf` | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
 
 Every release, since the first,
 [muxx-202611201932](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611201932),
@@ -63,8 +63,8 @@ variables and links to mox keep their names.
 ## Incoming mail
 
 muxx is stricter than mox with mail it receives, after reviews of every path a
-received message takes. Each limit and why it exists is under "Decisions" in
-[CLAUDE.md](CLAUDE.md). What senders and admins can notice:
+received message takes. Each limit and why it exists is in
+[DECISIONS.md](DECISIONS.md). What senders and admins can notice:
 
 - **Refused at SMTP:** a message whose header is over 224 KB (554 5.6.0),
   and with 550 5.6.0 one without exactly one From address muxx can parse,
@@ -72,7 +72,8 @@ received message takes. Each limit and why it exists is under "Decisions" in
   Bcc, Message-ID, In-Reply-To, References, Subject, Content-Type,
   Content-Transfer-Encoding). A message only for unknown addresses is refused
   before SPF and DKIM are checked.
-- **Authentication:** at most 10 DKIM signatures are verified per message.
+- **Authentication:** at most 10 DKIM signatures are verified per message, with
+  RSA keys up to 8192 bits.
   SPF's `redirect=` counts toward the limit of 10 DNS lookups. Lookups of
   names a sender's DNS lists stop after 10: SPF's `%{p}` macro, the
   reverse-DNS check, and the MX hosts of the MAIL FROM domain. A DNS
@@ -98,6 +99,8 @@ received message takes. Each limit and why it exists is under "Decisions" in
   failure details; up to 100 a day per sending organization; and for all
   senders together, up to 100 MB a day, and 100,000 DMARC records or 1,000
   TLS reports a day. A report over a limit is still delivered to the mailbox.
+- **Threads:** at most the last 100 message IDs in `References` are used.
+- **Connections:** the limits per address are checked before the TLS handshake.
 - **Bounces:** a DSN's delivery-status part is read up to 64 KB, and a DSN
   matches only messages its own account sent.
 - **Webhooks** refuse internal addresses (loopback, private, link-local and
@@ -126,6 +129,14 @@ What clients and admins can notice:
   Autoconfig takes its address from the URL only.
 - **Login records:** user agents and login addresses are stored and logged up
   to 256 bytes.
+- **HTTP connections:** at most 1000 open per address, and 3000 and 9000 per
+  network, except on listener ports with `Forwarded` or `RateLimitDisabled`.
+  Behind a proxy, set `Forwarded`.
+- **Reverse proxy:** besides ordinary requests, only websockets are forwarded:
+  a request to upgrade to another protocol, such as `h2c`, is forwarded as an
+  ordinary one.
+- **TLS client certificates** that are not accepted get an IMAP `BYE` or an SMTP
+  535 or 525 error after the TLS handshake, not a failed handshake.
 - **Static files:** with a `StripPrefix` without trailing slash, only whole
   path elements are stripped: `/files../x` is not found.
 
@@ -133,12 +144,18 @@ What clients and admins can notice:
 
 What a logged-in user can reach was reviewed the same way:
 
-- **IMAP:** search keys nest at most 100 deep; deeper gets BAD.
+- **IMAP:** search keys nest at most 100 deep; deeper gets BAD. New mailbox
+  names are at most 1000 bytes.
+- **Passwords:** a new password is at most 72 bytes, the most bcrypt takes. With
+  two-factor authentication on, "Generate password" asks for the code too.
 - **Settings:** a ruleset's header field or value cannot contain a line
   break, an account's settings are at most 1 MB as written to
   `domains.conf`, and a request to the account API at most 1 MB. An account
   has at most 100 app passwords, with names up to 256 bytes, and 100 TLS
-  public keys.
+  public keys. Domain names must be possible in DNS: labels of 1 to 63 bytes.
+- **Admin pages:** a report overview stops at 20 MB of reports, with a note. A
+  settings change that is refused leaves the running configuration as it was.
+- **Import:** an import lists at most 1000 problems.
 - **`domains.conf`** is written to a temporary file next to it and renamed
   over it, and read back before that. It is written in place, as before,
   when it is a symlink, when its directory is not writable, or when it
@@ -156,15 +173,38 @@ The paths an outgoing message takes were reviewed the same way:
   web API too, not only SMTP submission. A message counts when it is queued,
   also if queueing then fails.
 - **Web API:** a multipart request to `Send` is at most twice the maximum
-  message size; a form request stays at Go's 10 MB.
+  message size; a form request stays at Go's 10 MB. `Headers` may not repeat a
+  header that `Send` sets itself, `MessagePartGet` always answers with content
+  type `application/octet-stream`, and requests a browser sends from another
+  site are refused.
 - **Delivery:** an attempt ends after 30 minutes over all MX hosts, also
   through a relay transport, and the connection is closed then. A server's
   response may have at most 100 lines, and a bounce quotes at most 4 KB of
   it. Encrypted (STARTTLS) sessions no longer fail 30 seconds after STARTTLS,
   which made large messages and slow servers fail.
+- **Queue:** hold rules, and the filters of the queue commands and pages, need
+  all their conditions to match. A refused recipient's bounce has the response
+  for that recipient. The suppression list only counts the account's own
+  failures. Webhook URLs are no longer logged, only their host.
+- **Reports:** a DMARC report goes to at most 10 addresses per domain.
 - **Webmail:** the MTA-STS indicator while writing shows only policies that
   deliveries stored, and "unknown" for a domain with an MTA-STS record whose
   policy no delivery has fetched yet.
+
+## Commands and metrics
+
+- `muxx sendmail` with `-t` takes one recipient, as its help says, and refuses
+  more; its error messages do not show the configuration.
+- `muxx reassignuids` with a mailbox changes only that mailbox.
+- `muxx backup` may write to a directory inside the data directory.
+- `muxx queue transport` refuses a transport that is not configured.
+- `muxx localserve -initonly` no longer deletes an existing directory when it
+  fails.
+- Removed, as they were unlisted test commands: `dmarcdb addreport`, `tlsrptdb
+  addreport`, `queuefillretired` and `junk play`.
+- The `pkg` label of the DNS lookup metrics names the caller, such as `spf` or
+  `dkim`; it was
+  empty for those.
 
 ## Versions
 

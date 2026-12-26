@@ -63,7 +63,7 @@ Someone must read that account.
 All of them check that the account may use the From address: its own
 addresses, and aliases with `AllowMsgFrom` it is a member of.
 
-| | Webmail | SMTP submission | Web API | `mox sendmail` |
+| | Webmail | SMTP submission | Web API | `muxx sendmail` |
 |---|---|---|---|---|
 | Connection | HTTPS | Port 465 with TLS (submissions), or 587 with STARTTLS | HTTPS | SMTP submission to a configured server |
 | From address | Chosen in the compose window | Set by the client | Set in the request; default is the login address | The configured `From` |
@@ -79,7 +79,7 @@ Notes:
   From before sending.
 - **Apps and devices** should each get their own account, with only the
   addresses they need: its password also gives access to the account's email.
-- **`mox sendmail`** reads `/etc/moxsubmit.conf`. For port 465, set
+- **`muxx sendmail`** reads `/etc/moxsubmit.conf`. For port 465, set
   `TLS: true`. It sends each message to one recipient: the one given, or with
   `-t` the `To` header. If submitting fails, the message is saved in the directory
   `moxsubmit.failures` in the user's home directory.
@@ -87,7 +87,7 @@ Notes:
 ## Sending through another provider
 
 Outgoing email can be delivered through another provider's submission
-server: configure a transport in `mox.conf` and a route in `domains.conf`,
+server: configure a transport in `muxx.conf` and a route in `domains.conf`,
 globally, for the domain or for an account.
 
 - **Routes match the envelope sender (SMTP MAIL FROM), not the From
@@ -124,16 +124,12 @@ globally, for the domain or for an account.
   receives email here, so later bounces come back to this server. Routes and
   SPF then follow that domain, and DMARC depends on the DKIM signature.
 
-## FromIDLoginAddresses: known crash
+## FromIDLoginAddresses needs a separator
 
-`FromIDLoginAddresses` needs a `LocalpartCatchallSeparator` on the domain of
-the login address, but the unique ID is added with the separator of the From
-address's domain. When that domain has no separator, sending fails and the
-message is not queued: SMTP drops the connection, webmail and the web API
-return an error. This is a bug in mox. Until it is
-fixed, give every domain used as From address by these accounts a separator,
-and with SMTP submission use the same separator for the envelope sender's
-domain and the From domain.
+The unique ID of `FromIDLoginAddresses` is added with the
+`LocalpartCatchallSeparator` of the From address's domain (for SMTP submission,
+the envelope sender's). When that domain has no separator, the message is sent
+without a unique ID, so a later bounce cannot be matched to it.
 
 ## Email this server sends by itself
 
