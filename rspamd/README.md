@@ -572,4 +572,4 @@ served only as a source of lessons, never as a reason to keep something.
 | `store/rspamd.go` | Training rule, rescue rule, per-user address |
 | `imapserver/server.go`, `webops/xops.go`, `webmail/api.go` | Training hooks for IMAP, web operations and webmail replies |
 | `webadmin/admin.go`, `webadmin/admin.ts` | Admin page status line |
-| `config/config.go`, `mox-/config.go` | `Rspamd` section and its validation |
+| `config/config.go`, `mox-/configstatic.go` | `Rspamd` section and its validation |

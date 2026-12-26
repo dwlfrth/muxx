@@ -15,7 +15,7 @@ import (
 
 // compose dsn message and add it to the queue for delivery to rcptTo.
 func queueDSN(ctx context.Context, log mlog.Log, c *conn, rcptTo smtp.Path, m dsn.Message, requireTLS bool) error {
-	buf, err := m.Compose(c.log, false)
+	buf, err := m.Compose(false)
 	if err != nil {
 		return err
 	}
@@ -25,7 +25,7 @@ func queueDSN(ctx context.Context, log mlog.Log, c *conn, rcptTo smtp.Path, m ds
 
 	var bufUTF8 []byte
 	if c.smtputf8 {
-		bufUTF8, err = m.Compose(c.log, true)
+		bufUTF8, err = m.Compose(true)
 		if err != nil {
 			c.log.Errorx("composing dsn with utf-8 for incoming delivery for unknown user, continuing with ascii-only dsn", err)
 		} else {

@@ -255,10 +255,6 @@ func (p *parser) xdomain() dns.Domain {
 	if err != nil {
 		p.xerrorf("parsing domain name %q: %s", s.String(), err)
 	}
-	if len(s.String()) > 255 {
-		// ../rfc/5321:3491
-		p.xerrorf("domain longer than 255 octets")
-	}
 	return d
 }
 
@@ -308,7 +304,7 @@ func (p *parser) xipdomain(isehlo bool) dns.IPDomain {
 		ipaddr := p.xtakefn1("address literal", func(c rune, i int) bool {
 			return c != ']'
 		})
-		p.take("]")
+		p.xtake("]")
 		ip := net.ParseIP(ipaddr)
 		if ip == nil {
 			p.xerrorf("invalid ip in address: %q", ipaddr)
@@ -349,7 +345,7 @@ func (p *parser) xlocalpart() smtp.Localpart {
 	// In the wild, some services use large localparts for generated (bounce) addresses.
 	if mox.Pedantic && len(s) > 64 || len(s) > 128 {
 		// ../rfc/5321:3486
-		p.xerrorf("localpart longer than 64 octets")
+		p.xerrorf("localpart too long, %d octets", len(s))
 	}
 	return smtp.Localpart(norm.NFC.String(s))
 }
@@ -525,6 +521,9 @@ func (p *parser) xtext() string {
 			break
 		}
 		p.xtaken(1)
+		if len(p.orig)-p.o < 2 {
+			p.xerrorf("parsing xtext: incomplete hexadecimal value")
+		}
 		x := p.xtaken(2)
 		for _, b := range x {
 			if b >= '0' && b <= '9' || b >= 'A' && b <= 'F' {
