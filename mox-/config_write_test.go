@@ -35,21 +35,13 @@ func TestWriteDynamic(t *testing.T) {
 	MustLoadConfig(true, false)
 
 	save := func(key string) error {
-		defer Conf.DynamicLockUnlock()()
-		c := Conf.Dynamic
-		c.Accounts = map[string]config.Account{}
-		for name, acc := range Conf.Dynamic.Accounts {
-			c.Accounts[name] = acc
-		}
-		acc := c.Accounts["mjl"]
-		dests := map[string]config.Destination{}
-		for addr, d := range acc.Destinations {
-			d.Rulesets = append(d.Rulesets, config.Ruleset{HeadersRegexp: map[string]string{key: "x"}, Mailbox: "Inbox"})
-			dests[addr] = d
-		}
-		acc.Destinations = dests
-		c.Accounts["mjl"] = acc
-		return WriteDynamicLocked(context.Background(), log, c)
+		return Conf.DynamicSave(context.Background(), log, func(d *config.Dynamic) error {
+			for addr, dest := range d.Accounts["mjl"].Destinations {
+				dest.Rulesets = append(dest.Rulesets, config.Ruleset{HeadersRegexp: map[string]string{key: "x"}, Mailbox: "Inbox"})
+				d.Accounts["mjl"].Destinations[addr] = dest
+			}
+			return nil
+		})
 	}
 	inode := func() uint64 {
 		t.Helper()

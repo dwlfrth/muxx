@@ -1302,6 +1302,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 					# be used to attempt sending through a smarthost when direct delivery has failed
 					# for several times. (optional)
 					MinimumAttempts: 0
+
+					# The transport used for delivering the message that matches requirements of the
+					# above fields.
 					Transport:
 
 			# Aliases that cause messages to be delivered to one or more locally configured
@@ -1676,6 +1679,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 					# be used to attempt sending through a smarthost when direct delivery has failed
 					# for several times. (optional)
 					MinimumAttempts: 0
+
+					# The transport used for delivering the message that matches requirements of the
+					# above fields.
 					Transport:
 
 	# Redirect all requests from domain (key) to domain (value). Always redirects to
@@ -1791,14 +1797,15 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 
 				# URL to forward HTTP requests to, e.g. http://127.0.0.1:8123/base. If StripPath
 				# is false the full request path is added to the URL. Host headers are sent
-				# unmodified. New X-Forwarded-{For,Host,Proto} headers are set. Any query string
-				# in the URL is ignored. Requests are made using Go's net/http.DefaultTransport
-				# that takes environment variables HTTP_PROXY and HTTPS_PROXY into account.
-				# Websocket connections are forwarded and data is copied between client and
-				# backend without looking at the framing. The websocket 'version' and
-				# 'key'/'accept' headers are verified during the handshake, but other websocket
-				# headers, including 'origin', 'protocol' and 'extensions' headers, are not
-				# inspected and the backend is responsible for verifying/interpreting them.
+				# unmodified. New X-Forwarded-{For,Host,Proto} headers are set. A query string in
+				# the URL is added before the query string of the request. Requests are made using
+				# Go's net/http.DefaultTransport that takes environment variables HTTP_PROXY and
+				# HTTPS_PROXY into account. Websocket connections are forwarded and data is copied
+				# between client and backend without looking at the framing. The websocket
+				# 'version' and 'key'/'accept' headers are verified during the handshake, but
+				# other websocket headers, including 'origin', 'protocol' and 'extensions'
+				# headers, are not inspected and the backend is responsible for
+				# verifying/interpreting them.
 				URL:
 
 				# Headers to add to the response. Useful for adding security- and cache-related
@@ -1837,6 +1844,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 			# be used to attempt sending through a smarthost when direct delivery has failed
 			# for several times. (optional)
 			MinimumAttempts: 0
+
+			# The transport used for delivering the message that matches requirements of the
+			# above fields.
 			Transport:
 
 	# DNS blocklists to periodically check with if IPs we send from are present,

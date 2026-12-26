@@ -22,7 +22,7 @@ func TestAllowACMEHostsExternalMX(t *testing.T) {
 	getPrivateKey := func(host string, keyType autocert.KeyType) (crypto.Signer, error) {
 		return nil, fmt.Errorf("not used")
 	}
-	m, err := autotls.Load(log, "test", t.TempDir(), "mox@localhost", "https://localhost/", "", nil, getPrivateKey, shutdown)
+	m, err := autotls.Load(log, "test", t.TempDir(), "mox@localhost", "https://localhost/", "", nil, getPrivateKey, true, shutdown)
 	if err != nil {
 		t.Fatalf("load acme manager: %v", err)
 	}

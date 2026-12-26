@@ -23,7 +23,7 @@ func TestConfigDistribution(t *testing.T) {
 	// here, so the error names it, with a hint for adding it.
 	var conf Config
 	conf.Static.LogLevel = "info"
-	errs := PrepareStaticConfig(context.Background(), log, filepath.FromSlash("testdata/none/muxx.conf"), &conf, true, false)
+	errs := PrepareStaticConfig(log, filepath.FromSlash("testdata/none/muxx.conf"), &conf, true, false)
 	if conf.Static.User != "muxx" {
 		t.Fatalf("default user: got %q, expected muxx", conf.Static.User)
 	}
