@@ -24,7 +24,6 @@ func Export(log mlog.Log, accName string, w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// We
 	mailbox := r.FormValue("mailbox") // Empty means all.
 	messageIDstr := r.FormValue("messageids")
 	var messageIDs []int64

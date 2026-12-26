@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"sort"
 	"strings"
 	"time"
 
@@ -24,7 +23,13 @@ var ErrSyntax = errors.New("bad rdap response syntax")
 
 // https://www.iana.org/assignments/rdap-dns/rdap-dns.xhtml
 // ../rfc/9224:115
-const rdapBoostrapDNSURL = "https://data.iana.org/rdap/dns.json"
+//
+// Var for tests.
+var bootstrapURL = "https://data.iana.org/rdap/dns.json"
+
+// Maximum size of a response. The bootstrap data is the largest, less than 100 KB
+// in 2026.
+const responseSizeMax = 5 * 1024 * 1024
 
 // Example data: ../rfc/9224:192
 
@@ -49,7 +54,7 @@ func LookupLastDomainRegistration(ctx context.Context, log mlog.Log, dom dns.Dom
 	// ../rfc/9224:434 Against advice, we do not cache the bootstrap data. This is
 	// currently used by the quickstart, which is run once, or run from the cli without
 	// a place to keep state.
-	req, err := http.NewRequestWithContext(ctx, "GET", rdapBoostrapDNSURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", bootstrapURL, nil)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("new request for iana dns bootstrap data: %v", err)
 	}
@@ -67,7 +72,7 @@ func LookupLastDomainRegistration(ctx context.Context, log mlog.Log, dom dns.Dom
 		return time.Time{}, fmt.Errorf("http get resulted in status %q, expected 200 ok", resp.Status)
 	}
 	var bootstrap Bootstrap
-	if err := json.NewDecoder(resp.Body).Decode(&bootstrap); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, responseSizeMax)).Decode(&bootstrap); err != nil {
 		return time.Time{}, fmt.Errorf("%w: parsing iana dns bootstrap data: %v", ErrSyntax, err)
 	}
 
@@ -93,9 +98,8 @@ func LookupLastDomainRegistration(ctx context.Context, log mlog.Log, dom dns.Dom
 		return time.Time{}, ErrNoRDAP
 	}
 	// ../rfc/9224:172 We must try secure transports before insecure (https before http). In practice, there is just a single https URL.
-	sort.Slice(urls, func(i, j int) bool {
-		return strings.HasPrefix(urls[i], "https://")
-	})
+	secure := func(u string) bool { return strings.HasPrefix(u, "https://") }
+	urls = slices.Concat(slices.DeleteFunc(slices.Clone(urls), func(u string) bool { return !secure(u) }), slices.DeleteFunc(slices.Clone(urls), secure))
 	var lastErr error
 	for _, u := range urls {
 		var reg time.Time
@@ -112,7 +116,7 @@ func LookupLastDomainRegistration(ctx context.Context, log mlog.Log, dom dns.Dom
 
 // Domain is the RDAP response for a domain request.
 //
-// More fields are available in RDAP responses, we only parse the one(s) a few.
+// More fields are available in RDAP responses, we only parse a few.
 type Domain struct {
 	// ../rfc/9083:1172
 
@@ -129,7 +133,7 @@ type Event struct {
 	EventDate   time.Time `json:"eventDate"`   // Required. RFC3339. May be in the future, e.g. date of expiry.
 }
 
-// rdapDomainRequest looks up a the most recent registration time of a at an RDAP
+// rdapDomainRequest looks up the most recent registration time of a domain at an RDAP
 // service base URL.
 func rdapDomainRequest(ctx context.Context, log mlog.Log, rdapURL string, dom dns.Domain) (time.Time, error) {
 	// ../rfc/9082:316
@@ -192,17 +196,14 @@ func rdapDomainRequest(ctx context.Context, log mlog.Log, rdapURL string, dom dn
 	}
 
 	var domain Domain
-	if err := json.NewDecoder(resp.Body).Decode(&domain); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, responseSizeMax)).Decode(&domain); err != nil {
 		return time.Time{}, fmt.Errorf("parse domain rdap response: %v", err)
 	}
 
-	sort.Slice(domain.Events, func(i, j int) bool {
-		return domain.Events[i].EventDate.Before(domain.Events[j].EventDate)
-	})
+	slices.SortFunc(domain.Events, func(a, b Event) int { return a.EventDate.Compare(b.EventDate) })
 
 	now := time.Now()
 	for _, ev := range slices.Backward(domain.Events) {
-
 		if ev.EventDate.After(now) {
 			continue
 		}

@@ -3,7 +3,7 @@ set -euo pipefail
 
 # this is run with .. as working directory.
 
-# note: outgoing hook events are in ../queue/hooks.go, ../mox-/config.go, ../queue.go and ../webapi/gendoc.sh. keep in sync.
+# note: outgoing hook events are in ../queue/hooks.go, ../mox-/configdynamic.go, ../queue.go and ../webapi/gendoc.sh. keep in sync.
 
 # todo: find some proper way to generate the curl commands and responses automatically...
 
@@ -47,10 +47,10 @@ automatic suppression list management.
 HTTP response status 200 OK indicates a successful method call, status 400
 indicates an error.  The response body of an error is a JSON object with a
 human-readable "Message" field, and a "Code" field for programmatic handling
-(common codes: "user" or user-induced errors, "server" for server-caused
+(common codes: "user" for user-induced errors, "server" for server-caused
 errors).  Most successful calls return a JSON object, but some return data
 (e.g. a raw message or an attachment of a message). See [Methods] for the
-methods and and [Client] for their documentation. The first element of their
+methods and [Client] for their documentation. The first element of their
 return values indicate their JSON object type or io.ReadCloser for non-JSON
 data. The request and response types are converted from/to JSON.  Optional and
 missing/empty fields/values are converted into Go zero values: zero for
@@ -66,11 +66,11 @@ request/response JSON objects in a form and a button to call the method.
 Webhooks for outgoing delivery events and incoming deliveries are configured
 per account.
 
-A webhook is delivered by an HTTP POST with headers "X-Mox-Webhook-ID" (unique
-ID of webhook) and "X-Mox-Webhook-Attempt" (number of delivery attempts,
+A webhook is delivered by an HTTP POST with headers "X-Muxx-Webhook-ID" (unique
+ID of webhook) and "X-Muxx-Webhook-Attempt" (number of delivery attempts,
 starting at 1), and a JSON body with the webhook data.  Failing webhook
 deliveries are retried with backoff, each time doubling the interval between
-attempts, at 1m, 2m, 4m, 7.5m, 15m and unwards, until the last attempt after a
+attempts, at 1m, 2m, 4m, 7.5m, 15m and onwards, until the last attempt after a
 16h wait period.
 
 See [webhook.Outgoing] for the fields in a webhook for outgoing deliveries, and
@@ -265,7 +265,7 @@ message and a code for programmatic use:
 
 	\$ curl --user mox@localhost:moxmoxmox --data request='{"MsgID": 999}' http://localhost:1080/webapi/v0/MessageGet
 	{
-		"Code": "notFound",
+		"Code": "messageNotFound",
 		"Message": "message not found"
 	}
 
@@ -281,11 +281,11 @@ Mark a message as read and set flag "custom":
 
 # Webhook examples
 
-A webhook is delivered by an HTTP POST, wich headers X-Mox-Webhook-ID and
-X-Mox-Webhook-Attempt and a JSON body with the data. To simulate a webhook call
+A webhook is delivered by an HTTP POST, with headers X-Muxx-Webhook-ID and
+X-Muxx-Webhook-Attempt and a JSON body with the data. To simulate a webhook call
 for incoming messages, use:
 
-	curl -H 'X-Mox-Webhook-ID: 123' -H 'X-Mox-Webhook-Attempt: 1' --json '{...}' http://localhost/yourapp
+	curl -H 'X-Muxx-Webhook-ID: 123' -H 'X-Muxx-Webhook-Attempt: 1' --json '{...}' http://localhost/yourapp
 
 EOF
 

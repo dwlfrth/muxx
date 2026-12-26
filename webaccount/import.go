@@ -26,7 +26,6 @@ import (
 	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/config"
-	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
@@ -36,7 +35,7 @@ import (
 type importListener struct {
 	Token    string
 	Events   chan importEvent
-	Register chan bool // Whether register is successful.
+	Register chan []byte // SSE messages with the state so far. Nil if the token is unknown.
 }
 
 type importEvent struct {
@@ -91,38 +90,25 @@ func ImportManage() {
 		case l := <-importers.Register:
 			// If we have state, send it so the client is up to date.
 			s, ok := imports[l.Token]
-			l.Register <- ok
 			if !ok {
+				l.Register <- nil
 				break
 			}
 			s.Listeners[l] = struct{}{}
 
-			sendEvent := func(kind string, v any) {
-				buf, err := json.Marshal(v)
-				if err != nil {
-					log.Errorx("marshal event", err, slog.String("kind", kind), slog.Any("event", v))
-					return
-				}
-				ssemsg := fmt.Sprintf("event: %s\ndata: %s\n\n", kind, buf)
-
-				select {
-				case l.Events <- importEvent{kind, []byte(ssemsg), nil, nil}:
-				default:
-					log.Debug("dropped initial import event to slow consumer")
-				}
-			}
-
+			msg := []byte(": keepalive\n\n")
 			for m, c := range s.MailboxCounts {
-				sendEvent("count", importCount{m, c})
+				msg = append(msg, sseMessage(log, "count", importCount{m, c})...)
 			}
 			for _, p := range s.Problems {
-				sendEvent("problem", importProblem{p})
+				msg = append(msg, sseMessage(log, "problem", importProblem{p})...)
 			}
 			if s.Done != nil {
-				sendEvent("done", importDone{})
+				msg = append(msg, sseMessage(log, "done", importDone{})...)
 			} else if s.Aborted != nil {
-				sendEvent("aborted", importAborted{})
+				msg = append(msg, sseMessage(log, "aborted", importAborted{})...)
 			}
+			l.Register <- msg
 
 		case l := <-importers.Unregister:
 			delete(imports[l.Token].Listeners, l)
@@ -138,10 +124,19 @@ func ImportManage() {
 				imports[e.Token] = s
 			}
 			for l := range s.Listeners {
-				select {
-				case l.Events <- e:
-				default:
-					log.Debug("dropped import event to slow consumer")
+				// The oldest events are dropped for a slow consumer, never the last: it tells
+				// that the import has ended.
+				for sent := false; !sent; {
+					select {
+					case l.Events <- e:
+						sent = true
+					default:
+						log.Debug("dropping import event to slow consumer")
+						select {
+						case <-l.Events:
+						default:
+						}
+					}
 				}
 			}
 			if e.Event != nil {
@@ -154,9 +149,11 @@ func ImportManage() {
 				case importDone:
 					now := time.Now()
 					s.Done = &now
+					s.Cancel() // Releases the context.
 				case importAborted:
 					now := time.Now()
 					s.Aborted = &now
+					s.Cancel()
 				}
 				imports[e.Token] = s
 			}
@@ -165,14 +162,12 @@ func ImportManage() {
 			s, ok := imports[a.Token]
 			if !ok {
 				a.Response <- errors.New("import not found")
-				return
-			}
-			if s.Done != nil {
+			} else if s.Done != nil || s.Aborted != nil {
 				a.Response <- errors.New("import already finished")
-				return
+			} else {
+				s.Cancel()
+				a.Response <- nil
 			}
-			s.Cancel()
-			a.Response <- nil
 
 		case <-importers.Stop:
 			return
@@ -188,6 +183,16 @@ func ImportManage() {
 			}
 		}
 	}
+}
+
+// sseMessage returns an event for the browser.
+func sseMessage(log mlog.Log, kind string, v any) []byte {
+	buf, err := json.Marshal(v)
+	if err != nil {
+		log.Errorx("marshal event", err, slog.String("kind", kind), slog.Any("event", v))
+		return nil
+	}
+	return fmt.Appendf(nil, "event: %s\ndata: %s\n\n", kind, buf)
 }
 
 type importCount struct {
@@ -255,7 +260,7 @@ func importStart(log mlog.Log, accName string, f *os.File, skipMailboxPrefix str
 
 	acc, err := store.OpenAccount(log, accName, false)
 	if err != nil {
-		return "", false, fmt.Errorf("open acount: %v", err)
+		return "", false, fmt.Errorf("open account: %v", err)
 	}
 	acc.Lock() // Not using WithWLock because importMessage is responsible for unlocking.
 
@@ -278,6 +283,10 @@ func importStart(log mlog.Log, accName string, f *os.File, skipMailboxPrefix str
 	return token, false, nil
 }
 
+// importProblemsMax is the number of problems reported for an import: they are
+// kept in memory, and a small zip file can hold very many files to skip.
+const importProblemsMax = 1000
+
 // importMessages imports the messages from zip/tgz file f.
 // importMessages is responsible for unlocking and closing acc, and closing tx and f.
 func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.Account, tx *bstore.Tx, zr *zip.Reader, tr *tar.Reader, f *os.File, skipMailboxPrefix string) {
@@ -291,13 +300,7 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 	var newIDs []int64
 
 	sendEvent := func(kind string, v any) {
-		buf, err := json.Marshal(v)
-		if err != nil {
-			log.Errorx("marshal event", err, slog.String("kind", kind), slog.Any("event", v))
-			return
-		}
-		ssemsg := fmt.Sprintf("event: %s\ndata: %s\n\n", kind, buf)
-		importers.Events <- importEvent{token, []byte(ssemsg), v, nil}
+		importers.Events <- importEvent{token, sseMessage(log, kind, v), v, nil}
 	}
 
 	canceled := func() bool {
@@ -310,9 +313,14 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 		}
 	}
 
+	var problems int
 	problemf := func(format string, args ...any) {
-		msg := fmt.Sprintf(format, args...)
-		sendEvent("problem", importProblem{Message: msg})
+		problems++
+		if problems < importProblemsMax {
+			sendEvent("problem", importProblem{Message: fmt.Sprintf(format, args...)})
+		} else if problems == importProblemsMax {
+			sendEvent("problem", importProblem{Message: "too many problems, not showing more"})
+		}
 	}
 
 	defer func() {
@@ -321,7 +329,7 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 		for _, id := range newIDs {
 			p := acc.MessagePath(id)
 			err := os.Remove(p)
-			log.Check(err, "closing message file after import error", slog.String("path", p))
+			log.Check(err, "removing message file after import error", slog.String("path", p))
 		}
 		if tx != nil {
 			err := tx.Rollback()
@@ -339,13 +347,14 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 		}
 		if err, ok := x.(importError); ok {
 			log.Errorx("import error", err.Err)
-			problemf("%s (aborting)", err.Err)
-			sendEvent("aborted", importAborted{})
+			sendEvent("problem", importProblem{Message: fmt.Sprintf("%s (aborting)", err.Err)})
 		} else {
 			log.Error("import panic", slog.Any("err", x))
 			debug.PrintStack()
 			metrics.PanicInc(metrics.Importmessages)
+			sendEvent("problem", importProblem{Message: "internal error (aborting)"})
 		}
+		sendEvent("aborted", importAborted{})
 	}()
 
 	ximportcheckf := func(err error, format string, args ...any) {
@@ -356,8 +365,6 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 
 	err := acc.ThreadingWait(log)
 	ximportcheckf(err, "waiting for account thread upgrade")
-
-	conf, _ := acc.Conf()
 
 	jf, _, err := acc.OpenJunkFilter(ctx, log)
 	if err != nil && !errors.Is(err, store.ErrNoJunkFilter) {
@@ -396,20 +403,6 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 
 	var modseq store.ModSeq // Assigned on first message, used for all messages.
 
-	trainMessage := func(m *store.Message, p message.Part, pos string) {
-		words, err := jf.ParseMessage(p)
-		if err != nil {
-			problemf("parsing message %s for updating junk filter: %v (continuing)", pos, err)
-			return
-		}
-		err = jf.Train(ctx, !m.Junk, words)
-		if err != nil {
-			problemf("training junk filter for message %s: %v (continuing)", pos, err)
-			return
-		}
-		m.TrainedJunk = &m.Junk
-	}
-
 	openTrainMessage := func(m *store.Message) {
 		path := acc.MessagePath(m.ID)
 		f, err := os.Open(path)
@@ -426,7 +419,9 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			problemf("loading parsed message again for training junk filter: %v (continuing)", err)
 			return
 		}
-		trainMessage(m, p, fmt.Sprintf("message id %d", m.ID))
+		if err := m.ImportTrain(ctx, jf, p); err != nil {
+			problemf("message id %d: %v (continuing)", m.ID, err)
+		}
 	}
 
 	xensureMailbox := func(name string) *store.Mailbox {
@@ -439,60 +434,19 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			return mb
 		}
 
-		var p string
-		var mb *store.Mailbox
-		var parent store.Mailbox
-		for i, e := range strings.Split(name, "/") {
-			if i == 0 {
-				p = e
-			} else {
-				p = path.Join(p, e)
-			}
-			if _, ok := mailboxNames[p]; ok {
-				continue
-			}
-
-			mb, err = acc.MailboxFind(tx, p)
-			ximportcheckf(err, "looking up mailbox %s to import to (aborting)", p)
-			if mb == nil {
-				uidvalidity, err := acc.NextUIDValidity(tx)
-				ximportcheckf(err, "finding next uid validity")
-
-				if modseq == 0 {
-					var err error
-					modseq, err = acc.NextModSeq(tx)
-					ximportcheckf(err, "assigning next modseq")
-				}
-
-				mb = &store.Mailbox{
-					CreateSeq:   modseq,
-					ModSeq:      modseq,
-					ParentID:    parent.ID,
-					Name:        p,
-					UIDValidity: uidvalidity,
-					UIDNext:     1,
-					HaveCounts:  true,
-					// Do not assign special-use flags. This existing account probably already has such mailboxes.
-				}
-				err = tx.Insert(mb)
-				ximportcheckf(err, "inserting mailbox in database")
-				parent = *mb
-
-				if tx.Get(&store.Subscription{Name: p}) != nil {
-					err := tx.Insert(&store.Subscription{Name: p})
-					ximportcheckf(err, "subscribing to imported mailbox")
-				}
-				changes = append(changes, store.ChangeAddMailbox{Mailbox: *mb, Flags: []string{`\Subscribed`}})
-			}
-			if prevMailbox != "" && mb.Name != prevMailbox {
-				sendEvent("count", importCount{prevMailbox, messages[prevMailbox]})
-			}
-			mailboxKeywordCounts[mb.ID] = len(mb.Keywords)
-			mailboxNames[mb.Name] = mb
-			mailboxIDs[mb.ID] = mb
-			sendEvent("count", importCount{mb.Name, 0})
-			prevMailbox = mb.Name
+		// Without special-use flags: this existing account probably already has such mailboxes.
+		nmb, chl, err := acc.MailboxEnsure(tx, name, true, store.SpecialUse{}, &modseq)
+		ximportcheckf(err, "ensuring mailbox %s to import to exists", name)
+		changes = append(changes, chl...)
+		mb := &nmb
+		if prevMailbox != "" && mb.Name != prevMailbox {
+			sendEvent("count", importCount{prevMailbox, messages[prevMailbox]})
 		}
+		mailboxKeywordCounts[mb.ID] = len(mb.Keywords)
+		mailboxNames[mb.Name] = mb
+		mailboxIDs[mb.ID] = mb
+		sendEvent("count", importCount{mb.Name, 0})
+		prevMailbox = mb.Name
 		return mb
 	}
 
@@ -500,10 +454,8 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 	// while copying, so a small compressed upload cannot fill the disk first.
 	const maxImportMessageSize = config.DefaultMaxMsgSize
 
-	xdeliver := func(mb *store.Mailbox, m *store.Message, f *os.File, pos string) (stored bool) {
+	xdeliver := func(mb *store.Mailbox, m *store.Message, f *os.File, pos string) {
 		defer store.CloseRemoveTempFile(log, f, "message file for import")
-		m.MailboxID = mb.ID
-		m.MailboxOrigID = mb.ID
 
 		addSize += m.Size
 		if maxSize > 0 && du.MessageSize+addSize > maxSize {
@@ -515,50 +467,13 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			modseq, err = acc.NextModSeq(tx)
 			ximportcheckf(err, "assigning next modseq")
 		}
-		m.CreateSeq = modseq
-		m.ModSeq = modseq
 
-		// Parse message and store parsed information for later fast retrieval.
-		p, err := message.EnsurePart(log.Logger, false, f, m.Size)
-		if err != nil {
-			problemf("parsing message %s: %s (continuing)", pos, err)
+		problem, err := acc.ImportMessageAdd(ctx, log, tx, jf, mb, m, f, modseq)
+		if problem != nil {
+			problemf("message %s: %v (continuing)", pos, problem)
 		}
-		m.ParsedBuf, err = json.Marshal(p)
-		ximportcheckf(err, "marshal parsed message structure")
-
-		// Set fields needed for future threading. By doing it now, MessageAdd won't
-		// have to parse the Part again.
-		p.SetReaderAt(store.FileMsgReader(m.MsgPrefix, f))
-		m.PrepareThreading(log, &p)
-
-		if m.Received.IsZero() {
-			if p.Envelope != nil && !p.Envelope.Date.IsZero() {
-				m.Received = p.Envelope.Date
-			} else {
-				m.Received = time.Now()
-			}
-		}
-
-		// We set the flags that Deliver would set now and train ourselves. This prevents
-		// Deliver from training, which would open the junk filter, change it, and write it
-		// back to disk, for each message (slow).
-		m.JunkFlagsForMailbox(*mb, conf)
-		if jf != nil && m.NeedsTraining() {
-			trainMessage(m, p, pos)
-		}
-
-		opts := store.AddOpts{
-			SkipDirSync:         true,
-			SkipTraining:        true,
-			SkipThreads:         true,
-			SkipUpdateDiskUsage: true,
-			SkipCheckQuota:      true,
-			SkipPreview:         true,
-		}
-		if err := acc.MessageAdd(log, tx, mb, m, f, opts); err != nil {
-			problemf("delivering message %s: %s (continuing)", pos, err)
-			return false
-		}
+		// Not continuing on an error: the transaction can hold the message without file.
+		ximportcheckf(err, "importing message %s", pos)
 		newIDs = append(newIDs, m.ID)
 		changes = append(changes, m.ChangeAddUID(*mb))
 		messages[mb.Name]++
@@ -566,7 +481,6 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			prevMailbox = mb.Name
 			sendEvent("count", importCount{mb.Name, messages[mb.Name]})
 		}
-		return true
 	}
 
 	ximportMbox := func(mailbox, filename string, r io.Reader) {
@@ -626,37 +540,16 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			received = time.Unix(v, 0)
 		}
 
-		// Parse flags. See https://cr.yp.to/proto/maildir.html.
 		var keepFlags strings.Builder
-		var flags store.Flags
+		flags, letters := store.ParseMaildirFlags(path.Base(filename))
 		keywords := map[string]bool{}
-		t = strings.SplitN(path.Base(filename), ":2,", 2)
-		if len(t) == 2 {
-			for _, c := range t[1] {
-				switch c {
-				case 'P':
-					// Passed, doesn't map to a common IMAP flag.
-				case 'R':
-					flags.Answered = true
-				case 'S':
-					flags.Seen = true
-				case 'T':
-					flags.Deleted = true
-				case 'D':
-					flags.Draft = true
-				case 'F':
-					flags.Flagged = true
-				default:
-					if c >= 'a' && c <= 'z' {
-						dovecotKeywords, ok := mailboxKeywords[mailbox]
-						if !ok {
-							// No keywords file seen yet, we'll try later if it comes in.
-							keepFlags.WriteString(string(c))
-						} else if kw, ok := dovecotKeywords[c]; ok {
-							flagSet(&flags, keywords, kw)
-						}
-					}
-				}
+		dovecotKeywords, ok := mailboxKeywords[mailbox]
+		for _, c := range letters {
+			if !ok {
+				// No keywords file seen yet, we'll try later if it comes in.
+				keepFlags.WriteRune(c)
+			} else {
+				store.ImportKeyword(&flags, keywords, dovecotKeywords[c])
 			}
 		}
 
@@ -666,9 +559,10 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			Keywords: slices.Sorted(maps.Keys(keywords)),
 			Size:     size,
 		}
-		stored := xdeliver(mb, &m, f, filename)
-		f = nil
-		if stored && keepFlags.String() != "" {
+		mf := f
+		f = nil // Closed and removed by xdeliver, also on error.
+		xdeliver(mb, &m, mf, filename)
+		if keepFlags.String() != "" {
 			if _, ok := mailboxMissingKeywordMessages[mailbox]; !ok {
 				mailboxMissingKeywordMessages[mailbox] = map[int64]string{}
 			}
@@ -734,7 +628,7 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 					problemf("unspecified dovecot message flag %c for message id %d (continuing)", c, id)
 					continue
 				}
-				flagSet(&flags, keywords, kw)
+				store.ImportKeyword(&flags, keywords, kw)
 			}
 			if flags == zeroflags && len(keywords) == 0 {
 				continue
@@ -788,10 +682,8 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			h, err := tr.Next()
 			if err == io.EOF {
 				break
-			} else if err != nil {
-				problemf("reading next tar header: %v (aborting)", err)
-				return
 			}
+			ximportcheckf(err, "reading next tar header")
 			importFile(h.Name, tr)
 		}
 	}
@@ -848,23 +740,4 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 	acc = nil
 
 	sendEvent("done", importDone{})
-}
-
-func flagSet(flags *store.Flags, keywords map[string]bool, word string) {
-	switch word {
-	case "forwarded", "$forwarded":
-		flags.Forwarded = true
-	case "junk", "$junk":
-		flags.Junk = true
-	case "notjunk", "$notjunk", "nonjunk", "$nonjunk":
-		flags.Notjunk = true
-	case "phishing", "$phishing":
-		flags.Phishing = true
-	case "mdnsent", "$mdnsent":
-		flags.MDNSent = true
-	default:
-		if err := store.CheckKeyword(word); err == nil {
-			keywords[word] = true
-		}
-	}
 }

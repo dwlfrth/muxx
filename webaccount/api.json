@@ -99,7 +99,7 @@
 		},
 		{
 			"Name": "SetPassword",
-			"Docs": "SetPassword saves a new password for the account, invalidating the previous\npassword.\n\nSessions are not interrupted, and will keep working. New login attempts must use\nthe new password.\n\nPassword must be at least 8 characters.\n\nSetting a user-supplied password is not allowed if NoCustomPassword is set\nfor the account.\n\nIf two-factor authentication is enabled, code must be a current code or a\nrecovery code. All app passwords are removed.",
+			"Docs": "SetPassword saves a new password for the account, invalidating the previous\npassword. Other sessions and connections of the account end.\n\nPassword must be at least 8 characters.\n\nSetting a user-supplied password is not allowed if NoCustomPassword is set\nfor the account.\n\nIf two-factor authentication is enabled, code must be a current code or a\nrecovery code. All app passwords are removed.",
 			"Params": [
 				{
 					"Name": "password",
@@ -118,8 +118,15 @@
 		},
 		{
 			"Name": "GeneratePassword",
-			"Docs": "GeneratePassword sets a new randomly generated password for the current account.\nSessions are not interrupted, and will keep working.",
-			"Params": [],
+			"Docs": "GeneratePassword sets a new randomly generated password for the current\naccount, as SetPassword does, with the same code.",
+			"Params": [
+				{
+					"Name": "code",
+					"Typewords": [
+						"string"
+					]
+				}
+			],
 			"Returns": [
 				{
 					"Name": "password",
@@ -529,7 +536,7 @@
 		},
 		{
 			"Name": "TLSPublicKeys",
-			"Docs": "",
+			"Docs": "TLSPublicKeys returns the TLS public keys for logging in to the account with a\nclient certificate.",
 			"Params": [],
 			"Returns": [
 				{
@@ -543,7 +550,7 @@
 		},
 		{
 			"Name": "TLSPublicKeyAdd",
-			"Docs": "",
+			"Docs": "TLSPublicKeyAdd adds the public key of a certificate, for logging in to the\naccount as loginAddress. An empty name is replaced with the common name of the\ncertificate.",
 			"Params": [
 				{
 					"Name": "loginAddress",
@@ -581,7 +588,7 @@
 		},
 		{
 			"Name": "TLSPublicKeyRemove",
-			"Docs": "",
+			"Docs": "TLSPublicKeyRemove removes a TLS public key, and closes the connections logged\nin with it.",
 			"Params": [
 				{
 					"Name": "fingerprint",
@@ -594,7 +601,7 @@
 		},
 		{
 			"Name": "TLSPublicKeyUpdate",
-			"Docs": "",
+			"Docs": "TLSPublicKeyUpdate changes the name, login address and NoIMAPPreauth of the TLS\npublic key with the fingerprint of pubKey.",
 			"Params": [
 				{
 					"Name": "pubKey",
@@ -607,7 +614,7 @@
 		},
 		{
 			"Name": "LoginAttempts",
-			"Docs": "",
+			"Docs": "LoginAttempts returns recent login attempts of the account, most recent first,\nat most limit if above 0.",
 			"Params": [
 				{
 					"Name": "limit",
@@ -628,7 +635,7 @@
 		},
 		{
 			"Name": "IMAPSave",
-			"Docs": "",
+			"Docs": "IMAPSave saves the IMAP capabilities, in upper case, that are not offered to\nclients of the account.",
 			"Params": [
 				{
 					"Name": "capabilitiesDisabled",
@@ -2067,7 +2074,7 @@
 				},
 				{
 					"Name": "AuthMech",
-					"Docs": "\"plain\", \"login\", \"cram-md5\", \"scram-sha-256-plus\", \"(unrecognized)\", etc",
+					"Docs": "\"plain\", \"login\", \"external\", \"websession\", \"weblogin\", \"oidc\", \"(unrecognized)\", etc",
 					"Typewords": [
 						"string"
 					]

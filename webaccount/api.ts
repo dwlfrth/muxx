@@ -242,7 +242,7 @@ export interface LoginAttempt {
 	TLSPubKeyFingerprint: string
 	Protocol: string  // "submission", "imap", "webmail", "webaccount", "webadmin"
 	UserAgent: string  // From HTTP header, or IMAP ID command.
-	AuthMech: string  // "plain", "login", "cram-md5", "scram-sha-256-plus", "(unrecognized)", etc
+	AuthMech: string  // "plain", "login", "external", "websession", "weblogin", "oidc", "(unrecognized)", etc
 	Result: AuthResult
 }
 
@@ -453,10 +453,7 @@ export class Client {
 	}
 
 	// SetPassword saves a new password for the account, invalidating the previous
-	// password.
-	// 
-	// Sessions are not interrupted, and will keep working. New login attempts must use
-	// the new password.
+	// password. Other sessions and connections of the account end.
 	// 
 	// Password must be at least 8 characters.
 	// 
@@ -473,13 +470,13 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
 	}
 
-	// GeneratePassword sets a new randomly generated password for the current account.
-	// Sessions are not interrupted, and will keep working.
-	async GeneratePassword(): Promise<string> {
+	// GeneratePassword sets a new randomly generated password for the current
+	// account, as SetPassword does, with the same code.
+	async GeneratePassword(code: string): Promise<string> {
 		const fn: string = "GeneratePassword"
-		const paramTypes: string[][] = []
+		const paramTypes: string[][] = [["string"]]
 		const returnTypes: string[][] = [["string"]]
-		const params: any[] = []
+		const params: any[] = [code]
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as string
 	}
 
@@ -665,6 +662,8 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
 	}
 
+	// TLSPublicKeys returns the TLS public keys for logging in to the account with a
+	// client certificate.
 	async TLSPublicKeys(): Promise<TLSPublicKey[] | null> {
 		const fn: string = "TLSPublicKeys"
 		const paramTypes: string[][] = []
@@ -673,6 +672,9 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as TLSPublicKey[] | null
 	}
 
+	// TLSPublicKeyAdd adds the public key of a certificate, for logging in to the
+	// account as loginAddress. An empty name is replaced with the common name of the
+	// certificate.
 	async TLSPublicKeyAdd(loginAddress: string, name: string, noIMAPPreauth: boolean, certPEM: string): Promise<TLSPublicKey> {
 		const fn: string = "TLSPublicKeyAdd"
 		const paramTypes: string[][] = [["string"],["string"],["bool"],["string"]]
@@ -681,6 +683,8 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as TLSPublicKey
 	}
 
+	// TLSPublicKeyRemove removes a TLS public key, and closes the connections logged
+	// in with it.
 	async TLSPublicKeyRemove(fingerprint: string): Promise<void> {
 		const fn: string = "TLSPublicKeyRemove"
 		const paramTypes: string[][] = [["string"]]
@@ -689,6 +693,8 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
 	}
 
+	// TLSPublicKeyUpdate changes the name, login address and NoIMAPPreauth of the TLS
+	// public key with the fingerprint of pubKey.
 	async TLSPublicKeyUpdate(pubKey: TLSPublicKey): Promise<void> {
 		const fn: string = "TLSPublicKeyUpdate"
 		const paramTypes: string[][] = [["TLSPublicKey"]]
@@ -697,6 +703,8 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as void
 	}
 
+	// LoginAttempts returns recent login attempts of the account, most recent first,
+	// at most limit if above 0.
 	async LoginAttempts(limit: number): Promise<LoginAttempt[] | null> {
 		const fn: string = "LoginAttempts"
 		const paramTypes: string[][] = [["int32"]]
@@ -705,6 +713,8 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as LoginAttempt[] | null
 	}
 
+	// IMAPSave saves the IMAP capabilities, in upper case, that are not offered to
+	// clients of the account.
 	async IMAPSave(capabilitiesDisabled: string[] | null): Promise<void> {
 		const fn: string = "IMAPSave"
 		const paramTypes: string[][] = [["[]","string"]]

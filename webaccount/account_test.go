@@ -378,9 +378,9 @@ func TestAccount(t *testing.T) {
 			t.Fatalf("parsing import response: %v", err)
 		}
 
-		l := importListener{m.Token, make(chan importEvent, 100), make(chan bool)}
+		l := importListener{m.Token, make(chan importEvent, 100), make(chan []byte)}
 		importers.Register <- &l
-		if !<-l.Register {
+		if <-l.Register == nil {
 			t.Fatalf("register failed")
 		}
 		defer func() {
@@ -559,6 +559,34 @@ func TestAccount(t *testing.T) {
 	testExport("mbox", "tar", 2+6) // 2 imported plus 6 default mailboxes (Inbox, Draft, etc)
 	testExport("mbox", "zip", 2+6)
 
+	// Into a new mailbox below an existing one, and below a new one.
+	var nestedZip bytes.Buffer
+	zw = zip.NewWriter(&nestedZip)
+	for _, name := range []string{"Archive/sub.mbox", "new1/new2.mbox"} {
+		zf, err := zw.Create(name)
+		tcheck(t, err, "create zip file")
+		_, err = zf.Write([]byte("From x\nSubject: nested\n\ntest\n"))
+		tcheck(t, err, "write zip file")
+	}
+	err = zw.Close()
+	tcheck(t, err, "close zip")
+	testImportData("nested.zip", nestedZip.Bytes(), 2, "")
+	acc.WithWLock(func() {
+		err := acc.DB.Write(ctxbg, func(tx *bstore.Tx) error {
+			for _, name := range []string{"Archive/sub", "new1/new2"} {
+				mb, err := acc.MailboxFind(tx, name)
+				tcheck(t, err, "find mailbox")
+				parent, err := acc.MailboxFind(tx, path.Dir(name))
+				tcheck(t, err, "find parent mailbox")
+				if mb == nil || parent == nil || mb.ParentID != parent.ID {
+					t.Fatalf("got mailbox %v with parent %v", mb, parent)
+				}
+			}
+			return nil
+		})
+		tcheck(t, err, "check mailboxes")
+	})
+
 	sl := api.SuppressionList(ctx)
 	tcompare(t, len(sl), 0)
 
@@ -672,6 +700,13 @@ func TestAccount(t *testing.T) {
 	badtpk := tpk
 	badtpk.Fingerprint = "bogus"
 	tneedErrorCode(t, "user:error", func() { api.TLSPublicKeyUpdate(ctx, badtpk) })
+	// The login address must be of the account: logging in would be refused.
+	for _, addr := range []string{"disabled@mox.example", "unknown@mox.example", "mjl@unknown.example", "mjl", ""} {
+		badtpk = tpk
+		badtpk.LoginAddress = addr
+		tneedErrorCode(t, "user:error", func() { api.TLSPublicKeyUpdate(ctx, badtpk) })
+		tneedErrorCode(t, "user:error", func() { api.TLSPublicKeyAdd(ctx, addr, "", false, certPEM) })
+	}
 
 	tpkl, err = api.TLSPublicKeys(ctx)
 	tcheck(t, err, "list tls public keys")

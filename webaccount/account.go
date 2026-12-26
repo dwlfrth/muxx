@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -113,32 +112,11 @@ func Handler(cookiePath string, isForwarded bool) func(w http.ResponseWriter, r 
 }
 
 func xcheckf(ctx context.Context, err error, format string, args ...any) {
-	if err == nil {
-		return
-	}
-	// If caller tried saving a config that is invalid, or because of a bad request, cause a user error.
-	if errors.Is(err, mox.ErrConfig) || errors.Is(err, admin.ErrRequest) {
-		xcheckuserf(ctx, err, format, args...)
-	}
-
-	msg := fmt.Sprintf(format, args...)
-	errmsg := fmt.Sprintf("%s: %s", msg, err)
-	pkglog.WithContext(ctx).Errorx(msg, err)
-	code := "server:error"
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		code = "user:error"
-	}
-	panic(&sherpa.Error{Code: code, Message: errmsg})
+	webauth.Checkf(ctx, pkglog, err, format, args...)
 }
 
 func xcheckuserf(ctx context.Context, err error, format string, args ...any) {
-	if err == nil {
-		return
-	}
-	msg := fmt.Sprintf(format, args...)
-	errmsg := fmt.Sprintf("%s: %s", msg, err)
-	pkglog.WithContext(ctx).Errorx(msg, err)
-	panic(&sherpa.Error{Code: "user:error", Message: errmsg})
+	webauth.Checkuserf(ctx, pkglog, err, format, args...)
 }
 
 // Account exports web API functions for the account web interface. All its
@@ -174,10 +152,10 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 			return
 		}
 
-		l := importListener{token, make(chan importEvent, 100), make(chan bool, 1)}
+		l := importListener{token, make(chan importEvent, 100), make(chan []byte, 1)}
 		importers.Register <- &l
-		ok = <-l.Register
-		if !ok {
+		state := <-l.Register
+		if state == nil {
 			http.Error(w, "400 - bad request - unknown token, import may have finished more than a minute ago", http.StatusBadRequest)
 			return
 		}
@@ -188,7 +166,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 		h := w.Header()
 		h.Set("Content-Type", "text/event-stream")
 		h.Set("Cache-Control", "no-cache")
-		_, err := w.Write([]byte(": keepalive\n\n"))
+		_, err := w.Write(state)
 		if err != nil {
 			return
 		}
@@ -222,6 +200,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 	} else if r.URL.Path == "/licenses.txt" {
 		switch r.Method {
 		case "GET", "HEAD":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			mox.LicensesWrite(w)
 		default:
 			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
@@ -285,6 +264,13 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 			r.Body = http.MaxBytesReader(w, r.Body, quota+1024*1024) // Some room for the form around the file.
 		}
 
+		// The HTTP server only removes them for the original request, not for this copy.
+		defer func() {
+			if r.MultipartForm != nil {
+				err := r.MultipartForm.RemoveAll()
+				log.Check(err, "removing temporary files of upload")
+			}
+		}()
 		f, _, err := r.FormFile("file")
 		if err != nil {
 			var maxErr *http.MaxBytesError
@@ -410,10 +396,7 @@ func (Account) Version(ctx context.Context) (version, goos, goarch string) {
 }
 
 // SetPassword saves a new password for the account, invalidating the previous
-// password.
-//
-// Sessions are not interrupted, and will keep working. New login attempts must use
-// the new password.
+// password. Other sessions and connections of the account end.
 //
 // Password must be at least 8 characters.
 //
@@ -424,13 +407,7 @@ func (Account) Version(ctx context.Context) (version, goos, goarch string) {
 // recovery code. All app passwords are removed.
 func (w Account) SetPassword(ctx context.Context, password, code string) {
 	log := pkglog.WithContext(ctx)
-	if len(password) < 8 {
-		panic(&sherpa.Error{Code: "user:error", Message: "password must be at least 8 characters"})
-	}
-
-	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
-	acc, err := store.OpenAccount(log, reqInfo.AccountName, false)
-	xcheckf(ctx, err, "open account")
+	acc := xopenAccount(ctx)
 	defer func() {
 		err := acc.Close()
 		log.Check(err, "closing account")
@@ -440,7 +417,15 @@ func (w Account) SetPassword(ctx context.Context, password, code string) {
 	if accConf.NoCustomPassword {
 		xcheckuserf(ctx, errors.New("custom password not allowed"), "setting password")
 	}
-	xtotpVerify(ctx, w.isForwarded, acc, code)
+	xsetPassword(ctx, w.isForwarded, acc, password, code)
+}
+
+// xsetPassword sets the password, keeping only the current session.
+func xsetPassword(ctx context.Context, isForwarded bool, acc *store.Account, password, code string) {
+	log := pkglog.WithContext(ctx)
+	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
+
+	xtotpVerify(ctx, isForwarded, acc, code)
 
 	// Retrieve session, resetting password invalidates it.
 	ls, err := store.SessionUse(ctx, log, reqInfo.AccountName, reqInfo.SessionToken, "")
@@ -454,33 +439,19 @@ func (w Account) SetPassword(ctx context.Context, password, code string) {
 	xcheckf(ctx, err, "restoring session after password reset")
 }
 
-// GeneratePassword sets a new randomly generated password for the current account.
-// Sessions are not interrupted, and will keep working.
-func (Account) GeneratePassword(ctx context.Context) (password string) {
+// GeneratePassword sets a new randomly generated password for the current
+// account, as SetPassword does, with the same code.
+func (w Account) GeneratePassword(ctx context.Context, code string) (password string) {
 	log := pkglog.WithContext(ctx)
-
-	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
-	acc, err := store.OpenAccount(log, reqInfo.AccountName, false)
-	xcheckf(ctx, err, "open account")
+	acc := xopenAccount(ctx)
 	defer func() {
 		err := acc.Close()
 		log.Check(err, "closing account")
 	}()
 
 	password = mox.GeneratePassword()
-
-	// Retrieve session, resetting password invalidates it.
-	ls, err := store.SessionUse(ctx, log, reqInfo.AccountName, reqInfo.SessionToken, "")
-	xcheckf(ctx, err, "get session")
-
-	err = acc.SetPassword(log, password)
-	xcheckf(ctx, err, "setting password")
-
-	// Session has been invalidated. Add it again.
-	err = store.SessionAddToken(ctx, log, &ls)
-	xcheckf(ctx, err, "restoring session after password reset")
-
-	return
+	xsetPassword(ctx, w.isForwarded, acc, password, code)
+	return password
 }
 
 // Account returns information about the account.
@@ -542,16 +513,7 @@ func (Account) DestinationSave(ctx context.Context, destName string, oldDest, ne
 			xcheckuserf(ctx, errors.New("modified"), "checking stored destination")
 		}
 
-		// Keep fields we manage.
-		newDest.DMARCReports = curDest.DMARCReports
-		newDest.HostTLSReports = curDest.HostTLSReports
-		newDest.DomainTLSReports = curDest.DomainTLSReports
-
-		// Make copy of reference values.
-		nd := map[string]config.Destination{}
-		maps.Copy(nd, conf.Destinations)
-		nd[destName] = newDest
-		conf.Destinations = nd
+		conf.Destinations[destName] = newDest
 	})
 	xcheckf(ctx, err, "saving destination")
 }
@@ -627,23 +589,31 @@ func (Account) OutgoingWebhookSave(ctx context.Context, url, authorization strin
 // authorization. If the HTTP request is made this call will succeed also for
 // non-2xx HTTP status codes.
 func (Account) OutgoingWebhookTest(ctx context.Context, urlStr, authorization string, data webhook.Outgoing) (code int, response string, errmsg string) {
+	return xwebhookTest(ctx, urlStr, authorization, data)
+}
+
+func xwebhookTest(ctx context.Context, urlStr, authorization string, data any) (code int, response string, errmsg string) {
 	log := pkglog.WithContext(ctx)
 
-	xvalidURL(ctx, urlStr)
-	log.Debug("making webhook test call for outgoing message", slog.String("url", urlStr))
+	u, err := url.Parse(urlStr)
+	xcheckuserf(ctx, err, "parsing url")
+	if u.Scheme != "http" && u.Scheme != "https" {
+		xcheckuserf(ctx, errors.New("scheme must be http or https"), "parsing url")
+	}
 
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetIndent("", "\t")
 	enc.SetEscapeHTML(false)
-	err := enc.Encode(data)
-	xcheckf(ctx, err, "encoding outgoing webhook data")
+	err = enc.Encode(data)
+	xcheckf(ctx, err, "encoding webhook data")
 
 	code, response, err = queue.HookPost(ctx, log, 1, 1, urlStr, authorization, b.String())
 	if err != nil {
 		errmsg = err.Error()
 	}
-	log.Debugx("result for webhook test call for outgoing message", err, slog.Int("code", code), slog.String("response", response))
+	// Only the host: the rest of the URL can hold credentials.
+	log.Debugx("result for webhook test call", err, slog.String("host", u.Host), slog.Int("code", code))
 	return code, response, errmsg
 }
 
@@ -662,35 +632,11 @@ func (Account) IncomingWebhookSave(ctx context.Context, url, authorization strin
 	xcheckf(ctx, err, "saving account incoming webhook")
 }
 
-func xvalidURL(ctx context.Context, s string) {
-	u, err := url.Parse(s)
-	xcheckuserf(ctx, err, "parsing url")
-	if u.Scheme != "http" && u.Scheme != "https" {
-		xcheckuserf(ctx, errors.New("scheme must be http or https"), "parsing url")
-	}
-}
-
 // IncomingWebhookTest makes a test webhook HTTP delivery request to urlStr,
 // with optional authorization header. If the HTTP call is made, this function
 // returns non-error regardless of HTTP status code.
 func (Account) IncomingWebhookTest(ctx context.Context, urlStr, authorization string, data webhook.Incoming) (code int, response string, errmsg string) {
-	log := pkglog.WithContext(ctx)
-
-	xvalidURL(ctx, urlStr)
-	log.Debug("making webhook test call for incoming message", slog.String("url", urlStr))
-
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "\t")
-	err := enc.Encode(data)
-	xcheckf(ctx, err, "encoding incoming webhook data")
-	code, response, err = queue.HookPost(ctx, log, 1, 1, urlStr, authorization, b.String())
-	if err != nil {
-		errmsg = err.Error()
-	}
-	log.Debugx("result for webhook test call for incoming message", err, slog.Int("code", code), slog.String("response", response))
-	return code, response, errmsg
+	return xwebhookTest(ctx, urlStr, authorization, data)
 }
 
 // FromIDLoginAddressesSave saves new login addresses to enable unique SMTP
@@ -801,11 +747,16 @@ func (Account) IntroboxSave(ctx context.Context, mailbox string) {
 	})
 }
 
+// TLSPublicKeys returns the TLS public keys for logging in to the account with a
+// client certificate.
 func (Account) TLSPublicKeys(ctx context.Context) ([]store.TLSPublicKey, error) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	return store.TLSPublicKeyList(ctx, reqInfo.AccountName)
 }
 
+// TLSPublicKeyAdd adds the public key of a certificate, for logging in to the
+// account as loginAddress. An empty name is replaced with the common name of the
+// certificate.
 func (Account) TLSPublicKeyAdd(ctx context.Context, loginAddress, name string, noIMAPPreauth bool, certPEM string) (store.TLSPublicKey, error) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 
@@ -819,6 +770,8 @@ func (Account) TLSPublicKeyAdd(ctx context.Context, loginAddress, name string, n
 		err = errors.New("only single pem block allowed")
 	}
 	xcheckuserf(ctx, err, "parsing pem file")
+
+	xcheckLoginAddress(ctx, loginAddress)
 
 	tpk, err := store.ParseTLSPublicKeyCert(block.Bytes)
 	xcheckuserf(ctx, err, "parsing certificate")
@@ -837,6 +790,22 @@ func (Account) TLSPublicKeyAdd(ctx context.Context, loginAddress, name string, n
 	return tpk, nil
 }
 
+// xcheckLoginAddress fails with a user error if address is not of the account:
+// logging in with it would be refused.
+func xcheckLoginAddress(ctx context.Context, address string) {
+	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
+	addr, err := smtp.ParseAddress(address)
+	xcheckuserf(ctx, err, "parsing login address")
+	if addr.String() != address {
+		xcheckuserf(ctx, fmt.Errorf("must be written as %q", addr.String()), "checking login address")
+	}
+	accName, _, _, _, err := mox.LookupAddress(addr.Localpart, addr.Domain, false, false, false)
+	if err == nil && accName != reqInfo.AccountName {
+		err = mox.ErrAddressNotFound
+	}
+	xcheckuserf(ctx, err, "looking up login address")
+}
+
 func xtlspublickey(ctx context.Context, account string, fingerprint string) store.TLSPublicKey {
 	tpk, err := store.TLSPublicKeyGet(ctx, fingerprint)
 	if err == nil && tpk.Account != account {
@@ -849,35 +818,30 @@ func xtlspublickey(ctx context.Context, account string, fingerprint string) stor
 	return tpk
 }
 
+// TLSPublicKeyRemove removes a TLS public key, and closes the connections logged
+// in with it.
 func (Account) TLSPublicKeyRemove(ctx context.Context, fingerprint string) error {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	xtlspublickey(ctx, reqInfo.AccountName, fingerprint)
 	return store.TLSPublicKeyRemove(ctx, fingerprint)
 }
 
+// TLSPublicKeyUpdate changes the name, login address and NoIMAPPreauth of the TLS
+// public key with the fingerprint of pubKey.
 func (Account) TLSPublicKeyUpdate(ctx context.Context, pubKey store.TLSPublicKey) error {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	tpk := xtlspublickey(ctx, reqInfo.AccountName, pubKey.Fingerprint)
-	log := pkglog.WithContext(ctx)
-	acc, _, _, err := store.OpenEmail(log, pubKey.LoginAddress, false)
-	if err == nil && acc.Name != reqInfo.AccountName {
-		err = store.ErrUnknownCredentials
-	}
-	if acc != nil {
-		xerr := acc.Close()
-		log.Check(xerr, "close account")
-	}
-	if err == store.ErrUnknownCredentials {
-		xcheckuserf(ctx, errors.New("unknown address"), "looking up address")
-	}
+	xcheckLoginAddress(ctx, pubKey.LoginAddress)
 	tpk.Name = pubKey.Name
 	tpk.LoginAddress = pubKey.LoginAddress
 	tpk.NoIMAPPreauth = pubKey.NoIMAPPreauth
-	err = store.TLSPublicKeyUpdate(ctx, &tpk)
+	err := store.TLSPublicKeyUpdate(ctx, &tpk)
 	xcheckf(ctx, err, "updating tls public key")
 	return nil
 }
 
+// LoginAttempts returns recent login attempts of the account, most recent first,
+// at most limit if above 0.
 func (Account) LoginAttempts(ctx context.Context, limit int) []store.LoginAttempt {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	l, err := store.LoginAttemptList(ctx, reqInfo.AccountName, limit)
@@ -885,6 +849,8 @@ func (Account) LoginAttempts(ctx context.Context, limit int) []store.LoginAttemp
 	return l
 }
 
+// IMAPSave saves the IMAP capabilities, in upper case, that are not offered to
+// clients of the account.
 func (Account) IMAPSave(ctx context.Context, capabilitiesDisabled []string) {
 	// Basic check for capabilities.
 	for _, s := range capabilitiesDisabled {

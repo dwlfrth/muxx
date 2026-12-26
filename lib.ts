@@ -1,6 +1,6 @@
 // Javascript is generated from typescript, do not modify generated javascript because changes will be overwritten.
 
-export {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders, oidcCSRFTokenTake, oidcCodeStep, oidcCodeStepEnd}
+export {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders, oidcCSRFTokenTake, loginForm, popup, popupStyled, localStorageGet, localStorageRemove, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, parseDuration, formatDuration, randomPassword, routePages}
 
 type ElemArg = string | String | Element | Function | {_class: string[]} | {_attrs: {[k: string]: string}} | {_styles: {[k: string]: string | number}} | {_props: {[k: string]: any}} | {root: HTMLElement} | ElemArg[]
 
@@ -306,4 +306,400 @@ const oidcCSRFTokenTake = (kind: string): string | undefined => {
 		console.log('saving csrf token in localStorage', err)
 	}
 	return i < 0 ? undefined : v.substring(i + 1)
+}
+
+const errmsg = (err: unknown) => ''+((err as any).message || '(no error message)')
+
+const localStorageGet = (k: string): string | null => {
+	try {
+		return window.localStorage.getItem(k)
+	} catch (err) {
+		return null
+	}
+}
+
+const localStorageRemove = (k: string) => {
+	try {
+		return window.localStorage.removeItem(k)
+	} catch (err) {
+	}
+}
+
+// The login functions of the API of each web interface.
+interface loginClient {
+	LoginOIDCEnabled: () => Promise<boolean>
+	LoginPrep: () => Promise<string>
+	Login: (loginToken: string, username: string, password: string, code: string) => Promise<string>
+}
+
+const popupStyle = {backgroundColor: 'white', borderRadius: '.25em', padding: '1em', boxShadow: '0 0 20px rgba(0, 0, 0, 0.1)', border: '1px solid #ddd', maxWidth: '95vw', overflowX: 'auto', maxHeight: '95vh', overflowY: 'auto'}
+
+const loginStyles = {
+	overlay: style({position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: '#eee', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: '1', animation: 'fadein .15s ease-in'}) as ElemArg,
+	reason: style({marginBottom: '2ex', textAlign: 'center'}) as ElemArg,
+	popup: style({...popupStyle, marginBottom: '20vh'}) as ElemArg,
+}
+
+// loginForm covers the page with a login form until the user has logged in, and
+// returns the CSRF token, also kept in the local storage. Kind is "webmail",
+// "webaccount" or "webadmin". Webadmin takes an empty username, for the admin
+// password.
+const loginForm = (kind: string, title: string, client: loginClient, reason: string, styles = loginStyles): Promise<string> => {
+	return new Promise<string>((resolve: (v: string) => void, _) => {
+		const origFocus = document.activeElement
+		const isAdmin = kind === 'webadmin'
+		let reasonElem: HTMLElement
+		let fieldset: HTMLFieldSetElement
+		let autosize: HTMLElement
+		let username: HTMLInputElement
+		let password: HTMLInputElement
+		let code: HTMLInputElement
+		let codeLabel: HTMLElement
+		let codeStep = false // Completing a login through single sign-on with the code.
+		let sso: HTMLElement
+		const root = dom.div(
+			styles.overlay,
+			dom.div(
+				style({display: 'flex', flexDirection: 'column', alignItems: 'center'}),
+				reasonElem=reason ? dom.div(styles.reason, reason) : dom.div(),
+				dom.div(
+					styles.popup,
+					dom.form(
+						async function submit(e: SubmitEvent) {
+							e.preventDefault()
+							e.stopPropagation()
+
+							reasonElem.remove()
+
+							try {
+								fieldset.disabled = true
+								const loginToken = await client.LoginPrep()
+								const token = await client.Login(loginToken, codeStep ? '' : username.value, codeStep ? '' : password.value, code.value)
+								// Taking also removes the cookie with the same token.
+								const address = codeStep ? oidcCSRFTokenTake(kind) || '' : username.value
+								try {
+									window.localStorage.setItem(kind + 'csrftoken', token)
+									if (kind === 'webaccount') {
+										window.localStorage.setItem('webaccountaddress', address)
+									}
+								} catch (err) {
+									console.log('saving csrf token in localStorage', err)
+								}
+								if (codeStep) {
+									oidcCodeStepEnd()
+								}
+								root.remove()
+								if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
+									origFocus.focus()
+								}
+								resolve(token)
+							} catch (err) {
+								if (codeStep && (err as {code?: string}).code === 'user:oidcExpired') {
+									window.alert('Error: ' + errmsg(err))
+									oidcCodeStepEnd()
+									window.location.reload()
+									return
+								}
+								if ((err as {code?: string}).code === 'user:totpRequired') {
+									codeLabel.style.display = 'block'
+									code.required = true
+									code.focus()
+									return
+								}
+								console.log('login error', err)
+								window.alert('Error: ' + errmsg(err))
+							} finally {
+								fieldset.disabled = false
+							}
+						},
+						fieldset=dom.fieldset(
+							dom.h1(title),
+							dom.label(
+								style({display: 'block', marginBottom: '2ex'}),
+								dom.div(isAdmin ? 'Email address of an account with admin rights' : 'Email address', style({marginBottom: '.5ex'})),
+								autosize=dom.span(dom._class('autosize'),
+									username=dom.input(
+										isAdmin ? [] : attr.required(''),
+										attr.autocomplete('email'),
+										attr.placeholder(isAdmin ? 'empty for the admin password' : 'jane@example.org'),
+										function change() { autosize.dataset.value = username.value },
+										function input() { autosize.dataset.value = username.value },
+									),
+								),
+							),
+							dom.label(
+								style({display: 'block', marginBottom: '2ex'}),
+								dom.div('Password', style({marginBottom: '.5ex'})),
+								password=dom.input(attr.type('password'), attr.autocomplete('current-password'), attr.required('')),
+							),
+							codeLabel=dom.label(
+								style({display: 'none', marginBottom: '2ex'}),
+								dom.div('Two-factor authentication code, or a recovery code', style({marginBottom: '.5ex'})),
+								code=dom.input(attr.autocomplete('one-time-code')),
+							),
+							dom.div(
+								style({textAlign: 'center'}),
+								dom.submitbutton('Login'),
+							),
+							sso=dom.div(
+								style({textAlign: 'center', marginTop: '1ex', display: 'none'}),
+								dom.a(attr.href('oidc/login'), 'Log in with single sign-on'),
+							),
+						),
+					)
+				)
+			)
+		)
+		document.body.appendChild(root)
+		client.LoginOIDCEnabled().then(ok => { if (ok) { sso.style.display = '' } }, err => console.log('checking single sign-on', err))
+		codeStep = oidcCodeStep(username, password, code)
+		if (codeStep) {
+			code.focus()
+		} else {
+			username.focus()
+		}
+	})
+}
+
+// popupStyled shows kids in a centered div on top of a transparent overlay on top of
+// the window. Clicking the overlay or hitting Escape closes the popup. Returns a
+// function that removes the popup. Closed is called once, before it is removed.
+const popupStyled = (overlay: ElemArg, content: ElemArg, closed: () => void, ...kids: ElemArg[]) => {
+	const origFocus = document.activeElement
+	const close = () => {
+		if (!root.parentNode) {
+			return
+		}
+		closed()
+		root.remove()
+		if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
+			origFocus.focus()
+		}
+	}
+	let contentElem: HTMLElement
+	const root = dom.div(
+		overlay,
+		function keydown(e: KeyboardEvent) {
+			if (e.key === 'Escape') {
+				e.stopPropagation()
+				close()
+			}
+		},
+		function click(e: MouseEvent) {
+			e.stopPropagation()
+			close()
+		},
+		contentElem=dom.div(
+			attr.tabindex('0'),
+			content,
+			function click(e: MouseEvent) {
+				e.stopPropagation()
+			},
+			kids,
+		)
+	)
+	document.body.appendChild(root)
+	contentElem.focus()
+	return close
+}
+
+// The functions below are for the account and admin pages.
+
+// popup is popupStyled with a white background. Scrollbars are automatically added.
+const popup = (...kids: ElemArg[]) => popupStyled(
+	style({position: 'fixed', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0, 0, 0, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: '1'}),
+	style(popupStyle),
+	() => {},
+	...kids,
+)
+
+// check disables elem until p is done, and shows an alert if it fails.
+const check = async <T>(elem: {disabled: boolean}, p: Promise<T>): Promise<T> => {
+	try {
+		elem.disabled = true
+		return await p
+	} catch (err) {
+		console.log({err})
+		window.alert('Error: ' + errmsg(err))
+		throw err
+	} finally {
+		elem.disabled = false
+	}
+}
+
+// When white-space is relevant, e.g. for email addresses (e.g. "  "@example.org).
+const prewrap = (...l: string[]) => dom.span(style({whiteSpace: 'pre-wrap'}), l)
+
+type Crumb = {text: string, path: string} | string
+
+const crumblink = (text: string, path: string) => {
+	return {
+		text: text,
+		path: path
+	}
+}
+
+// pageHeader returns the links to the pages above the current one, as title, and a
+// logout button. It also sets the window title.
+const pageHeader = (kind: string, version: string, client: {Logout: () => Promise<void>}, user: ElemArg, l: Crumb[]) => {
+	const crumbs = l.map(e => typeof e === 'string' ? {text: productTitled(e, version), path: ''} : {text: productTitled(e.text, version), path: e.path})
+	document.title = crumbs.map(e => e.text).join(' - ')
+
+	return [
+		dom.div(
+			style({float: 'right'}),
+			user,
+			' ',
+			dom.clickbutton('Logout', attr.title('Logout, invalidating this session.'), async function click(e: MouseEvent) {
+				const b = e.target! as HTMLButtonElement
+				try {
+					b.disabled = true
+					await client.Logout()
+				} catch (err) {
+					console.log('logout', err)
+					window.alert('Error: ' + errmsg(err))
+				} finally {
+					b.disabled = false
+				}
+
+				localStorageRemove(kind + 'address')
+				localStorageRemove(kind + 'csrftoken')
+				// Reload so all state is cleared from memory.
+				window.location.reload()
+			}),
+		),
+		dom.h1(crumbs.map((e, index) => [index === 0 ? [] : ' / ', e.path ? dom.a(e.text, attr.href(e.path)) : prewrap(e.text)])),
+		dom.br()
+	]
+}
+
+const pageFooter = (version: string, goos: string, goarch: string) =>
+	dom.div(
+		style({marginTop: '6ex', opacity: 0.75}),
+		productName(version) === 'mox' ? [dom.a(attr.href('https://www.xmox.nl'), attr.rel('noopener noreferrer'), 'mox'), ' '] : [],
+		version, ' ',
+		goos, '/', goarch,
+		', ', dom.a(attr.href('licenses.txt'), 'licenses')
+	)
+
+const second = 1000*1000*1000
+const minute = 60*second
+const hour = 60*minute
+const day = 24*hour
+const week = 7*day
+
+// parseDuration parses a whole number with a unit, e.g. "3d", into nanoseconds, as
+// used by Go. An empty string is 0.
+const parseDuration = (s: string) => {
+	if (!s) { return 0 }
+	const m = s.match(/^([0-9]+)([wdhms])$/)
+	if (!m) {
+		throw new Error('bad duration "'+s+'", expected a whole number and a unit, e.g. "3d"')
+	}
+	return parseInt(m[1])*{w: week, d: day, h: hour, m: minute, s: second}[m[2] as 'w'|'d'|'h'|'m'|'s']
+}
+
+// formatDuration is the reverse of parseDuration. With goDuration, only units that Go
+// parses are used, not weeks and days.
+const formatDuration = (v: number, goDuration?: boolean) => {
+	if (v === 0) {
+		return ''
+	}
+	const is = (period: number) => v > 0 && Math.round(v/period) === v/period
+	const format = (period: number, s: string) => ''+(v/period)+s
+	if (!goDuration && is(week)) { return format(week, 'w') }
+	if (!goDuration && is(day)) { return format(day, 'd') }
+	if (is(hour)) { return format(hour, 'h') }
+	if (is(minute)) { return format(minute, 'm') }
+	return format(second, 's')
+}
+
+// randomPassword returns a password of 12 random characters.
+const randomPassword = () => {
+	const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_;:,<.>/'
+	const b = new Uint8Array(1)
+	let s = ''
+	while (s.length < 12) {
+		self.crypto.getRandomValues(b)
+		// Values past the last multiple of the length would make the first characters more likely.
+		if (b[0] < 256 - 256%chars.length) {
+			s += chars[b[0]%chars.length]
+		}
+	}
+	return s
+}
+
+const domainName = (d: {ASCII: string, Unicode: string}) => d.Unicode || d.ASCII
+
+const domainString = (d: {ASCII: string, Unicode: string}) => d.Unicode ? d.Unicode+" ("+d.ASCII+")" : d.ASCII
+
+const box = (color: string, ...l: ElemArg[]) => [
+	dom.div(
+		style({
+			display: 'inline-block',
+			padding: '.125em .25em',
+			backgroundColor: color,
+			borderRadius: '3px',
+			margin: '.5ex 0',
+		}),
+		l,
+	),
+	dom.br(),
+]
+
+const formatQuotaSize = (v: number) => {
+	if (v === 0) {
+		return '0'
+	}
+	const m = 1024*1024
+	const g = m*1024
+	const t = g*1024
+	if (Math.floor(v/t)*t === v) {
+		return ''+(v/t)+'t'
+	} else if (Math.floor(v/g)*g === v) {
+		return ''+(v/g)+'g'
+	} else if (Math.floor(v/m)*m === v) {
+		return ''+(v/m)+'m'
+	}
+	return ''+v
+}
+
+// routePages shows the page for the hash in the URL in elem, now and when it changes.
+// Render gets the parts of the hash between slashes, decoded.
+const routePages = (elem: HTMLElement, render: (t: string[]) => Promise<HTMLElement>) => {
+	let curhash: string | undefined // Of the page shown.
+	let last = 0 // Only the last page asked for is shown: an earlier one can be done later.
+
+	const hashChange = async () => {
+		const hash = window.location.hash
+		if (curhash === hash) {
+			last++
+			elem.classList.remove('loading')
+			return
+		}
+		const n = ++last
+		elem.classList.add('loading')
+		try {
+			const root = await render(hash.replace(/^#/, '').split('/').map(decodeURIComponent))
+			if (n !== last) {
+				return
+			}
+			if ((window as any).moxBeforeDisplay) {
+				(window as any).moxBeforeDisplay(root)
+			}
+			dom._kids(elem, root)
+			curhash = hash
+		} catch (err) {
+			console.log({err})
+			if (n !== last) {
+				return
+			}
+			window.alert('Error: ' + errmsg(err))
+			// Back to the page still shown, or to the start page if there is none yet.
+			window.location.hash = curhash || ''
+		}
+		elem.classList.remove('loading')
+	}
+	window.addEventListener('hashchange', hashChange)
+	hashChange()
 }

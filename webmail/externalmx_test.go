@@ -34,7 +34,7 @@ func TestExternalMXAlias(t *testing.T) {
 	mox.MustLoadConfig(true, false)
 
 	// Domain with only aliases: mjl is a member of team, not of others.
-	err = admin.ConfigSave(ctxbg, func(c *config.Dynamic) {
+	err = admin.ConfigSave(ctxbg, func(c *config.Dynamic) error {
 		c.Domains["externalmx.example"] = config.Domain{
 			ExternalMX: true,
 			Aliases: map[string]config.Alias{
@@ -42,6 +42,7 @@ func TestExternalMXAlias(t *testing.T) {
 				"others": {Addresses: []string{"other@mox.example"}, AllowMsgFrom: true},
 			},
 		}
+		return nil
 	})
 	tcheck(t, err, "adding external mx domain")
 

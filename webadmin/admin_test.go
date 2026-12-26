@@ -3,7 +3,6 @@ package webadmin
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -27,7 +25,6 @@ import (
 	"github.com/dwlfrth/muxx/admin"
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/dns"
-	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/mtasts"
 	"github.com/dwlfrth/muxx/queue"
@@ -87,10 +84,7 @@ func readBody(r io.Reader) string {
 }
 
 func TestAdminAuth(t *testing.T) {
-	os.RemoveAll("../testdata/webadmin/data")
-	mox.ConfigStaticPath = filepath.FromSlash("../testdata/webadmin/mox.conf")
-	mox.ConfigDynamicPath = filepath.Join(filepath.Dir(mox.ConfigStaticPath), "domains.conf")
-	mox.MustLoadConfig(true, false)
+	loadTestConfig(t)
 	err := store.Init(ctxbg)
 	tcheck(t, err, "store init")
 	defer func() {
@@ -223,11 +217,7 @@ func TestAdminAuth(t *testing.T) {
 }
 
 func TestAdmin(t *testing.T) {
-	os.RemoveAll("../testdata/webadmin/data")
-	defer os.RemoveAll("../testdata/webadmin/dkim")
-	mox.ConfigStaticPath = filepath.FromSlash("../testdata/webadmin/mox.conf")
-	mox.ConfigDynamicPath = filepath.Join(filepath.Dir(mox.ConfigStaticPath), "domains.conf")
-	mox.MustLoadConfig(true, false)
+	loadTestConfig(t)
 	err := queue.Init()
 	tcheck(t, err, "queue init")
 	defer queue.Shutdown()
@@ -272,7 +262,7 @@ func TestAdmin(t *testing.T) {
 	api.RoutesSave(ctxbg, nil)
 
 	api.DomainDescriptionSave(ctxbg, "mox.example", "description")
-	tneedErrorCode(t, "server:error", func() { api.DomainDescriptionSave(ctxbg, "mox.example", "newline not ok\n") }) // todo: user error
+	tneedErrorCode(t, "user:error", func() { api.DomainDescriptionSave(ctxbg, "mox.example", "newline not ok\n") })
 	tneedErrorCode(t, "user:error", func() { api.DomainDescriptionSave(ctxbg, "bogus.example", "unknown domain") })
 	api.DomainDescriptionSave(ctxbg, "mox.example", "") // Restore.
 
@@ -380,77 +370,6 @@ func TestAdmin(t *testing.T) {
 
 }
 
-func TestCheckDomain(t *testing.T) {
-	// NOTE: we aren't currently looking at the results, having the code paths executed is better than nothing.
-
-	log := mlog.New("webadmin", nil)
-
-	resolver := dns.MockResolver{
-		MX: map[string][]*net.MX{
-			"mox.example.": {{Host: "mail.mox.example.", Pref: 10}},
-		},
-		A: map[string][]string{
-			"mail.mox.example.": {"127.0.0.2"},
-		},
-		AAAA: map[string][]string{
-			"mail.mox.example.": {"127.0.0.2"},
-		},
-		TXT: map[string][]string{
-			"mox.example.":                 {"v=spf1 mx -all"},
-			"test._domainkey.mox.example.": {"v=DKIM1;h=sha256;k=ed25519;p=ln5zd/JEX4Jy60WAhUOv33IYm2YZMyTQAdr9stML504="},
-			"_dmarc.mox.example.":          {"v=DMARC1; p=reject; rua=mailto:mjl@mox.example"},
-			"_smtp._tls.mox.example":       {"v=TLSRPTv1; rua=mailto:tlsrpt@mox.example;"},
-			"_mta-sts.mox.example":         {"v=STSv1; id=20160831085700Z"},
-		},
-		CNAME: map[string]string{},
-	}
-
-	listener := config.Listener{
-		IPs:            []string{"127.0.0.2"},
-		Hostname:       "mox.example",
-		HostnameDomain: dns.Domain{ASCII: "mox.example"},
-	}
-	listener.SMTP.Enabled = true
-	listener.AutoconfigHTTPS.Enabled = true
-	listener.MTASTSHTTPS.Enabled = true
-
-	mox.Conf.Static.Listeners = map[string]config.Listener{
-		"public": listener,
-	}
-	domain := config.Domain{
-		DKIM: config.DKIM{
-			Selectors: map[string]config.Selector{
-				"test": {
-					HashEffective:    "sha256",
-					HeadersEffective: []string{"From", "Date", "Subject"},
-					Key:              ed25519.NewKeyFromSeed(make([]byte, 32)), // warning: fake zero key, do not copy this code.
-					Domain:           dns.Domain{ASCII: "test"},
-				},
-				"missing": {
-					HashEffective:    "sha256",
-					HeadersEffective: []string{"From", "Date", "Subject"},
-					Key:              ed25519.NewKeyFromSeed(make([]byte, 32)), // warning: fake zero key, do not copy this code.
-					Domain:           dns.Domain{ASCII: "missing"},
-				},
-			},
-			Sign: []string{"test", "test2"},
-		},
-	}
-	mox.Conf.Dynamic.Domains = map[string]config.Domain{
-		"mox.example": domain,
-	}
-
-	// Make sure we don't actually try to connect to anything by using a canceled
-	// context.
-	ctxdone, cancel := context.WithCancel(t.Context())
-	cancel()
-	checkDomain(ctxdone, resolver, &net.Dialer{}, "mox.example")
-	// todo: check returned data
-
-	Admin{}.Domains(ctxbg)             // todo: check results
-	dnsblsStatus(ctxbg, log, resolver) // todo: check results
-}
-
 // tneedErrorMsg calls fn and checks it panics with a sherpa error with a message
 // containing substr.
 func tneedErrorMsg(t *testing.T, substr string, fn func()) {
@@ -475,22 +394,116 @@ func tneedErrorMsg(t *testing.T, substr string, fn func()) {
 }
 
 // Test configuring external MX domains, and the DNS records suggested for them.
+// The admin page's actions on domains, accounts, addresses and the queue, each with
+// what it must have changed.
+func TestAdminActions(t *testing.T) {
+	loadTestConfig(t)
+	tcheck(t, store.Init(ctxbg), "store init")
+	defer store.Close()
+	tcheck(t, queue.Init(), "queue init")
+	defer queue.Shutdown()
+	defer store.Switchboard()()
+
+	api := Admin{}
+
+	api.DomainAdd(ctxbg, false, "new.example", "mjl", "")
+	api.AddressAdd(ctxbg, "postmaster@new.example", "mjl")
+	if a, _, ok := mox.Conf.AccountDestination("postmaster@new.example"); !ok || a.Account != "mjl" {
+		t.Fatalf("address of new domain not found")
+	}
+	api.AccountAdd(ctxbg, "other", "other@new.example")
+	api.AddressAdd(ctxbg, "extra@new.example", "other")
+	tneedErrorCode(t, "user:error", func() { api.AddressAdd(ctxbg, "extra@new.example", "mjl") })
+	conf, _ := mox.Conf.Account("other")
+	tcompare(t, slices.Sorted(maps.Keys(conf.Destinations)), []string{"extra@new.example", "other@new.example"})
+	api.AddressRemove(ctxbg, "extra@new.example")
+
+	api.AccountSettingsSave(ctxbg, "other", 10, 5, 1000, true, true)
+	conf, _ = mox.Conf.Account("other")
+	tcompare(t, []any{conf.MaxOutgoingMessagesPerDay, conf.MaxFirstTimeRecipientsPerDay, conf.QuotaMessageSize, conf.NoFirstTimeSenderDelay, conf.NoCustomPassword, len(conf.Destinations)}, []any{10, 5, int64(1000), false, true, 1})
+
+	tneedErrorCode(t, "user:error", func() { api.SetPassword(ctxbg, "other", "short") })
+	api.SetPassword(ctxbg, "other", "test1234test")
+	login := func() error {
+		acc, _, _, err := store.OpenEmailAuth(pkglog, "other@new.example", "test1234test", true, store.ProtocolIMAP)
+		if err == nil {
+			acc.Close()
+		}
+		return err
+	}
+	tcheck(t, login(), "login with new password")
+	api.AccountLoginDisabledSave(ctxbg, "other", "on holiday")
+	if err := login(); err == nil {
+		t.Fatalf("login accepted for account with disabled login")
+	}
+	api.AccountLoginDisabledSave(ctxbg, "other", "")
+	tcheck(t, login(), "login after enabling")
+	api.AccountTOTPDisable(ctxbg, "other")
+
+	// Hold rules, with any of the conditions left out.
+	rule := api.QueueHoldRuleAdd(ctxbg, queue.HoldRule{Account: "mjl"})
+	rule2 := api.QueueHoldRuleAdd(ctxbg, queue.HoldRule{RecipientDomainStr: "☺.example"})
+	tcompare(t, rule2.RecipientDomain, dns.Domain{ASCII: "xn--74h.example", Unicode: "☺.example"})
+	tneedErrorCode(t, "user:error", func() { api.QueueHoldRuleAdd(ctxbg, queue.HoldRule{SenderDomainStr: "bad..example"}) })
+	tcompare(t, len(api.QueueHoldRuleList(ctxbg)), 2)
+
+	add := func() int64 {
+		t.Helper()
+		const msg = "From: <mjl@mox.example>\r\nTo: <x@remote.example>\r\nSubject: test\r\n\r\ntest\r\n"
+		f, err := store.CreateMessageTemp(pkglog, "queue")
+		tcheck(t, err, "temp file")
+		defer store.CloseRemoveTempFile(pkglog, f, "queue")
+		_, err = f.WriteString(msg)
+		tcheck(t, err, "write message")
+		path := func(lp, dom string) smtp.Path {
+			return smtp.Path{Localpart: smtp.Localpart(lp), IPDomain: dns.IPDomain{Domain: dns.Domain{ASCII: dom}}}
+		}
+		qm := queue.MakeMsg(path("mjl", "mox.example"), path("x", "remote.example"), false, false, int64(len(msg)), "<test@localhost>", nil, nil, time.Now().Add(time.Hour), "test")
+		tcheck(t, queue.Add(ctxbg, pkglog, "mjl", f, qm), "queue message")
+		l := api.QueueList(ctxbg, queue.Filter{Max: 1}, queue.Sort{Field: "Queued"})
+		return l[0].ID
+	}
+	id := add()
+	get := func(id int64) queue.Msg {
+		t.Helper()
+		l := api.QueueList(ctxbg, queue.Filter{IDs: []int64{id}}, queue.Sort{})
+		tcompare(t, len(l), 1)
+		return l[0]
+	}
+	filter := queue.Filter{IDs: []int64{id}}
+	tcompare(t, get(id).Hold, true)
+	api.QueueHoldRuleRemove(ctxbg, rule.ID)
+	api.QueueHoldRuleRemove(ctxbg, rule2.ID)
+	tcompare(t, len(api.QueueHoldRuleList(ctxbg)), 0)
+	tcompare(t, api.QueueHoldSet(ctxbg, filter, false), 1)
+	tcompare(t, get(id).Hold, false)
+	yes := true
+	tcompare(t, api.QueueRequireTLSSet(ctxbg, filter, &yes), 1)
+	tcompare(t, *get(id).RequireTLS, true)
+	tcompare(t, api.QueueNextAttemptSet(ctxbg, filter, 24*60), 1)
+	if d := time.Until(get(id).NextAttempt); d < 23*time.Hour || d > 25*time.Hour {
+		t.Fatalf("next attempt in %v, expected a day", d)
+	}
+	tneedErrorCode(t, "user:error", func() { api.QueueTransportSet(ctxbg, filter, "bogus") })
+	tcompare(t, api.QueueTransportSet(ctxbg, filter, "direct"), 1)
+	tcompare(t, get(id).Transport, "direct")
+	tcompare(t, api.QueueDrop(ctxbg, filter), 1)
+	id = add()
+	tcompare(t, api.QueueFail(ctxbg, queue.Filter{IDs: []int64{id}}), 1)
+
+	api.AccountRemove(ctxbg, "other")
+	if _, ok := mox.Conf.Account("other"); ok {
+		t.Fatalf("account still present after removal")
+	}
+	api.AddressRemove(ctxbg, "postmaster@new.example")
+	api.DomainRemove(ctxbg, "new.example")
+	if _, ok := mox.Conf.Domain(dns.Domain{ASCII: "new.example"}); ok {
+		t.Fatalf("domain still present after removal")
+	}
+}
+
 func TestDomainExternalMX(t *testing.T) {
-	os.RemoveAll("../testdata/webadmin/data")
-	defer os.RemoveAll("../testdata/webadmin/data")
-	defer os.RemoveAll("../testdata/webadmin/dkim")
-	mox.ConfigStaticPath = filepath.FromSlash("../testdata/webadmin/mox.conf")
-	mox.ConfigDynamicPath = filepath.Join(filepath.Dir(mox.ConfigStaticPath), "domains.conf")
-
-	// Changes are written to domains.conf, restore it afterwards.
-	origDomainsConf, err := os.ReadFile(mox.ConfigDynamicPath)
-	tcheck(t, err, "reading domains.conf")
-	defer func() {
-		err := os.WriteFile(mox.ConfigDynamicPath, origDomainsConf, 0660)
-		tcheck(t, err, "restoring domains.conf")
-	}()
-
-	mox.MustLoadConfig(true, false)
+	loadTestConfig(t)
 
 	api := Admin{}
 

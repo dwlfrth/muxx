@@ -113,6 +113,7 @@ type SendRequest struct {
 
 	// Additional custom headers to include in outgoing message. Optional.
 	// Unless a User-Agent or X-Mailer header is present, a User-Agent is added.
+	// Headers set through other fields, such as From, are refused.
 	Headers [][2]string
 
 	// Alternative files are added as (full) alternative representation of the text

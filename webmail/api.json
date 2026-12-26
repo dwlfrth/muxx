@@ -112,7 +112,7 @@
 		},
 		{
 			"Name": "Request",
-			"Docs": "Requests sends a new request for an open SSE connection. Any currently active\nrequest for the connection will be canceled, but this is done asynchrously, so\nthe SSE connection may still send results for the previous request. Callers\nshould take care to ignore such results. If req.Cancel is set, no new request is\nstarted.",
+			"Docs": "Request sends a new request for an open SSE connection. Any currently active\nrequest for the connection will be canceled, but this is done asynchronously, so\nthe SSE connection may still send results for the previous request. Callers\nshould take care to ignore such results. If req.Cancel is set, no new request is\nstarted.",
 			"Params": [
 				{
 					"Name": "req",
@@ -178,7 +178,7 @@
 		},
 		{
 			"Name": "MessageFindMessageID",
-			"Docs": "MessageFindMessageID looks up a message by Message-Id header, and returns the ID\nof the message in storage. Used when opening a previously saved draft message\nfor editing again.\nIf no message is find, zero is returned, not an error.",
+			"Docs": "MessageFindMessageID looks up a message by Message-Id header, and returns the ID\nof the message in storage. Used when opening a previously saved draft message\nfor editing again.\nIf no message is found, zero is returned, not an error.",
 			"Params": [
 				{
 					"Name": "messageID",
@@ -224,7 +224,7 @@
 		},
 		{
 			"Name": "MessageSubmit",
-			"Docs": "MessageSubmit sends a message by submitting it the outgoing email queue. The\nmessage is sent to all addresses listed in the To, Cc and Bcc addresses, without\nBcc message header.\n\nIf a Sent mailbox is configured, messages are added to it after submitting\nto the delivery queue. If Bcc addresses were present, a header is prepended\nto the message stored in the Sent mailbox.",
+			"Docs": "MessageSubmit sends a message by submitting it to the outgoing email queue. The\nmessage is sent to all addresses listed in the To, Cc and Bcc addresses, without\nBcc message header.\n\nIf a Sent mailbox is configured, messages are added to it after submitting\nto the delivery queue. If Bcc addresses were present, a header is prepended\nto the message stored in the Sent mailbox.",
 			"Params": [
 				{
 					"Name": "m",
@@ -524,7 +524,7 @@
 		},
 		{
 			"Name": "RulesetSuggestMove",
-			"Docs": "",
+			"Docs": "RulesetSuggestMove returns a ruleset to suggest to the user after moving a message\nout of or into the default mailbox: to add for delivering similar messages to\nthe destination mailbox, or to remove if isRemove is set. The ruleset is nil if\nthere is nothing to suggest.",
 			"Params": [
 				{
 					"Name": "msgID",
@@ -581,7 +581,7 @@
 		},
 		{
 			"Name": "RulesetAdd",
-			"Docs": "",
+			"Docs": "RulesetAdd adds a ruleset to the destination address rcptTo of the account.",
 			"Params": [
 				{
 					"Name": "rcptTo",
@@ -600,7 +600,7 @@
 		},
 		{
 			"Name": "RulesetRemove",
-			"Docs": "",
+			"Docs": "RulesetRemove removes a ruleset from the destination address rcptTo of the account.",
 			"Params": [
 				{
 					"Name": "rcptTo",
@@ -619,7 +619,7 @@
 		},
 		{
 			"Name": "RulesetMessageNever",
-			"Docs": "",
+			"Docs": "RulesetMessageNever stores that no rulesets should be suggested anymore for\nmessages to rcptTo from a mailing list, or if listID is empty, from an address.",
 			"Params": [
 				{
 					"Name": "rcptTo",
@@ -650,7 +650,7 @@
 		},
 		{
 			"Name": "RulesetMailboxNever",
-			"Docs": "",
+			"Docs": "RulesetMailboxNever stores that no rulesets should be suggested anymore for moving\nmessages to a mailbox, or from it if toMailbox is not set.",
 			"Params": [
 				{
 					"Name": "mailboxID",
@@ -1050,7 +1050,7 @@
 		},
 		{
 			"Name": "MessageItem",
-			"Docs": "MessageItem is sent by queries, it has derived information analyzed from\nmessage.Part, made for the needs of the message items in the message list.\nmessages.",
+			"Docs": "MessageItem is sent by queries, it has derived information analyzed from\nmessage.Part, made for the needs of the message items in the message list.",
 			"Fields": [
 				{
 					"Name": "Message",
@@ -1338,7 +1338,7 @@
 				},
 				{
 					"Name": "OrigEHLODomain",
-					"Docs": "For forwarded messages,",
+					"Docs": "For forwarded messages, the values left out of EHLODomain and DKIMDomains.",
 					"Typewords": [
 						"string"
 					]
@@ -1425,7 +1425,7 @@
 				},
 				{
 					"Name": "ReceivedTLSVersion",
-					"Docs": "0 if unknown, 1 if plaintext/no TLS, otherwise TLS cipher suite.",
+					"Docs": "0 if unknown, 1 if plaintext/no TLS, otherwise TLS version.",
 					"Typewords": [
 						"uint16"
 					]
@@ -1694,7 +1694,7 @@
 		},
 		{
 			"Name": "Attachment",
-			"Docs": "Attachment is a MIME part is an existing message that is not intended as\nviewable text or HTML part.",
+			"Docs": "Attachment is a MIME part in an existing message that is not intended as\nviewable text or HTML part.",
 			"Fields": [
 				{
 					"Name": "Path",

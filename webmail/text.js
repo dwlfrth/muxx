@@ -205,6 +205,20 @@
 		form: /* @__PURE__ */ __name((s) => _attr("form", s), "form"),
 		size: /* @__PURE__ */ __name((s) => _attr("size", s), "size")
 	};
+	var style = /* @__PURE__ */ __name((x) => {
+		return { _styles: x };
+	}, "style");
+	var popupStyle = { backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" };
+	var loginStyles = {
+		overlay: style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }),
+		reason: style({ marginBottom: "2ex", textAlign: "center" }),
+		popup: style({ ...popupStyle, marginBottom: "20vh" })
+	};
+	var second = 1e3 * 1e3 * 1e3;
+	var minute = 60 * second;
+	var hour = 60 * minute;
+	var day = 24 * hour;
+	var week = 7 * day;
 
 	// .js/webmail/api.js
 	var Validation;
@@ -729,7 +743,7 @@
 	];
 	var isImage = /* @__PURE__ */ __name((a) => imageTypes.includes((a.Part.MediaType + "/" + a.Part.MediaSubType).toLowerCase()), "isImage");
 	var addLinks = /* @__PURE__ */ __name((text) => {
-		const re = RegExp("(?:(http|https)://|mailto:)([:%0-9a-zA-Z._~!$&'/()*+,;=-]+@)?([\\[\\]0-9a-zA-Z.-]+)(:[0-9]+)?([:@%0-9a-zA-Z._~!$&'/()*+,;=-]*)(\\?[:@%0-9a-zA-Z._~!$&'/()*+,;=?-]*)?(#[:@%0-9a-zA-Z._~!$&'/()*+,;=?-]*)?");
+		const re = RegExp("(?:(http|https)://|mailto:)([:%0-9a-zA-Z._~!$&'/()*+,;=-]{1,256}@)?([\\[\\]0-9a-zA-Z.-]+)(:[0-9]+)?([:@%0-9a-zA-Z._~!$&'/()*+,;=-]*)(\\?[:@%0-9a-zA-Z._~!$&'/()*+,;=?-]*)?(#[:@%0-9a-zA-Z._~!$&'/()*+,;=?-]*)?");
 		const r = [];
 		while (text.length > 0) {
 			const l = re.exec(text);

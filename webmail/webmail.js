@@ -264,6 +264,134 @@
 		}
 		return i < 0 ? void 0 : v.substring(i + 1);
 	}, "oidcCSRFTokenTake");
+	var errmsg = /* @__PURE__ */ __name((err) => "" + (err.message || "(no error message)"), "errmsg");
+	var localStorageGet = /* @__PURE__ */ __name((k) => {
+		try {
+			return window.localStorage.getItem(k);
+		} catch (err) {
+			return null;
+		}
+	}, "localStorageGet");
+	var localStorageRemove = /* @__PURE__ */ __name((k) => {
+		try {
+			return window.localStorage.removeItem(k);
+		} catch (err) {
+		}
+	}, "localStorageRemove");
+	var popupStyle = { backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" };
+	var loginStyles = {
+		overlay: style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }),
+		reason: style({ marginBottom: "2ex", textAlign: "center" }),
+		popup: style({ ...popupStyle, marginBottom: "20vh" })
+	};
+	var loginForm = /* @__PURE__ */ __name((kind, title, client2, reason, styles2 = loginStyles) => {
+		return new Promise((resolve, _) => {
+			const origFocus = document.activeElement;
+			const isAdmin = kind === "webadmin";
+			let reasonElem;
+			let fieldset;
+			let autosize;
+			let username;
+			let password;
+			let code;
+			let codeLabel;
+			let codeStep = false;
+			let sso;
+			const root = dom.div(styles2.overlay, dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(styles2.reason, reason) : dom.div(), dom.div(styles2.popup, dom.form(/* @__PURE__ */ __name(async function submit(e) {
+				e.preventDefault();
+				e.stopPropagation();
+				reasonElem.remove();
+				try {
+					fieldset.disabled = true;
+					const loginToken = await client2.LoginPrep();
+					const token = await client2.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
+					const address = codeStep ? oidcCSRFTokenTake(kind) || "" : username.value;
+					try {
+						window.localStorage.setItem(kind + "csrftoken", token);
+						if (kind === "webaccount") {
+							window.localStorage.setItem("webaccountaddress", address);
+						}
+					} catch (err) {
+						console.log("saving csrf token in localStorage", err);
+					}
+					if (codeStep) {
+						oidcCodeStepEnd();
+					}
+					root.remove();
+					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
+						origFocus.focus();
+					}
+					resolve(token);
+				} catch (err) {
+					if (codeStep && err.code === "user:oidcExpired") {
+						window.alert("Error: " + errmsg(err));
+						oidcCodeStepEnd();
+						window.location.reload();
+						return;
+					}
+					if (err.code === "user:totpRequired") {
+						codeLabel.style.display = "block";
+						code.required = true;
+						code.focus();
+						return;
+					}
+					console.log("login error", err);
+					window.alert("Error: " + errmsg(err));
+				} finally {
+					fieldset.disabled = false;
+				}
+			}, "submit"), fieldset = dom.fieldset(dom.h1(title), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div(isAdmin ? "Email address of an account with admin rights" : "Email address", style({ marginBottom: ".5ex" })), autosize = dom.span(dom._class("autosize"), username = dom.input(isAdmin ? [] : attr.required(""), attr.autocomplete("email"), attr.placeholder(isAdmin ? "empty for the admin password" : "jane@example.org"), /* @__PURE__ */ __name(function change() {
+				autosize.dataset.value = username.value;
+			}, "change"), /* @__PURE__ */ __name(function input() {
+				autosize.dataset.value = username.value;
+			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
+			document.body.appendChild(root);
+			client2.LoginOIDCEnabled().then((ok) => {
+				if (ok) {
+					sso.style.display = "";
+				}
+			}, (err) => console.log("checking single sign-on", err));
+			codeStep = oidcCodeStep(username, password, code);
+			if (codeStep) {
+				code.focus();
+			} else {
+				username.focus();
+			}
+		});
+	}, "loginForm");
+	var popupStyled = /* @__PURE__ */ __name((overlay, content, closed, ...kids) => {
+		const origFocus = document.activeElement;
+		const close = /* @__PURE__ */ __name(() => {
+			if (!root.parentNode) {
+				return;
+			}
+			closed();
+			root.remove();
+			if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
+				origFocus.focus();
+			}
+		}, "close");
+		let contentElem;
+		const root = dom.div(overlay, /* @__PURE__ */ __name(function keydown(e) {
+			if (e.key === "Escape") {
+				e.stopPropagation();
+				close();
+			}
+		}, "keydown"), /* @__PURE__ */ __name(function click(e) {
+			e.stopPropagation();
+			close();
+		}, "click"), contentElem = dom.div(attr.tabindex("0"), content, /* @__PURE__ */ __name(function click(e) {
+			e.stopPropagation();
+		}, "click"), kids));
+		document.body.appendChild(root);
+		contentElem.focus();
+		return close;
+	}, "popupStyled");
+	var second = 1e3 * 1e3 * 1e3;
+	var minute = 60 * second;
+	var hour = 60 * minute;
+	var day = 24 * hour;
+	var week = 7 * day;
 
 	// .js/webmail/api.js
 	var Validation;
@@ -509,8 +637,8 @@
 			const params = [];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
-		// Requests sends a new request for an open SSE connection. Any currently active
-		// request for the connection will be canceled, but this is done asynchrously, so
+		// Request sends a new request for an open SSE connection. Any currently active
+		// request for the connection will be canceled, but this is done asynchronously, so
 		// the SSE connection may still send results for the previous request. Callers
 		// should take care to ignore such results. If req.Cancel is set, no new request is
 		// started.
@@ -549,7 +677,7 @@
 		// MessageFindMessageID looks up a message by Message-Id header, and returns the ID
 		// of the message in storage. Used when opening a previously saved draft message
 		// for editing again.
-		// If no message is find, zero is returned, not an error.
+		// If no message is found, zero is returned, not an error.
 		async MessageFindMessageID(messageID) {
 			const fn = "MessageFindMessageID";
 			const paramTypes = [["string"]];
@@ -566,7 +694,7 @@
 			const params = [m, mailboxID];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
-		// MessageSubmit sends a message by submitting it the outgoing email queue. The
+		// MessageSubmit sends a message by submitting it to the outgoing email queue. The
 		// message is sent to all addresses listed in the To, Cc and Bcc addresses, without
 		// Bcc message header.
 		// 
@@ -719,6 +847,10 @@
 			const params = [settings2];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// RulesetSuggestMove returns a ruleset to suggest to the user after moving a message
+		// out of or into the default mailbox: to add for delivering similar messages to
+		// the destination mailbox, or to remove if isRemove is set. The ruleset is nil if
+		// there is nothing to suggest.
 		async RulesetSuggestMove(msgID, mbSrcID, mbDstID) {
 			const fn = "RulesetSuggestMove";
 			const paramTypes = [["int64"], ["int64"], ["int64"]];
@@ -726,6 +858,7 @@
 			const params = [msgID, mbSrcID, mbDstID];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// RulesetAdd adds a ruleset to the destination address rcptTo of the account.
 		async RulesetAdd(rcptTo, ruleset) {
 			const fn = "RulesetAdd";
 			const paramTypes = [["string"], ["Ruleset"]];
@@ -733,6 +866,7 @@
 			const params = [rcptTo, ruleset];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// RulesetRemove removes a ruleset from the destination address rcptTo of the account.
 		async RulesetRemove(rcptTo, ruleset) {
 			const fn = "RulesetRemove";
 			const paramTypes = [["string"], ["Ruleset"]];
@@ -740,6 +874,8 @@
 			const params = [rcptTo, ruleset];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// RulesetMessageNever stores that no rulesets should be suggested anymore for
+		// messages to rcptTo from a mailing list, or if listID is empty, from an address.
 		async RulesetMessageNever(rcptTo, listID, msgFrom, toInbox) {
 			const fn = "RulesetMessageNever";
 			const paramTypes = [["string"], ["string"], ["string"], ["bool"]];
@@ -747,6 +883,8 @@
 			const params = [rcptTo, listID, msgFrom, toInbox];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// RulesetMailboxNever stores that no rulesets should be suggested anymore for moving
+		// messages to a mailbox, or from it if toMailbox is not set.
 		async RulesetMailboxNever(mailboxID, toMailbox) {
 			const fn = "RulesetMailboxNever";
 			const paramTypes = [["int64"], ["bool"]];
@@ -1291,7 +1429,7 @@
 	];
 	var isImage = /* @__PURE__ */ __name((a) => imageTypes.includes((a.Part.MediaType + "/" + a.Part.MediaSubType).toLowerCase()), "isImage");
 	var addLinks = /* @__PURE__ */ __name((text) => {
-		const re = RegExp("(?:(http|https)://|mailto:)([:%0-9a-zA-Z._~!$&'/()*+,;=-]+@)?([\\[\\]0-9a-zA-Z.-]+)(:[0-9]+)?([:@%0-9a-zA-Z._~!$&'/()*+,;=-]*)(\\?[:@%0-9a-zA-Z._~!$&'/()*+,;=?-]*)?(#[:@%0-9a-zA-Z._~!$&'/()*+,;=?-]*)?");
+		const re = RegExp("(?:(http|https)://|mailto:)([:%0-9a-zA-Z._~!$&'/()*+,;=-]{1,256}@)?([\\[\\]0-9a-zA-Z.-]+)(:[0-9]+)?([:@%0-9a-zA-Z._~!$&'/()*+,;=-]*)(\\?[:@%0-9a-zA-Z._~!$&'/()*+,;=?-]*)?(#[:@%0-9a-zA-Z._~!$&'/()*+,;=?-]*)?");
 		const r = [];
 		while (text.length > 0) {
 			const l = re.exec(text);
@@ -1335,7 +1473,7 @@
 	var displayName = /* @__PURE__ */ __name((s) => {
 		const specials = /[()<>\[\]:;@\\,."]/;
 		if (specials.test(s)) {
-			return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"';
+			return '"' + s.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
 		}
 		return s;
 	}, "displayName");
@@ -1637,18 +1775,10 @@
 	var scheduledTimers = /* @__PURE__ */ new Map();
 	var login = /* @__PURE__ */ __name(async (reason) => {
 		popupOpen = true;
-		return new Promise((resolve, _) => {
-			const origFocus = document.activeElement;
-			let reasonElem;
-			let fieldset;
-			let autosize;
-			let username;
-			let password;
-			let code;
-			let codeLabel;
-			let codeStep = false;
-			let sso;
-			const root = dom.div(css("loginOverlay", { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayOpaqueBackgroundColor, display: "flex", alignItems: "center", justifyContent: "center", zIndex: zindexes.login, animation: "fadein .15s ease-in" }), dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(css("sessionError", { marginBottom: "2ex", textAlign: "center" }), reason) : dom.div(), dom.div(css("loginPopup", {
+		const token = await loginForm("webmail", "Mail", client, reason, {
+			overlay: css("loginOverlay", { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayOpaqueBackgroundColor, display: "flex", alignItems: "center", justifyContent: "center", zIndex: zindexes.login, animation: "fadein .15s ease-in" }),
+			reason: css("sessionError", { marginBottom: "2ex", textAlign: "center" }),
+			popup: css("loginPopup", {
 				backgroundColor: styles.popupBackgroundColor,
 				boxShadow: styles.boxShadow,
 				border: "1px solid",
@@ -1660,81 +1790,11 @@
 				maxHeight: "95vh",
 				overflowY: "auto",
 				marginBottom: "20vh"
-			}), dom.form(/* @__PURE__ */ __name(async function submit(e) {
-				e.preventDefault();
-				e.stopPropagation();
-				reasonElem.remove();
-				try {
-					fieldset.disabled = true;
-					const loginToken = await client.LoginPrep();
-					const token = await client.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
-					try {
-						window.localStorage.setItem("webmailcsrftoken", token);
-						if (codeStep) {
-							oidcCSRFTokenTake("webmail");
-						}
-					} catch (err) {
-						console.log("saving csrf token in localStorage", err);
-					}
-					if (codeStep) {
-						oidcCodeStepEnd();
-					}
-					root.remove();
-					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-						origFocus.focus();
-					}
-					popupOpen = false;
-					resolve(token);
-				} catch (err) {
-					if (codeStep && err.code === "user:oidcExpired") {
-						window.alert("Error: " + errmsg(err));
-						oidcCodeStepEnd();
-						window.location.reload();
-						return;
-					}
-					if (err.code === "user:totpRequired") {
-						codeLabel.style.display = "block";
-						code.required = true;
-						code.focus();
-						return;
-					}
-					console.log("login error", err);
-					window.alert("Error: " + errmsg(err));
-				} finally {
-					fieldset.disabled = false;
-				}
-			}, "submit"), fieldset = dom.fieldset(dom.h1("Mail"), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Email address", style({ marginBottom: ".5ex" })), autosize = dom.span(dom._class("autosize"), username = dom.input(attr.required(""), attr.autocomplete("email"), attr.placeholder("jane@example.org"), /* @__PURE__ */ __name(function change() {
-				autosize.dataset.value = username.value;
-			}, "change"), /* @__PURE__ */ __name(function input() {
-				autosize.dataset.value = username.value;
-			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
-			document.body.appendChild(root);
-			client.LoginOIDCEnabled().then((ok) => {
-				if (ok) {
-					sso.style.display = "";
-				}
-			}, (err) => console.log("checking single sign-on", err));
-			codeStep = oidcCodeStep(username, password, code);
-			if (codeStep) {
-				code.focus();
-			} else {
-				username.focus();
-			}
+			})
 		});
+		popupOpen = false;
+		return token;
 	}, "login");
-	var localStorageGet = /* @__PURE__ */ __name((k) => {
-		try {
-			return window.localStorage.getItem(k);
-		} catch (err) {
-			return null;
-		}
-	}, "localStorageGet");
-	var localStorageRemove = /* @__PURE__ */ __name((k) => {
-		try {
-			return window.localStorage.removeItem(k);
-		} catch (err) {
-		}
-	}, "localStorageRemove");
 	oidcCSRFTokenTake("webmail");
 	var client = new Client().withOptions({ csrfHeader: "x-mox-csrf", login }).withAuthToken(localStorageGet("webmailcsrftoken") || "");
 	var link = /* @__PURE__ */ __name((href, anchorOpt) => dom.a(attr.href(href), attr.rel("noopener noreferrer"), attr.target("_blank"), anchorOpt || href), "link");
@@ -1836,6 +1896,8 @@
 		}
 		return t.join("-");
 	}, "fixDate");
+	var pad0 = /* @__PURE__ */ __name((v) => v <= 9 ? "0" + v : "" + v, "pad0");
+	var localDate = /* @__PURE__ */ __name((d) => [d.getFullYear(), pad0(d.getMonth() + 1), pad0(d.getDate())].join("-"), "localDate");
 	var parseSearchDateTime = /* @__PURE__ */ __name((s, isstart) => {
 		const t = s.split("T", 2);
 		if (t.length === 2) {
@@ -1844,16 +1906,13 @@
 		} else if (t.length === 1) {
 			const fds = fixDate(t[0]);
 			if (!isNaN(Date.parse(fds))) {
-				const d = new Date(fds);
+				const d = new Date(/^\d{4}-\d\d-\d\d$/.test(fds) ? fds + "T00:00" : fds);
 				if (!isstart) {
 					d.setDate(d.getDate() + 1);
 				}
 				return d.toJSON();
 			} else {
-				const tm = t[0];
-				const now = /* @__PURE__ */ new Date();
-				const pad0 = /* @__PURE__ */ __name((v) => v <= 9 ? "0" + v : "" + v, "pad0");
-				const d = /* @__PURE__ */ new Date([now.getFullYear(), pad0(now.getMonth() + 1), pad0(now.getDate())].join("-") + "T" + tm);
+				const d = /* @__PURE__ */ new Date(localDate(/* @__PURE__ */ new Date()) + "T" + t[0]);
 				return d ? d.toJSON() : void 0;
 			}
 		}
@@ -1890,7 +1949,7 @@
 				if (c === '"') {
 					t += '"';
 					quoteend = false;
-				} else if (t) {
+				} else {
 					add();
 				}
 			} else if (quoted && c === '"') {
@@ -2016,7 +2075,6 @@
 		});
 		return [fpos, notf, strs];
 	}, "parseSearch");
-	var errmsg = /* @__PURE__ */ __name((err) => "" + (err.message || "(no error message)"), "errmsg");
 	var datalistgen = 1;
 	var newAddressComplete = /* @__PURE__ */ __name(() => {
 		let datalist;
@@ -2170,8 +2228,15 @@
 			}, "blur")
 		];
 	}, "focusPlaceholder");
+	var locationHash = /* @__PURE__ */ __name(() => {
+		try {
+			return decodeURIComponent(window.location.hash);
+		} catch (err) {
+			return window.location.hash;
+		}
+	}, "locationHash");
 	var parseLocationHash = /* @__PURE__ */ __name((mailboxlistView) => {
-		let hash = decodeURIComponent((window.location.hash || "#").substring(1));
+		let hash = locationHash().substring(1);
 		let editMsgid = 0;
 		const em = hash.match(/,compose:([0-9]+)$/);
 		if (em) {
@@ -2311,33 +2376,10 @@
 	}, "popover");
 	var popupOpen = false;
 	var popup = /* @__PURE__ */ __name((...kids) => {
-		const origFocus = document.activeElement;
-		const close = /* @__PURE__ */ __name(() => {
-			if (!root.parentNode) {
-				return;
-			}
-			popupOpen = false;
-			root.remove();
-			if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-				origFocus.focus();
-			}
-		}, "close");
-		let content;
-		const root = dom.div(css("popupOverlay", { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayBackgroundColor, display: "flex", alignItems: "center", justifyContent: "center", zIndex: zindexes.popup }), /* @__PURE__ */ __name(function keydown(e) {
-			if (e.key === "Escape") {
-				e.stopPropagation();
-				close();
-			}
-		}, "keydown"), /* @__PURE__ */ __name(function click(e) {
-			e.stopPropagation();
-			close();
-		}, "click"), content = dom.div(attr.tabindex("0"), css("popupContent", { backgroundColor: styles.popupBackgroundColor, boxShadow: styles.boxShadow, border: "1px solid", borderColor: styles.popupBorderColor, borderRadius: ".25em", padding: "1em", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" }), /* @__PURE__ */ __name(function click(e) {
-			e.stopPropagation();
-		}, "click"), kids));
 		popupOpen = true;
-		document.body.appendChild(root);
-		content.focus();
-		return close;
+		return popupStyled(css("popupOverlay", { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayBackgroundColor, display: "flex", alignItems: "center", justifyContent: "center", zIndex: zindexes.popup }), css("popupContent", { backgroundColor: styles.popupBackgroundColor, boxShadow: styles.boxShadow, border: "1px solid", borderColor: styles.popupBorderColor, borderRadius: ".25em", padding: "1em", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" }), () => {
+			popupOpen = false;
+		}, ...kids);
 	}, "popup");
 	var cmdSettings = /* @__PURE__ */ __name(async () => {
 		let fieldset;
@@ -2402,7 +2444,7 @@
 			["\u2190", "collapse"],
 			["\u2192", "expand"],
 			["b", "show more actions"]
-		].map((t) => dom.tr(dom.td(t[0]), dom.td(t[1]))), dom.tr(dom.td(attr.colspan("2"), dom.h2("Message list", style({ margin: "1ex 0 0 0" })))), dom.tr(dom.td("\u2193", ", j"), dom.td("down one message"), dom.td(attr.rowspan("6"), css("helpSideNote", { color: "#888", borderLeft: "2px solid", borderLeftColor: "#888", paddingLeft: ".5em" }), dom.div("hold ctrl to only move focus", attr.title("ctrl-l and ctrl-u are left for the browser the handle")), dom.div("hold shift to expand selection"))), [
+		].map((t) => dom.tr(dom.td(t[0]), dom.td(t[1]))), dom.tr(dom.td(attr.colspan("2"), dom.h2("Message list", style({ margin: "1ex 0 0 0" })))), dom.tr(dom.td("\u2193", ", j"), dom.td("down one message"), dom.td(attr.rowspan("6"), css("helpSideNote", { color: "#888", borderLeft: "2px solid", borderLeftColor: "#888", paddingLeft: ".5em" }), dom.div("hold ctrl to only move focus", attr.title("ctrl-l and ctrl-u are left for the browser to handle")), dom.div("hold shift to expand selection"))), [
 			[["\u2191", ", k"], "up one message"],
 			["PageDown, l", "down one screen"],
 			["PageUp, h", "up one screen"],
@@ -2429,6 +2471,7 @@
 		].map((t) => dom.tr(dom.td(t[0]), dom.td(t[1]))))), dom.div(style({ width: "40em" }), dom.table(dom.tr(dom.td(attr.colspan("2"), dom.h2("Compose", style({ margin: "0" })))), [
 			["ctrl Enter", "send message"],
 			["ctrl shift Enter", "send message and archive thread"],
+			["ctrl s", "save draft"],
 			["ctrl w", "close message"],
 			["ctrl O", "add To"],
 			["ctrl C", "add Cc"],
@@ -2457,7 +2500,7 @@
 			["left, h", "previous attachment"],
 			["right, l", "next attachment"],
 			["0", "first attachment"],
-			["$", "next attachment"],
+			["$", "last attachment"],
 			["d", "download"]
 		].map((t) => dom.tr(dom.td(t[0]), dom.td(t[1])))), dom.div(style({ marginTop: "2ex", marginBottom: "1ex" }), dom.span("Underdotted text", attr.title("Underdotted text shows additional information on hover.")), " show an explanation or additional information when hovered."), dom.div(style({ marginBottom: "1ex" }), "Multiple messages can be selected by clicking messages while holding the control and/or shift keys. Dragging messages and dropping them on a mailbox moves the messages to that mailbox."), dom.div(style({ marginBottom: "1ex" }), "Text that changes ", dom.span(attr.title("Unicode blocks, e.g. from basic latin to cyrillic, or to emoticons."), '"character groups"'), " without whitespace has an ", dom.span(dom._class("scriptswitch"), "orange underline"), ", which can be a sign of an intent to mislead (e.g. phishing)."), dom.div(style({ marginTop: "2ex" }), productTitle(moxversion) + " is open source email server software, this is version ", moxversion, ", see ", dom.a(attr.href("licenses.txt"), "licenses"), ".", dom.br(), "Feedback, including bug reports, is appreciated! ", link("https://github.com/dwlfrth/muxx/issues/new")))));
 	}, "cmdHelp");
@@ -2530,23 +2573,23 @@
 				draftScheduleSave();
 			}, 60 * 1e3);
 		}, "draftScheduleSave");
-		const draftSave = /* @__PURE__ */ __name(async () => {
-			draftCancelSaveTimer();
-			let replyTo = "";
-			if (replytoViews && replytoViews.length === 1 && replytoViews[0].input.value) {
-				replyTo = replytoViews[0].input.value;
-			}
-			const cm = {
+		const composeFields = /* @__PURE__ */ __name(() => {
+			const values = /* @__PURE__ */ __name((l) => l.map((v) => v.input.value).filter((s) => s), "values");
+			return {
 				From: customFrom ? customFrom.value : from.value,
-				To: toViews.map((v) => v.input.value).filter((s) => s),
-				Cc: ccViews.map((v) => v.input.value).filter((s) => s),
-				Bcc: bccViews.map((v) => v.input.value).filter((s) => s),
-				ReplyTo: replyTo,
+				To: values(toViews),
+				Cc: values(ccViews),
+				Bcc: values(bccViews),
+				ReplyTo: values(replytoViews)[0] || "",
 				Subject: subject.value,
 				TextBody: body.value,
 				ResponseMessageID: opts.responseMessageID || 0,
 				DraftMessageID: draftMessageID
 			};
+		}, "composeFields");
+		const draftSave = /* @__PURE__ */ __name(async () => {
+			draftCancelSaveTimer();
+			const cm = composeFields();
 			const mbdrafts = listMailboxes().find((mb) => mb.Draft);
 			if (!mbdrafts) {
 				throw new Error("no designated drafts mailbox");
@@ -2623,29 +2666,17 @@
 					fr.readAsDataURL(f);
 				});
 			});
-			let replyTo = "";
-			if (replytoViews && replytoViews.length === 1 && replytoViews[0].input.value) {
-				replyTo = replytoViews[0].input.value;
-			}
 			const forwardAttachmentPaths = forwardAttachmentViews.filter((v) => v.checkbox.checked).map((v) => v.path);
 			const message = {
-				From: customFrom ? customFrom.value : from.value,
-				To: toViews.map((v) => v.input.value).filter((s) => s),
-				Cc: ccViews.map((v) => v.input.value).filter((s) => s),
-				Bcc: bccViews.map((v) => v.input.value).filter((s) => s),
-				ReplyTo: replyTo,
+				...composeFields(),
 				UserAgent: productName(moxversion) + "webmail/" + productVersion(moxversion),
-				Subject: subject.value,
-				TextBody: body.value,
 				Attachments: files,
 				ForwardAttachments: forwardAttachmentPaths.length === 0 ? { MessageID: 0, Paths: [] } : { MessageID: opts.attachmentsMessageItem.Message.ID, Paths: forwardAttachmentPaths },
 				IsForward: opts.isForward || false,
-				ResponseMessageID: opts.responseMessageID || 0,
 				RequireTLS: requiretls.value === "" ? null : requiretls.value === "yes",
 				FutureRelease: scheduleTime.value ? new Date(scheduleTime.value) : null,
 				ArchiveThread: archive2,
-				ArchiveReferenceMailboxID: opts.archiveReferenceMailboxID || 0,
-				DraftMessageID: draftMessageID
+				ArchiveReferenceMailboxID: opts.archiveReferenceMailboxID || 0
 			};
 			await client.MessageSubmit(message);
 			composeElem.remove();
@@ -2916,9 +2947,7 @@
 		let scheduleElem;
 		let scheduleTime;
 		let scheduleWeekday;
-		const pad0 = /* @__PURE__ */ __name((v) => v >= 10 ? "" + v : "0" + v, "pad0");
-		const localdate = /* @__PURE__ */ __name((d) => [d.getFullYear(), pad0(d.getMonth() + 1), pad0(d.getDate())].join("-"), "localdate");
-		const localdatetime = /* @__PURE__ */ __name((d) => localdate(d) + "T" + pad0(d.getHours()) + ":" + pad0(d.getMinutes()) + ":00", "localdatetime");
+		const localdatetime = /* @__PURE__ */ __name((d) => localDate(d) + "T" + pad0(d.getHours()) + ":" + pad0(d.getMinutes()) + ":00", "localdatetime");
 		const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 		const scheduleTimeChanged = /* @__PURE__ */ __name(() => {
 			log("datetime change", scheduleTime.value);
@@ -3032,7 +3061,7 @@
 			e.preventDefault();
 			const d = new Date(scheduleTime.value);
 			const nextday = new Date(d.getTime() + 24 * 3600 * 1e3);
-			scheduleTime.value = localdate(nextday) + "T09:00:00";
+			scheduleTime.value = localDate(nextday) + "T09:00:00";
 			scheduleTimeChanged();
 		}, "click")), " ", dom.clickbutton("+1 hour", /* @__PURE__ */ __name(function click(e) {
 			e.preventDefault();
@@ -3207,7 +3236,7 @@
 				identityHeader.push(identityTag("bcc", "You are in the BCC header"));
 			}
 			if (identityHeader.length === 0) {
-				identityHeader.push(identityTag("-", "You are not in any To, From, CC, BCC header. Could message to a mailing list or Bcc without Bcc message header."));
+				identityHeader.push(identityTag("-", "You are not in any To, From, CC, BCC header. Could be a message to a mailing list or Bcc without Bcc message header."));
 			}
 		}
 		const remove = /* @__PURE__ */ __name(() => {
@@ -3227,12 +3256,12 @@
 					negative = "-";
 					t = -t;
 				}
-				const minute = 60;
-				const hour = 60 * minute;
-				const day = 24 * hour;
-				const month = 30 * day;
-				const year = 365 * day;
-				const periods = [year, month, day, hour, minute];
+				const minute2 = 60;
+				const hour2 = 60 * minute2;
+				const day2 = 24 * hour2;
+				const month = 30 * day2;
+				const year = 365 * day2;
+				const periods = [year, month, day2, hour2, minute2];
 				const suffix = ["y", "mo", "d", "h", "min"];
 				let s;
 				let nextSecs = 0;
@@ -3507,8 +3536,8 @@
 				walk(msgitemView);
 				return l;
 			}, "descendants"),
-			// We often just need to know if a descendant with certain properties exist. No
-			// need to create an array, then call find on it.
+			// We often just need to know if this message or a descendant with certain
+			// properties exists. No need to create an array, then call find on it.
 			findDescendant: /* @__PURE__ */ __name((matchfn) => {
 				const walk = /* @__PURE__ */ __name((miv) => {
 					if (matchfn(miv)) {
@@ -3551,6 +3580,8 @@
 		let parsedMessagePromise = new Promise((resolve, reject) => {
 			parsedMessageResolve = resolve;
 			parsedMessageReject = reject;
+		});
+		parsedMessagePromise.catch(() => {
 		});
 		const react = /* @__PURE__ */ __name(async (to, cc, bcc, forward2) => {
 			const pm = await parsedMessagePromise;
@@ -3650,13 +3681,9 @@
 			let cc = [];
 			let bcc = [];
 			if ((mi.Envelope.From || []).length === 1 && envelopeIdentity(mi.Envelope.From || [])) {
-				to = mi.Envelope.To || [];
+				to = [...mi.Envelope.To || []];
 			} else {
-				if (mi.Envelope.ReplyTo && mi.Envelope.ReplyTo.length > 0) {
-					to = mi.Envelope.ReplyTo;
-				} else {
-					to = mi.Envelope.From || [];
-				}
+				to = [...mi.Envelope.ReplyTo && mi.Envelope.ReplyTo.length > 0 ? mi.Envelope.ReplyTo : mi.Envelope.From || []];
 				if (all) {
 					for (const a of mi.Envelope.To || []) {
 						if (!contains(to, a) && !envelopeIdentity([a])) {
@@ -3758,7 +3785,7 @@
 			if (!htmlbtn || !htmlextbtn) {
 				return;
 			}
-			loadHTML();
+			loadHTML(false);
 			activeBtn(htmlbtn);
 			await fromAddressSettingsSave(ViewMode.ModeHTML);
 		}, "cmdShowHTML");
@@ -3766,7 +3793,7 @@
 			if (!htmlbtn || !htmlextbtn) {
 				return;
 			}
-			loadHTMLexternal();
+			loadHTML(true);
 			activeBtn(htmlextbtn);
 			await fromAddressSettingsSave(ViewMode.ModeHTMLExt);
 		}, "cmdShowHTMLExternal");
@@ -3956,7 +3983,7 @@
 					return [dom.span(dom._class("btngroup"), urlType === "text" && isImage(a) ? style({ opacity: ".6" }) : [], viewbtn, dlbtn), " "];
 				}
 				return [dom.span(dom._class("btngroup"), dlbtn, viewbtn), " "];
-			}), filesAll || l.length < 6 ? [] : dom.clickbutton("More...", /* @__PURE__ */ __name(function click() {
+			}), filesAll || l.length <= 4 ? [] : dom.clickbutton("More...", /* @__PURE__ */ __name(function click() {
 				filesAll = true;
 				renderAttachments();
 			}, "click")), " ", dom.a("Download all as zip", attr.download(""), style({ color: "inherit" }), attr.href("msg/" + m.ID + "/attachments.zip")))));
@@ -3975,16 +4002,11 @@
 			dom._kids(msgcontentElem, msgscrollElem);
 			renderAttachments();
 		}, "loadText");
-		const loadHTML = /* @__PURE__ */ __name(() => {
-			urlType = "html";
-			dom._kids(msgcontentElem, dom.iframe(attr.tabindex("0"), attr.title("HTML version of message with images inlined, without external resources loaded."), attr.src("msg/" + m.ID + "/" + urlType), css("msgIframeHTML", { position: "absolute", width: "100%", height: "100%" })));
+		const loadHTML = /* @__PURE__ */ __name((external) => {
+			urlType = external ? "htmlexternal" : "html";
+			dom._kids(msgcontentElem, dom.iframe(attr.tabindex("0"), attr.title("HTML version of message with images inlined, " + (external ? "and with" : "without") + " external resources loaded."), attr.src("msg/" + m.ID + "/" + urlType), css("msgIframeHTML", { position: "absolute", width: "100%", height: "100%" })));
 			renderAttachments();
 		}, "loadHTML");
-		const loadHTMLexternal = /* @__PURE__ */ __name(() => {
-			urlType = "htmlexternal";
-			dom._kids(msgcontentElem, dom.iframe(attr.tabindex("0"), attr.title("HTML version of message with images inlined and with external resources loaded."), attr.src("msg/" + m.ID + "/" + urlType), css("msgIframeHTML", { position: "absolute", width: "100%", height: "100%" })));
-			renderAttachments();
-		}, "loadHTMLexternal");
 		const mv = {
 			root,
 			messageitem: mi,
@@ -4036,10 +4058,8 @@
 				}, "click")), htmlextbtn = dom.clickbutton(text || !text && pm.ViewMode != ViewMode.ModeHTMLExt ? [] : dom._class("active"), "HTML with external resources", attr.title(htmlNote), clickCmd(cmdShowHTMLExternal, shortcuts)))));
 				if (text) {
 					loadText(pm);
-				} else if (pm.ViewMode == ViewMode.ModeHTMLExt) {
-					loadHTMLexternal();
 				} else {
-					loadHTML();
+					loadHTML(pm.ViewMode == ViewMode.ModeHTMLExt);
 				}
 			}
 			messageLoaded();
@@ -4092,14 +4112,16 @@
 			const effselected = mlv.selected();
 			return effselected.filter((miv) => miv.messageitem.Message.MailboxID !== skipMBID).map((miv) => miv.messageitem.Message).filter((m) => effselected.length === 1 || !sentMailboxID || m.MailboxID !== sentMailboxID || !otherMailbox(sentMailboxID)).map((m) => m.ID);
 		}, "moveActionMsgIDs");
-		const cmdArchive = /* @__PURE__ */ __name(async () => {
-			const mb = listMailboxes().find((mb2) => mb2.Archive);
+		const moveToSpecialUse = /* @__PURE__ */ __name(async (mb, name, purpose) => {
 			if (mb) {
-				await withStatus("Moving to archive mailbox", client.MessageMove(moveActionMsgIDs(mb.ID), mb.ID, true));
+				await withStatus("Moving to " + name + " mailbox", client.MessageMove(moveActionMsgIDs(mb.ID), mb.ID, true));
 			} else {
-				window.alert("No mailbox configured for archiving yet.");
+				window.alert("No mailbox configured for " + purpose + " yet.");
 			}
-		}, "cmdArchive");
+		}, "moveToSpecialUse");
+		const cmdArchive = /* @__PURE__ */ __name(async () => moveToSpecialUse(listMailboxes().find((mb) => mb.Archive), "archive", "archiving"), "cmdArchive");
+		const cmdTrash = /* @__PURE__ */ __name(async () => moveToSpecialUse(listMailboxes().find((mb) => mb.Trash), "trash", "trash"), "cmdTrash");
+		const cmdJunk = /* @__PURE__ */ __name(async () => moveToSpecialUse(listMailboxes().find((mb) => mb.Junk), "junk", "junk"), "cmdJunk");
 		const cmdDelete = /* @__PURE__ */ __name(async () => {
 			if (!window.confirm("Are you sure you want to permanently delete?")) {
 				return;
@@ -4113,22 +4135,6 @@
 			}
 			await withStatus("Permanently deleting messages", client.MessageDelete(ids));
 		}, "cmdDelete");
-		const cmdTrash = /* @__PURE__ */ __name(async () => {
-			const mb = listMailboxes().find((mb2) => mb2.Trash);
-			if (mb) {
-				await withStatus("Moving to trash mailbox", client.MessageMove(moveActionMsgIDs(mb.ID), mb.ID, true));
-			} else {
-				window.alert("No mailbox configured for trash yet.");
-			}
-		}, "cmdTrash");
-		const cmdJunk = /* @__PURE__ */ __name(async () => {
-			const mb = listMailboxes().find((mb2) => mb2.Junk);
-			if (mb) {
-				await withStatus("Moving to junk mailbox", client.MessageMove(moveActionMsgIDs(mb.ID), mb.ID, true));
-			} else {
-				window.alert("No mailbox configured for junk yet.");
-			}
-		}, "cmdJunk");
 		const cmdMarkNotJunk = /* @__PURE__ */ __name(async () => {
 			await withStatus("Marking as not junk", client.FlagsAdd(mlv.selected().map((miv) => miv.messageitem.Message.ID), ["$notjunk"]));
 		}, "cmdMarkNotJunk");
@@ -4182,38 +4188,7 @@
 				viewportEnsureMessages();
 			}
 		}, "cmdToggleMute");
-		const cmdToggleCollapse = /* @__PURE__ */ __name(async () => {
-			if (settings.threading === ThreadMode.ThreadOff) {
-				alert("Toggling thread collapse/expand is only available when threading is enabled.");
-				return;
-			}
-			const rootmivs = selectedRoots();
-			const collapse = !!rootmivs.find((miv) => !miv.collapsed);
-			const oldstate = state();
-			if (collapse) {
-				rootmivs.forEach((miv) => {
-					if (!miv.collapsed) {
-						threadCollapse(miv, false);
-					}
-				});
-				selected = rootmivs;
-				if (focus) {
-					focus = focus.threadRoot();
-				}
-				viewportEnsureMessages();
-			} else {
-				rootmivs.forEach((miv) => {
-					if (miv.collapsed) {
-						threadExpand(miv, false);
-					}
-				});
-			}
-			updateState(oldstate);
-			if (settings.threading === ThreadMode.ThreadOn) {
-				const action = collapse ? "Collapsing" : "Expanding";
-				await withStatus(action, client.ThreadCollapse(rootmivs.map((miv) => miv.messageitem.Message.ID), collapse));
-			}
-		}, "cmdToggleCollapse");
+		const cmdToggleCollapse = /* @__PURE__ */ __name(async () => cmdCollapseExpand(!!selectedRoots().find((miv) => !miv.collapsed)), "cmdToggleCollapse");
 		const cmdSelectThread = /* @__PURE__ */ __name(async () => {
 			if (!focus) {
 				return;
@@ -4434,6 +4409,9 @@
 			}
 			const oldstate = state();
 			miv.collapsed = false;
+			if (settings.threading === ThreadMode.ThreadOn) {
+				miv.messageitem.Message.ThreadCollapsed = false;
+			}
 			const mivl = miv.descendants();
 			miv.render();
 			mivl.forEach((dmiv) => dmiv.render());
@@ -4456,6 +4434,9 @@
 			}
 			const oldstate = state();
 			miv.collapsed = true;
+			if (settings.threading === ThreadMode.ThreadOn) {
+				miv.messageitem.Message.ThreadCollapsed = true;
+			}
 			const mivl = miv.descendants();
 			collapsedMsgitemViews.push(...mivl);
 			let select = [miv, ...mivl].find((xmiv) => selected.indexOf(xmiv) >= 0);
@@ -4491,7 +4472,7 @@
 			roots.forEach((miv) => {
 				let wantCollapsed = miv.messageitem.Message.ThreadCollapsed;
 				if (settings.threading === ThreadMode.ThreadUnread) {
-					wantCollapsed = !miv.messageitem.Message.Seen && !miv.findDescendant((miv2) => !miv2.messageitem.Message.Seen);
+					wantCollapsed = !miv.findDescendant((miv2) => !miv2.messageitem.Message.Seen);
 				}
 				if (miv.collapsed === wantCollapsed) {
 					return;
@@ -4760,7 +4741,7 @@
 							log("adding new message(s) to oldTheadMessageItems");
 							for (const mi of mil) {
 								const ti = oldThreadMessageItems.findIndex((tmi) => tmi.Message.ID === mi.Message.ID);
-								if (ti) {
+								if (ti >= 0) {
 									oldThreadMessageItems[ti] = mi;
 								} else {
 									oldThreadMessageItems.push(mi);
@@ -4912,7 +4893,7 @@
 					for (const miv of roots) {
 						miv.collapsed = settings.threading === ThreadMode.ThreadOn && miv.messageitem.Message.ThreadCollapsed;
 						if (settings.threading === ThreadMode.ThreadUnread) {
-							miv.collapsed = miv.messageitem.Message.Seen && !miv.findDescendant((dmiv) => !dmiv.messageitem.Message.Seen);
+							miv.collapsed = !miv.findDescendant((dmiv) => !dmiv.messageitem.Message.Seen);
 						}
 						if (requestMsgID > 0 && miv.collapsed) {
 							miv.collapsed = !miv.findDescendant((dmiv) => dmiv.messageitem.Message.ID === requestMsgID);
@@ -5292,6 +5273,16 @@
 			archive2.value = "tar";
 		}, "click"))))));
 	}, "popoverExport");
+	var popoverCreateMailbox = /* @__PURE__ */ __name((reference, prefix) => {
+		let fieldset;
+		let name;
+		const remove = popover(reference, {}, dom.form(/* @__PURE__ */ __name(async function submit(e) {
+			e.preventDefault();
+			await withStatus("Creating mailbox", client.MailboxCreate(prefix + name.value), fieldset);
+			remove();
+		}, "submit"), fieldset = dom.fieldset(dom.label("Name ", name = dom.input(attr.required("yes"), prefix ? [] : focusPlaceholder("Lists/Go/Nuts"))), " ", dom.submitbutton("Create"))));
+		return name;
+	}, "popoverCreateMailbox");
 	var newMailboxView = /* @__PURE__ */ __name((xmb, mailboxlistView, otherMailbox) => {
 		const plusbox = "\u229E";
 		const minusbox = "\u229F";
@@ -5325,14 +5316,7 @@
 				const mailboxIDs = [mbv.mailbox.ID, ...mailboxlistView.mailboxes().filter((mb) => mb.Name.startsWith(mbv.mailbox.Name + "/")).map((mb) => mb.ID)];
 				await withStatus("Marking mailboxes as read", client.MailboxesMarkRead(mailboxIDs));
 			}, "click"))), dom.div(dom.clickbutton("Create mailbox", attr.title("Create new mailbox within this mailbox."), /* @__PURE__ */ __name(function click(e) {
-				let fieldset;
-				let name2;
-				const ref = e.target;
-				const removeCreate = popover(ref, {}, dom.form(/* @__PURE__ */ __name(async function submit(e2) {
-					e2.preventDefault();
-					await withStatus("Creating mailbox", client.MailboxCreate(mbv.mailbox.Name + "/" + name2.value), fieldset);
-					removeCreate();
-				}, "submit"), fieldset = dom.fieldset(dom.label("Name ", name2 = dom.input(attr.required("yes"))), " ", dom.submitbutton("Create"))));
+				const name2 = popoverCreateMailbox(e.target, mbv.mailbox.Name + "/");
 				remove();
 				name2.focus();
 			}, "click"))), dom.div(dom.clickbutton("Move to trash", attr.title("Move mailbox, its messages and its mailboxes to the trash."), /* @__PURE__ */ __name(async function click() {
@@ -5470,9 +5454,14 @@
 			}
 		}, "dragleave"), /* @__PURE__ */ __name(async function drop(e) {
 			e.preventDefault();
+			drags = 0;
 			mbv.root.classList.toggle("dropping", false);
+			const data = e.dataTransfer.getData("application/vnd.mox.messages");
+			if (!data) {
+				return;
+			}
 			const sentMailboxID = mailboxlistView.mailboxes().find((mb) => mb.Sent)?.ID;
-			const mailboxMsgIDs = JSON.parse(e.dataTransfer.getData("application/vnd.mox.messages"));
+			const mailboxMsgIDs = JSON.parse(data);
 			const msgIDs = mailboxMsgIDs.filter((mbMsgID) => mbMsgID[0] !== xmb.ID).filter((mbMsgID) => mailboxMsgIDs.length === 1 || !sentMailboxID || mbMsgID[0] !== sentMailboxID || !otherMailbox(sentMailboxID)).map((mbMsgID) => mbMsgID[1]);
 			await withStatus("Moving to " + xmb.Name, client.MessageMove(msgIDs, xmb.ID, false));
 			if (msgIDs.length === 1) {
@@ -5643,14 +5632,7 @@
 		dom._kids(root, dom.div(attr.role("region"), attr.arialabel("Mailboxes"), dom.div(dom.h1("Mailboxes", css("mailboxesTitle", { display: "inline", fontSize: "inherit" })), " ", dom.clickbutton("...", attr.arialabel("Mailboxes actions"), attr.title("Actions on mailboxes like creating a new mailbox or exporting all email."), /* @__PURE__ */ __name(function click(e) {
 			e.stopPropagation();
 			const remove = popover(e.target, { transparent: true }, dom.div(css("mailboxesActions", { display: "flex", flexDirection: "column", gap: ".5ex" }), dom.div(dom.clickbutton("Create mailbox", attr.arialabel("Create new mailbox."), attr.title("Create new mailbox."), style({ padding: "0 .25em" }), /* @__PURE__ */ __name(function click2(e2) {
-				let fieldset;
-				let name;
-				const ref = e2.target;
-				const removeCreate = popover(ref, {}, dom.form(/* @__PURE__ */ __name(async function submit(e3) {
-					e3.preventDefault();
-					await withStatus("Creating mailbox", client.MailboxCreate(name.value), fieldset);
-					removeCreate();
-				}, "submit"), fieldset = dom.fieldset(dom.label("Name ", name = dom.input(attr.required("yes"), focusPlaceholder("Lists/Go/Nuts"))), " ", dom.submitbutton("Create"))));
+				const name = popoverCreateMailbox(e2.target, "");
 				remove();
 				name.focus();
 			}, "click"))), dom.div(dom.clickbutton("Export as...", /* @__PURE__ */ __name(function click2(e2) {
@@ -5783,9 +5765,7 @@
 				return "";
 			}
 			if (!dt) {
-				const now = /* @__PURE__ */ new Date();
-				const pad0 = /* @__PURE__ */ __name((v) => v <= 9 ? "0" + v : "" + v, "pad0");
-				dt = [now.getFullYear(), pad0(now.getMonth() + 1), pad0(now.getDate())].join("-");
+				dt = localDate(/* @__PURE__ */ new Date());
 			}
 			if (dt && tm) {
 				return dt + "T" + tm;
@@ -5851,7 +5831,7 @@
 			const dt = t.length === 2 || t[0].includes("-") ? t[0] : "";
 			const tm = t.length === 2 ? t[1] : t[0].includes(":") ? t[0] : "";
 			if (dt) {
-				dateElem.value = dt;
+				dateElem.value = fixDate(dt);
 			}
 			if (tm) {
 				timeElem.value = tm;
@@ -5985,11 +5965,8 @@
 		const setPeriod = /* @__PURE__ */ __name((d) => {
 			newestDate.value = "";
 			newestTime.value = "";
-			const pad0 = /* @__PURE__ */ __name((v) => v <= 9 ? "0" + v : "" + v, "pad0");
-			const dt = [d.getFullYear(), pad0(d.getMonth() + 1), pad0(d.getDate())].join("-");
-			const tm = "" + pad0(d.getHours()) + ":" + pad0(d.getMinutes());
-			oldestDate.value = dt;
-			oldestTime.value = tm;
+			oldestDate.value = localDate(d);
+			oldestTime.value = pad0(d.getHours()) + ":" + pad0(d.getMinutes());
 			updateSearchbar();
 		}, "setPeriod");
 		const searchTableStyle = css("searchTable", { width: "100%" });
@@ -6215,7 +6192,7 @@
 				hash = "#";
 			}
 			const l = window.location;
-			const url = l.protocol + "//" + l.host + l.pathname + l.search + hash;
+			const url = l.protocol + "//" + l.host + l.pathname + l.search + hash.replaceAll("%", "%25");
 			window.history.replaceState(void 0, "", url);
 		}, "setLocationHash");
 		const loadSearch = /* @__PURE__ */ __name((q) => {
@@ -6727,8 +6704,22 @@
 			}
 			checkMsglistWidth();
 		});
+		const composeMailto = /* @__PURE__ */ __name(async (opts) => {
+			if (opts.subject && opts.subject.includes("=?")) {
+				opts.subject = await withStatus("Decoding MIME words for subject", client.DecodeMIMEWords(opts.subject));
+			}
+			compose(opts, listMailboxes, setLocationHash);
+		}, "composeMailto");
+		const openDraft = /* @__PURE__ */ __name(async (msgid) => {
+			try {
+				const [mi, pm] = await withStatus("Loading compose message", Promise.all([client.MessageItem(msgid), client.ParsedMessage(msgid)]));
+				await composeDraft(mi, pm, listMailboxes, setLocationHash);
+			} catch (err) {
+				window.alert("Error opening draft message: " + errmsg(err));
+			}
+		}, "openDraft");
 		window.addEventListener("hashchange", async (e) => {
-			const hash = decodeURIComponent(window.location.hash);
+			const hash = locationHash();
 			if (hash.startsWith("#compose ")) {
 				try {
 					const opts = parseComposeMailto(hash.substring("#compose ".length));
@@ -6738,12 +6729,7 @@
 					} else {
 						window.location.hash = "";
 					}
-					(async () => {
-						if (opts.subject && opts.subject.includes("=?")) {
-							opts.subject = await withStatus("Decoding MIME words for subject", client.DecodeMIMEWords(opts.subject));
-						}
-						compose(opts, listMailboxes, setLocationHash);
-					})();
+					composeMailto(opts);
 				} catch (err) {
 					window.alert("Error parsing compose mailto URL: " + errmsg(err));
 					window.location.hash = "";
@@ -6760,14 +6746,7 @@
 				await mailboxlistView.openMailboxID(f.MailboxID, false);
 			}
 			if (editMsgid) {
-				(async () => {
-					try {
-						const [mi, pm] = await withStatus("Loading compose message", Promise.all([client.MessageItem(editMsgid), client.ParsedMessage(editMsgid)]));
-						await composeDraft(mi, pm, listMailboxes, setLocationHash);
-					} catch (err) {
-						window.alert("Error opening draft message: " + errmsg(err));
-					}
-				})();
+				openDraft(editMsgid);
 			}
 			await withStatus("Requesting messages", requestNewView(false, f, notf));
 		});
@@ -6845,14 +6824,14 @@
 				showNotConnected();
 				return;
 			}
-			const h = decodeURIComponent(window.location.hash);
+			const h = locationHash();
 			if (h.startsWith("#compose ")) {
 				try {
 					openComposeOptions = parseComposeMailto(h.substring("#compose ".length));
 				} catch (err) {
 					window.alert("Error parsing mailto URL: " + errmsg(err));
 				}
-				window.location.hash = "";
+				window.history.replaceState(void 0, "", window.location.pathname + window.location.search);
 			}
 			let [searchQuery, msgid, editMsgid, f, notf] = parseLocationHash(mailboxlistView);
 			if (editMsgid && !composeView) {
@@ -6971,21 +6950,18 @@
 			eventSource.addEventListener("start", (e) => {
 				const data = JSON.parse(e.data);
 				if (lastServerVersion && data.Version !== lastServerVersion) {
-					let reload = true;
-					if (composeView && composeView.unsavedChanges()) {
-						try {
-							withStatus("Saving before reloading due to server update", composeView.save());
-						} catch (err) {
-							window.alert("Server was updated, and webmail wants to reload to get the latest changes, but encountered an error while saving changes your open draft message. Please reload at your earliest convenience.");
-							reload = false;
-						}
-					}
-					if (reload) {
+					const reload = /* @__PURE__ */ __name(() => {
 						const u = URL.parse(window.location.href);
 						u.search = "?v=" + data.Version + (u.search ? "&" + u.search.substring(1) : "");
 						window.location.href = u.toString();
+					}, "reload");
+					if (!composeView || !composeView.unsavedChanges()) {
+						reload();
 						return;
 					}
+					composeView.save().then(reload, () => {
+						window.alert("Server was updated, and webmail wants to reload to get the latest changes, but encountered an error while saving changes to your open draft message. Please reload at your earliest convenience.");
+					});
 				}
 				lastServerVersion = data.Version;
 				const start = checkParse(() => parser.EventStart(data));
@@ -7014,27 +6990,6 @@
 				domainAddressConfigs = start.DomainAddressConfigs || {};
 				rejectsMailbox = start.RejectsMailbox;
 				clearList();
-				if (openComposeOptions) {
-					(async () => {
-						if (openComposeOptions.subject && openComposeOptions.subject.includes("=?")) {
-							openComposeOptions.subject = await withStatus("Decoding MIME words for subject", client.DecodeMIMEWords(openComposeOptions.subject));
-						}
-						compose(openComposeOptions, listMailboxes, setLocationHash);
-						openComposeOptions = void 0;
-					})();
-				}
-				if (connectOpenComposeMessageID) {
-					(async () => {
-						const editMsgid2 = connectOpenComposeMessageID;
-						connectOpenComposeMessageID = 0;
-						try {
-							const [mi, pm] = await withStatus("Loading compose message", Promise.all([client.MessageItem(editMsgid2), client.ParsedMessage(editMsgid2)]));
-							await composeDraft(mi, pm, listMailboxes, setLocationHash);
-						} catch (err) {
-							window.alert("Error opening draft message: " + errmsg(err));
-						}
-					})();
-				}
 				let mailboxName = start.MailboxName;
 				let mb = (start.Mailboxes || []).find((mb2) => mb2.Name === start.MailboxName);
 				if (mb) {
@@ -7044,6 +6999,14 @@
 					mailboxName = (start.Mailboxes || []).find((mb2) => mb2.ID === requestFilter.MailboxID)?.Name || "";
 				}
 				mailboxlistView.loadMailboxes(start.Mailboxes || [], search.active ? void 0 : mailboxName);
+				if (openComposeOptions) {
+					composeMailto(openComposeOptions);
+					openComposeOptions = void 0;
+				}
+				if (connectOpenComposeMessageID) {
+					openDraft(connectOpenComposeMessageID);
+					connectOpenComposeMessageID = 0;
+				}
 				if (searchView.root.parentElement) {
 					searchView.ensureLoaded();
 				}

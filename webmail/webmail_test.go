@@ -730,6 +730,8 @@ func TestSanitize(t *testing.T) {
 		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body><a xlink:href="https://badsite" target="_blank" rel="noopener noreferrer">click me</a></body></html>`)
 	check(`<a onclick="evil">click me</a>`,
 		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body><a target="_blank" rel="noopener noreferrer">click me</a></body></html>`)
+	check(`<link rel="dns-prefetch" href="//opened.example"><link rel="stylesheet" href="https://a.example/x.css">`, // DNS lookups are not blocked by CSP.
+		`<html><head><link rel="stylesheet" href="https://a.example/x.css"/><base target="_blank" rel="noopener noreferrer"/></head><body></body></html>`)
 	check(`<iframe src="data:text/html;base64,evilhtml"></iframe>`,
 		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body><iframe></iframe></body></html>`)
 }

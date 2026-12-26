@@ -208,6 +208,17 @@
 	var style = /* @__PURE__ */ __name((x) => {
 		return { _styles: x };
 	}, "style");
+	var popupStyle = { backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" };
+	var loginStyles = {
+		overlay: style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }),
+		reason: style({ marginBottom: "2ex", textAlign: "center" }),
+		popup: style({ ...popupStyle, marginBottom: "20vh" })
+	};
+	var second = 1e3 * 1e3 * 1e3;
+	var minute = 60 * second;
+	var hour = 60 * minute;
+	var day = 24 * hour;
+	var week = 7 * day;
 
 	// .js/webmail/api.js
 	var Validation;
@@ -735,7 +746,7 @@
 	var displayName = /* @__PURE__ */ __name((s) => {
 		const specials = /[()<>\[\]:;@\\,."]/;
 		if (specials.test(s)) {
-			return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"';
+			return '"' + s.replaceAll("\\", "\\\\").replaceAll('"', '\\"') + '"';
 		}
 		return s;
 	}, "displayName");

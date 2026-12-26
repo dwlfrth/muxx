@@ -24,10 +24,7 @@ import (
 // Admin login by accounts with admin rights, from the configuration or OpenFGA.
 func TestAdminAccountAuth(t *testing.T) {
 	log := mlog.New("webadmin", nil)
-	os.RemoveAll("../testdata/webadmin/data")
-	mox.ConfigStaticPath = filepath.FromSlash("../testdata/webadmin/mox.conf")
-	mox.ConfigDynamicPath = filepath.Join(filepath.Dir(mox.ConfigStaticPath), "domains.conf")
-	mox.MustLoadConfig(true, false)
+	loadTestConfig(t)
 	err := store.Init(ctxbg)
 	tcheck(t, err, "store init")
 	defer func() {
@@ -162,7 +159,7 @@ func TestAdminAccountAuth(t *testing.T) {
 	loginFails("server:error", "mjl@mox.example", "test1234")
 
 	// An admin ends an account's sessions and live logins.
-	accSession, _, err := store.SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false)
+	accSession, _, err := store.SessionAdd(ctxbg, log, "mjl", "mjl@mox.example", false, time.Now())
 	tcheck(t, err, "add account session")
 	var ended bool
 	store.LiveLoginAdd("mjl", time.Now(), true, 0, "", "", func() { ended = true })
