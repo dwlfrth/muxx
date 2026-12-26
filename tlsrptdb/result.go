@@ -123,12 +123,13 @@ func AddTLSResults(ctx context.Context, results []TLSResult) error {
 }
 
 // Results returns all TLS results in the database, for all policy domains each
-// with potentially multiple days. Sorted by RecipientDomain and day.
+// with potentially multiple days. Sorted by policy domain, day and recipient
+// domain.
 func Results(ctx context.Context) ([]TLSResult, error) {
 	return bstore.QueryDB[TLSResult](ctx, ResultDB).SortAsc("PolicyDomain", "DayUTC", "RecipientDomain").List()
 }
 
-// ResultsDomain returns all TLSResults for a policy domain, potentially for
+// ResultsPolicyDomain returns all TLSResults for a policy domain, potentially for
 // multiple days.
 func ResultsPolicyDomain(ctx context.Context, policyDomain dns.Domain) ([]TLSResult, error) {
 	return bstore.QueryDB[TLSResult](ctx, ResultDB).FilterNonzero(TLSResult{PolicyDomain: policyDomain.Name()}).SortAsc("DayUTC", "RecipientDomain").List()

@@ -226,7 +226,7 @@ func TestFromIDIncomingDelivery(t *testing.T) {
 	}
 
 	dsncompose := func(m *dsn.Message) []byte {
-		buf, err := m.Compose(pkglog, false)
+		buf, err := m.Compose(false)
 		tcheck(t, err, "compose dsn")
 		return buf
 	}

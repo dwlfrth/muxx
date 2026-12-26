@@ -93,7 +93,7 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			Secode:    smtp.SePol7MissingReqTLS30,
 			Err:       fmt.Errorf("transport %s: message requires verified tls but transport does not verify tls", transportName),
 		}
-		failMsgsDB(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, submiterr)
+		failMsgs(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, submiterr)
 		return
 	}
 
@@ -122,13 +122,9 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 	}
 	metricConnection.WithLabelValues(result).Inc()
 	if err != nil {
-		if conn != nil {
-			err := conn.Close()
-			qlog.Check(err, "closing connection")
-		}
 		qlog.Errorx("dialing for submission", err, slog.String("remote", addr))
 		submiterr = fmt.Errorf("transport %s: dialing %s for submission: %w", transportName, addr, err)
-		failMsgsDB(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, submiterr)
+		failMsgs(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, submiterr)
 		return
 	}
 	dialcancel()
@@ -178,6 +174,8 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 	}
 	client, err := smtpclient.New(clientctx, qlog.Logger, conn, tlsMode, tlsPKIX, mox.Conf.Static.HostnameDomain, transport.DNSHost, opts)
 	if err != nil {
+		cerr := conn.Close()
+		qlog.Check(cerr, "closing connection")
 		smtperr, ok := err.(smtpclient.Error)
 		var remoteMTA dsn.NameIP
 		submiterr = fmt.Errorf("transport %s: establishing smtp session with %s for submission: %w", transportName, addr, err)
@@ -187,7 +185,7 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			submiterr = smtperr
 		}
 		qlog.Errorx("establishing smtp session for submission", submiterr, slog.String("remote", addr))
-		failMsgsDB(qlog, msgs, m0.DialedIPs, backoff, remoteMTA, submiterr)
+		failMsgs(qlog, msgs, m0.DialedIPs, backoff, remoteMTA, submiterr)
 		return
 	}
 	defer func() {
@@ -204,6 +202,7 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 		reqsmtputf8 = true
 		size = int64(len(m0.DSNUTF8))
 	} else {
+		reqsmtputf8 = m0.SMTPUTF8 && client.SupportsSMTPUTF8()
 		req8bit = m0.Has8bit // todo: not require this, but just try to submit?
 		size = m0.Size
 
@@ -212,7 +211,7 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 		if err != nil {
 			qlog.Errorx("opening message for delivery", err, slog.String("remote", addr), slog.String("path", p))
 			submiterr = fmt.Errorf("transport %s: opening message file for submission: %w", transportName, err)
-			failMsgsDB(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, submiterr)
+			failMsgs(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, submiterr)
 			return
 		}
 		msgr = store.FileMsgReader(m0.MsgPrefix, f)
@@ -251,6 +250,9 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 //
 // Also used by deliverLocalserve.
 func processDeliveries(qlog mlog.Log, m0 *Msg, msgs []*Msg, remoteAddr string, remoteHost string, backoff time.Duration, rcptErrs []smtpclient.Response, submiterr error) (failed, delivered int) {
+	if errors.Is(submiterr, smtpclient.ErrNoRecipients) {
+		submiterr = nil // Each recipient has its own error.
+	}
 	var delMsgs []Msg
 	for i, m := range msgs {
 		qmlog := qlog.With(
@@ -273,7 +275,7 @@ func processDeliveries(qlog mlog.Log, m0 *Msg, msgs []*Msg, remoteAddr string, r
 				err = smtperr
 			}
 			qmlog.Errorx("submitting message", err, slog.String("remote", remoteAddr))
-			failMsgsDB(qmlog, []*Msg{m}, m0.DialedIPs, backoff, remoteMTA, err)
+			failMsgs(qmlog, []*Msg{m}, m0.DialedIPs, backoff, remoteMTA, err)
 			failed++
 		} else {
 			resp := rcptErrs[i]

@@ -18,12 +18,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"mime"
-	"mime/multipart"
 	"net/textproto"
-	"net/url"
 	"os"
 	"runtime/debug"
 	"slices"
@@ -43,9 +40,8 @@ import (
 	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxio"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/reportmsg"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
 	"github.com/dwlfrth/muxx/tlsrpt"
@@ -118,7 +114,7 @@ func Start(resolver dns.Resolver) {
 
 			clog := log.WithCid(mox.Cid())
 			clog.Info("sending tls reports", slog.String("day", dayUTC))
-			if err := sendReports(ctx, clog, resolver, db, dayUTC, endUTC); err != nil {
+			if err := sendReports(ctx, clog, resolver, db, dayUTC); err != nil {
 				clog.Errorx("sending tls reports", err)
 				metricReportError.Inc()
 			} else {
@@ -145,21 +141,12 @@ func midnightUTC(now time.Time) time.Time {
 
 // Sleep in between sending two reports.
 // Replaced by tests.
-var sleepBetween = func(ctx context.Context, between time.Duration) (ok bool) {
-	t := time.NewTimer(between)
-	select {
-	case <-ctx.Done():
-		t.Stop()
-		return false
-	case <-t.C:
-		return true
-	}
-}
+var sleepBetween = mox.Sleep
 
 // sendReports gathers all policy domains that have results that should receive a
 // TLS report and sends a report to each if their TLSRPT DNS record has reporting
 // addresses.
-func sendReports(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *bstore.DB, dayUTC string, endTimeUTC time.Time) error {
+func sendReports(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *bstore.DB, dayUTC string) error {
 	type key struct {
 		policyDomain string
 		dayUTC       string
@@ -214,8 +201,7 @@ func sendReports(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *b
 			}
 
 			if n > 0 {
-				ok := sleepBetween(ctx, between)
-				if !ok {
+				if ctxDone := sleepBetween(ctx, between); ctxDone {
 					return
 				}
 			}
@@ -239,7 +225,7 @@ func sendReports(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *b
 					slog.String("daytutc", k.dayUTC),
 					slog.Bool("isrcptdom", isRcptDom))
 				rlog.Info("looking to send tls report for domain")
-				cleanup, err := sendReportDomain(ctx, rlog, resolver, db, endTimeUTC, isRcptDom, k.policyDomain, k.dayUTC)
+				cleanup, err := sendReportDomain(ctx, rlog, resolver, db, isRcptDom, k.policyDomain, k.dayUTC)
 				if err != nil {
 					rlog.Errorx("sending tls report to domain", err)
 					metricReportError.Inc()
@@ -281,11 +267,17 @@ func sendReports(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *b
 // replaceable for testing.
 var queueAdd = queue.Add
 
-func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *bstore.DB, endUTC time.Time, isRcptDom bool, policyDomain, dayUTC string) (cleanup bool, rerr error) {
+func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *bstore.DB, isRcptDom bool, policyDomain, dayUTC string) (cleanup bool, rerr error) {
 	polDom, err := dns.ParseDomain(policyDomain)
 	if err != nil {
 		return false, fmt.Errorf("parsing policy domain for sending tls reports: %v", err)
 	}
+	// Can be an earlier day than the last one, after a temporary error.
+	beginUTC, err := time.Parse("20060102", dayUTC)
+	if err != nil {
+		return false, fmt.Errorf("parsing day for sending tls reports: %v", err)
+	}
+	endUTC := beginUTC.Add(24 * time.Hour)
 
 	// Reports need to be DKIM-signed by the submitter domain. Lookup the DKIM
 	// configuration now. If we don't have any, there is no point sending reports.
@@ -338,7 +330,8 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 		if errors.Is(err, tlsrpt.ErrNoRecord) {
 			return true, nil
 		}
-		cleanup = errors.Is(err, tlsrpt.ErrDNS)
+		// Keep the results after a temporary error, we'll try again next day.
+		cleanup = !errors.Is(err, tlsrpt.ErrDNS)
 		return cleanup, fmt.Errorf("looking up current tlsrpt record for reporting addresses: %v", err)
 	}
 
@@ -347,7 +340,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 
 	for _, l := range record.RUAs {
 		for _, s := range l {
-			u, err := url.Parse(string(s))
+			u, err := s.URI()
 			if err != nil {
 				log.Debugx("parsing rua uri in tlsrpt dns record, ignoring", err, slog.Any("rua", s))
 				continue
@@ -373,7 +366,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 				// them.
 				// ../rfc/8460:320 ../rfc/8460:1055
 				// todo spec: would be good to have clearer distinction between "report" (JSON) and "report message" (message with report attachment, that can be DKIM signed). propose sending report message over https that includes DKIM signature so authenticity can be verified and the report used. ../rfc/8460:310
-				log.Debug("https scheme in rua uri in tlsrpt record, ignoring since they will likey not be used to due lack of authentication", slog.Any("rua", s))
+				log.Debug("https scheme in rua uri in tlsrpt record, ignoring since they will likely not be used due to lack of authentication", slog.Any("rua", s))
 			} else {
 				log.Debug("unknown scheme in rua uri in tlsrpt record, ignoring", slog.Any("rua", s))
 			}
@@ -409,8 +402,6 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 		}
 	}
 
-	beginUTC := endUTC.Add(-24 * time.Hour)
-
 	report := tlsrpt.Report{
 		OrganizationName: fromDom.ASCII,
 		DateRange: tlsrpt.TLSRPTDateRange{
@@ -419,7 +410,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 		},
 		ContactInfo: "postmaster@" + fromDom.ASCII,
 		// todo spec: ../rfc/8460:968 ../rfc/8460:1772 ../rfc/8460:691 subject header assumes a report-id in the form of a msg-id, but example and report-id json field explanation allows free-form report-id's (assuming we're talking about the same report-id here).
-		ReportID: endUTC.Add(-12*time.Hour).Format("20060102") + "." + polDom.ASCII + "@" + fromDom.ASCII,
+		ReportID: dayUTC + "." + polDom.ASCII + "@" + fromDom.ASCII,
 	}
 
 	rcptDomAddresses := map[string][]string{}
@@ -536,7 +527,7 @@ Period: %s - %s UTC
 	reportFilename := fmt.Sprintf("%s!%s!%d!%d.json.gz", fromDom.ASCII, polDom.ASCII, beginUTC.Unix(), endUTC.Add(-time.Second).Unix())
 
 	// Compose the message.
-	msgPrefix, has8bit, smtputf8, messageID, err := composeMessage(ctx, log, msgf, polDom, confDKIM, from, recipients, subject, text, reportFilename, reportFile)
+	msgPrefix, composed, err := composeMessage(ctx, log, msgf, polDom, confDKIM, from, recipients, subject, text, reportFilename, reportFile)
 	if err != nil {
 		return false, fmt.Errorf("composing message with outgoing tls report: %v", err)
 	}
@@ -595,7 +586,7 @@ Period: %s - %s UTC
 			continue
 		}
 
-		qm := queue.MakeMsg(from.Path(), rcpt.Address.Path(), has8bit, smtputf8, msgSize, messageID, []byte(msgPrefix), nil, time.Now(), subject)
+		qm := queue.MakeMsg(from.Path(), rcpt.Address.Path(), composed.Has8bit, composed.SMTPUTF8, msgSize, composed.MessageID, []byte(msgPrefix), nil, time.Now(), subject)
 		// Don't try as long as regular deliveries, and stop before we would send the
 		// delayed DSN. Though we also won't send that due to IsTLSReport.
 		// ../rfc/8460:1077
@@ -619,83 +610,36 @@ Period: %s - %s UTC
 	}
 
 	// Regardless of whether we queued a report, we are not going to keep the
-	// evaluations around. Though this can be overridden if tempError is set.
-	// ../rfc/7489:1785
+	// results around. Though this can be overridden if tempError is set.
 
 	return true, nil
 }
 
-func composeMessage(ctx context.Context, log mlog.Log, mf *os.File, policyDomain dns.Domain, confDKIM config.DKIM, fromAddr smtp.Address, recipients []message.NameAddress, subject, text, filename string, reportFile *os.File) (msgPrefix string, has8bit, smtputf8 bool, messageID string, rerr error) {
-	// We only use smtputf8 if we have to, with a utf-8 localpart. For IDNA, we use ASCII domains.
-	smtputf8 = fromAddr.Localpart.IsInternational()
-	for _, r := range recipients {
-		if smtputf8 {
-			smtputf8 = r.Address.Localpart.IsInternational()
-			break
-		}
+// composeMessage writes the message with the report to mf, and returns its DKIM
+// signature.
+func composeMessage(ctx context.Context, log mlog.Log, mf *os.File, policyDomain dns.Domain, confDKIM config.DKIM, fromAddr smtp.Address, recipients []message.NameAddress, subject, text, filename string, reportFile *os.File) (msgPrefix string, composed reportmsg.Composed, rerr error) {
+	msg := reportmsg.Message{
+		From:       fromAddr,
+		Recipients: recipients,
+		Subject:    subject,
+		Headers: [][2]string{
+			// ../rfc/8460:926
+			{"TLS-Report-Domain", policyDomain.ASCII},
+			{"TLS-Report-Submitter", fromAddr.Domain.ASCII},
+			// TLS failures should be ignored. ../rfc/8460:317 ../rfc/8460:1050
+			{"TLS-Required", "No"},
+		},
+		Text:             text,
+		Attachment:       reportFile,
+		AttachmentHeader: textproto.MIMEHeader{},
+		MultipartType:    `multipart/report; report-type="tlsrpt"`, // ../rfc/8460:916
 	}
-	xc := message.NewComposer(mf, 100*1024*1024, smtputf8)
-	defer func() {
-		x := recover()
-		if x == nil {
-			return
-		}
-		if err, ok := x.(error); ok && errors.Is(err, message.ErrCompose) {
-			rerr = err
-			return
-		}
-		panic(x)
-	}()
-
-	xc.HeaderAddrs("From", []message.NameAddress{{Address: fromAddr}})
-	xc.HeaderAddrs("To", recipients)
-	xc.Subject(subject)
-	// ../rfc/8460:926
-	xc.Header("TLS-Report-Domain", policyDomain.ASCII)
-	xc.Header("TLS-Report-Submitter", fromAddr.Domain.ASCII)
-	// TLS failures should be ignored. ../rfc/8460:317 ../rfc/8460:1050
-	xc.Header("TLS-Required", "No")
-	messageID = fmt.Sprintf("<%s>", mox.MessageIDGen(xc.SMTPUTF8))
-	xc.Header("Message-Id", messageID)
-	xc.Header("Date", time.Now().Format(message.RFC5322Z))
-	xc.Header("User-Agent", moxvar.UserAgent())
-	xc.Header("MIME-Version", "1.0")
-
-	// Multipart message, with a text/plain and the report attached.
-	mp := multipart.NewWriter(xc)
-	// ../rfc/8460:916
-	xc.Header("Content-Type", fmt.Sprintf(`multipart/report; report-type="tlsrpt"; boundary="%s"`, mp.Boundary()))
-	xc.Line()
-
-	// Textual part, just mentioning this is a TLS report.
-	textBody, ct, cte := xc.TextPart("plain", text)
-	textHdr := textproto.MIMEHeader{}
-	textHdr.Set("Content-Type", ct)
-	textHdr.Set("Content-Transfer-Encoding", cte)
-	textp, err := mp.CreatePart(textHdr)
-	xc.Checkf(err, "adding text part to message")
-	_, err = textp.Write(textBody)
-	xc.Checkf(err, "writing text part")
-
-	// TLS report as attachment.
-	ahdr := textproto.MIMEHeader{}
-	ct = mime.FormatMediaType("application/tlsrpt+gzip", map[string]string{"name": filename})
-	ahdr.Set("Content-Type", ct)
-	cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
-	ahdr.Set("Content-Disposition", cd)
-	ahdr.Set("Content-Transfer-Encoding", "base64")
-	ap, err := mp.CreatePart(ahdr)
-	xc.Checkf(err, "adding tls report to message")
-	wc := moxio.Base64Writer(ap)
-	_, err = io.Copy(wc, &moxio.AtReader{R: reportFile})
-	xc.Checkf(err, "adding attachment")
-	err = wc.Close()
-	xc.Checkf(err, "flushing attachment")
-
-	err = mp.Close()
-	xc.Checkf(err, "closing multipart")
-
-	xc.Flush()
+	msg.AttachmentHeader.Set("Content-Type", mime.FormatMediaType("application/tlsrpt+gzip", map[string]string{"name": filename}))
+	msg.AttachmentHeader.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	composed, err := reportmsg.Compose(mf, msg)
+	if err != nil {
+		return "", composed, err
+	}
 
 	selectors := mox.DKIMSelectors(confDKIM)
 	for i, sel := range selectors {
@@ -704,8 +648,9 @@ func composeMessage(ctx context.Context, log mlog.Log, mf *os.File, policyDomain
 		selectors[i] = sel
 	}
 
-	dkimHeader, err := dkim.Sign(ctx, log.Logger, fromAddr.Localpart, fromAddr.Domain, selectors, smtputf8, mf)
-	xc.Checkf(err, "dkim-signing report message")
-
-	return dkimHeader, xc.Has8bit, xc.SMTPUTF8, messageID, nil
+	msgPrefix, err = dkim.Sign(ctx, log.Logger, fromAddr.Localpart, fromAddr.Domain, selectors, composed.SMTPUTF8, mf)
+	if err != nil {
+		return "", composed, fmt.Errorf("dkim-signing report message: %v", err)
+	}
+	return msgPrefix, composed, nil
 }

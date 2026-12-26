@@ -15,7 +15,7 @@ import (
 // queue, or through an incoming DSN (delivery status notification) message.
 type OutgoingEvent string
 
-// note: outgoing hook events are in ../queue/hooks.go, ../mox-/config.go, ../queue.go and ../webapi/gendoc.sh. keep in sync.
+// note: outgoing hook events are in ../queue/hooks.go, ../mox-/configdynamic.go, ../queue.go and ../webapi/gendoc.sh. keep in sync.
 
 // todo: in future have more events: for spam complaints, perhaps mdn's.
 

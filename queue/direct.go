@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -159,7 +160,7 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 		if permanent {
 			err = smtpclient.Error{Permanent: true, Err: err}
 		}
-		failMsgsDB(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
+		failMsgs(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
 		return
 	}
 
@@ -179,7 +180,7 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			} else {
 				qlog.Infox("mtasts lookup temporary error, aborting delivery attempt", err, slog.Any("domain", origNextHop))
 				recipientDomainResult.Summary.TotalFailureSessionCount++
-				failMsgsDB(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
+				failMsgs(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
 				return
 			}
 		}
@@ -232,7 +233,6 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 
 		qlog.Info("delivering to remote", slog.Any("remote", h))
 		nqlog := qlog.WithCid(mox.Cid())
-		var remoteIP net.IP
 
 		enforceMTASTS := policy != nil && policy.Mode == mtasts.ModeEnforce
 		tlsMode := smtpclient.TLSOpportunistic
@@ -288,7 +288,7 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			result = deliverHost(ctx, nqlog, resolver, dialer, ourHostname, transportName, transportDirect, h, enforceMTASTS, haveMX, origNextHopAuthentic, origNextHop, expandedNextHopAuthentic, expandedNextHop, msgResps, smtpclient.TLSSkip, false, &tlsrpt.Result{})
 		}
 
-		remoteMTA = dsn.NameIP{Name: h.XString(false), IP: remoteIP}
+		remoteMTA = dsn.NameIP{Name: h.XString(false), IP: result.remoteIP}
 		if result.err != nil {
 			lastErr = result.err
 			var cerr smtpclient.Error
@@ -321,21 +321,8 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			}
 			kick()
 		}
-		if len(result.failed) > 0 {
-			err := DB.Write(context.Background(), func(tx *bstore.Tx) error {
-				for _, mr := range result.failed {
-					failMsgsTx(nqlog, tx, []*Msg{mr.msg}, m0.DialedIPs, backoff, remoteMTA, smtpclient.Error(mr.resp))
-				}
-				return nil
-			})
-			if err != nil {
-				for _, mr := range result.failed {
-					nqlog.Errorx("error processing delivery failure for messages", err,
-						slog.Int64("msgid", mr.msg.ID),
-						slog.Any("recipient", mr.msg.Recipient()))
-				}
-			}
-			kick()
+		for _, mr := range result.failed {
+			failMsgs(nqlog, []*Msg{mr.msg}, m0.DialedIPs, backoff, remoteMTA, smtpclient.Error(mr.resp))
 		}
 		return
 	}
@@ -360,11 +347,11 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			Secode:    smtp.SePol7MissingReqTLS30,
 			Err:       fmt.Errorf("destination servers do not support requiretls"),
 		}
-		failMsgsDB(qlog, msgs, m0.DialedIPs, backoff, remoteMTA, err)
+		failMsgs(qlog, msgs, m0.DialedIPs, backoff, remoteMTA, err)
 		return
 	}
 
-	failMsgsDB(qlog, msgs, m0.DialedIPs, backoff, remoteMTA, lastErr)
+	failMsgs(qlog, msgs, m0.DialedIPs, backoff, remoteMTA, lastErr)
 	return
 }
 
@@ -554,17 +541,20 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 			hostResult = tlsrpt.MakeResult(tlsrpt.NoPolicyFound, tlsaBaseDomain)
 		} else if err != nil {
 			fd := tlsrpt.Details(tlsrpt.ResultTLSAInvalid, "")
+			var hostSummary tlsrpt.Summary
 			var errCode adns.ErrorCode
 			if errors.As(err, &errCode) {
 				fd.FailureReasonCode = fmt.Sprintf("extended-dns-error-%d-%s", errCode, strings.ReplaceAll(errCode.String(), " ", "-"))
 				if errCode.IsAuthentication() {
 					// Result: ../rfc/8460:580
 					fd.ResultType = tlsrpt.ResultDNSSECInvalid
-					countResultFailure()
+					recipientDomainResult.Summary.TotalFailureSessionCount++
+					hostSummary.TotalFailureSessionCount++
 				}
 			}
 			hostResult = tlsrpt.Result{
 				Policy:         tlsrpt.TLSAPolicy(daneRecords, tlsaBaseDomain),
+				Summary:        hostSummary,
 				FailureDetails: []tlsrpt.FailureDetails{fd},
 			}
 
@@ -615,7 +605,7 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 	metricConnection.WithLabelValues(dialResult).Inc()
 	if err != nil {
 		log.Debugx("connecting to remote smtp", err, slog.Any("host", host))
-		return deliverResult{err: fmt.Errorf("dialing smtp server: %v", err)}
+		return deliverResult{err: fmt.Errorf("dialing smtp server: %w", err)}
 	}
 
 	var mailFrom string
@@ -669,9 +659,10 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 			STARTTLS:   sc.TLSConnectionState() != nil,
 			RequireTLS: sc.SupportsRequireTLS(),
 		}
-		if err = updateRecipientDomainTLS(ctx, log, m0.SenderAccount, rdt); err != nil {
-			err = fmt.Errorf("storing recipient domain tls status: %w", err)
-		}
+		accountWork(log, func() {
+			err := updateRecipientDomainTLS(mox.Shutdown, log, m0.SenderAccount, rdt)
+			log.Check(err, "storing recipient domain tls status")
+		})
 	}
 
 	inspectError := func(err error) error {
@@ -740,6 +731,21 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 		req8bit := has8bit && mox.Pedantic
 
 		resps, err := sc.DeliverMultiple(ctx, mailFrom, rcpts, size, msg, req8bit, smtputf8, m0.RequireTLS != nil && *m0.RequireTLS)
+		for i, r := range resps {
+			if r.Code != smtp.C250Completed && r.Err != nil {
+				if cerr, ok := inspectError(smtpclient.Error(r)).(smtpclient.Error); ok {
+					resps[i] = smtpclient.Response(cerr)
+				}
+			}
+		}
+		if errors.Is(err, smtpclient.ErrNoRecipients) {
+			// Each recipient has its own response. If all can be tried again, we try the next
+			// host, as for a single recipient.
+			if n == len(msgResps) && !slices.ContainsFunc(resps, func(r smtpclient.Response) bool { return r.Permanent }) {
+				return deliverResult{err: smtpclient.Error(resps[0])}
+			}
+			err = nil
+		}
 		if err != nil && (len(resps) == 0 && n == len(msgResps) || len(resps) == len(msgResps)) {
 			// If error and it applies to all recipients, return a single error.
 			return deliverResult{err: inspectError(err)}
@@ -759,6 +765,7 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 				mr.resp = resps[i]
 				delivered = append(delivered, mr)
 			} else {
+				mr.resp = resps[i]
 				failed = append(failed, mr)
 			}
 		}

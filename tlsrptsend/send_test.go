@@ -394,7 +394,7 @@ func TestSendReports(t *testing.T) {
 		return <-step
 	}
 
-	sleepBetween = func(ctx context.Context, d time.Duration) (ok bool) { return true }
+	sleepBetween = func(ctx context.Context, d time.Duration) (ctxDone bool) { return false }
 
 	test := func(results []tlsrptdb.TLSResult, expReports map[string][]tlsrpt.Report) {
 		t.Helper()
@@ -524,4 +524,68 @@ func TestSendReports(t *testing.T) {
 	dom.ExternalMX = true
 	mox.Conf.Dynamic.Domains["mox.example"] = dom
 	test(tlsResults, map[string][]tlsrpt.Report{})
+}
+
+// After a temporary DNS error the results are kept, and sent the next day in a
+// report about their own day.
+func TestSendReportsRetry(t *testing.T) {
+	os.RemoveAll("../testdata/tlsrptsend/data")
+	mox.Context = ctxbg
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/tlsrptsend/mox.conf")
+	mox.MustLoadConfig(true, false)
+	err := tlsrptdb.Init()
+	tcheckf(t, err, "init database")
+	defer tlsrptdb.Close()
+	origQueueAdd, origSleep := queueAdd, sleepBetween
+	defer func() { queueAdd, sleepBetween = origQueueAdd, origSleep }()
+	sleepBetween = func(ctx context.Context, between time.Duration) (ctxDone bool) { return false }
+
+	add := func(dayUTC string) {
+		t.Helper()
+		err := tlsrptdb.ResultDB.Insert(ctxbg, &tlsrptdb.TLSResult{
+			PolicyDomain:    "remote.example",
+			DayUTC:          dayUTC,
+			RecipientDomain: "remote.example",
+			SendReport:      true,
+			Results: []tlsrpt.Result{{
+				Policy:  tlsrpt.ResultPolicy{Type: tlsrpt.NoPolicyFound, Domain: "remote.example"},
+				Summary: tlsrpt.Summary{TotalFailureSessionCount: 1},
+			}},
+		})
+		tcheckf(t, err, "insert result")
+	}
+	var mutex sync.Mutex
+	days := map[string]string{}
+	queueAdd = func(ctx context.Context, log mlog.Log, senderAccount string, msgFile *os.File, qml ...queue.Msg) error {
+		mutex.Lock()
+		defer mutex.Unlock()
+		r, err := tlsrpt.ParseMessage(log.Logger, msgFile)
+		if err != nil {
+			return err
+		}
+		days[r.DateRange.Start.UTC().Format(time.RFC3339)] = r.ReportID
+		return nil
+	}
+
+	resolver := dns.MockResolver{
+		TXT:  map[string][]string{"_smtp._tls.remote.example.": {"v=TLSRPTv1; rua=mailto:☺@remote.example"}},
+		Fail: []string{"txt _smtp._tls.remote.example."},
+	}
+	log := mlog.New("tlsrptsend", nil)
+	add("20240101")
+	err = sendReports(ctxbg, log, resolver, tlsrptdb.ResultDB, "20240101")
+	tcheckf(t, err, "send reports")
+	tcompare(t, days, map[string]string{})
+
+	resolver.Fail = nil
+	add("20240102")
+	err = sendReports(ctxbg, log, resolver, tlsrptdb.ResultDB, "20240102")
+	tcheckf(t, err, "send reports")
+	tcompare(t, days, map[string]string{
+		"2024-01-01T00:00:00Z": "20240101.remote.example@mox.example",
+		"2024-01-02T00:00:00Z": "20240102.remote.example@mox.example",
+	})
+	n, err := bstore.QueryDB[tlsrptdb.TLSResult](ctxbg, tlsrptdb.ResultDB).Count()
+	tcheckf(t, err, "count results")
+	tcompare(t, n, 0)
 }

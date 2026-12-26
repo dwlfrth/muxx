@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/mlog"
@@ -252,7 +254,7 @@ func TestReport(t *testing.T) {
 			t.Fatalf("parsing TLSRPT from message %q: %s", file.Name(), err)
 		}
 		report := reportJSON.Convert()
-		if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "mox.example"}, "tlsrpt@mox.example", false, &report); err != nil {
+		if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "mox.example"}, "tlsrpt@mox.example", &report); err != nil {
 			t.Fatalf("adding report to database: %s", err)
 		}
 	}
@@ -262,7 +264,7 @@ func TestReport(t *testing.T) {
 		t.Fatalf("parsing report: %v", err)
 	}
 	report := reportJSON.Convert()
-	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "company-y.example"}, "tlsrpt@company-y.example", false, &report); err != nil {
+	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "company-y.example"}, "tlsrpt@company-y.example", &report); err != nil {
 		t.Fatalf("adding report to database: %s", err)
 	}
 
@@ -272,7 +274,7 @@ func TestReport(t *testing.T) {
 		t.Fatalf("parsing report with negative counts: %v", err)
 	}
 	negReport := negJSON.Convert()
-	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "negative.example"}, "tlsrpt@negative.example", false, &negReport); err != nil {
+	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "negative.example"}, "tlsrpt@negative.example", &negReport); err != nil {
 		t.Fatalf("adding report with negative counts: %v", err)
 	}
 
@@ -294,7 +296,11 @@ func TestReport(t *testing.T) {
 
 	start, _ := time.Parse(time.RFC3339, "2016-04-01T00:00:00Z")
 	end, _ := time.Parse(time.RFC3339, "2016-04-01T23:59:59Z")
-	records, err = RecordsPeriodDomain(ctxbg, start, end, dns.Domain{ASCII: "test.xmox.nl"})
+	records = nil
+	err = RecordsPeriodDomain(ctxbg, start, end, dns.Domain{ASCII: "test.xmox.nl"}, func(r Record) error {
+		records = append(records, r)
+		return nil
+	})
 	if err != nil || len(records) != 1 {
 		t.Fatalf("got err %v, records %#v, expected no error with 1 record", err, records)
 	}
@@ -305,7 +311,7 @@ func TestReport(t *testing.T) {
 		t.Fatalf("parsing report: %v", err)
 	}
 	report = reportJSON.Convert()
-	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "remote.example"}, "postmaster@remote.example", false, &report); err != nil {
+	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "remote.example"}, "postmaster@remote.example", &report); err != nil {
 		t.Errorf("adding report to database: %s", err)
 	}
 
@@ -315,7 +321,7 @@ func TestReport(t *testing.T) {
 		t.Fatalf("parsing report: %v", err)
 	}
 	report = reportJSON.Convert()
-	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "remote.example"}, "postmaster@remote.example", false, &report); err != nil {
+	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "remote.example"}, "postmaster@remote.example", &report); err != nil {
 		t.Errorf("adding report to database: %s", err)
 	}
 
@@ -325,7 +331,7 @@ func TestReport(t *testing.T) {
 		t.Fatalf("parsing report: %v", err)
 	}
 	report = reportJSON.Convert()
-	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "remote.example"}, "postmaster@remote.example", false, &report); err == nil {
+	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "remote.example"}, "postmaster@remote.example", &report); err == nil {
 		t.Errorf("adding report with all unknown domains, expected error")
 	}
 }
@@ -368,7 +374,7 @@ func TestReportLimits(t *testing.T) {
 	}
 	from := dns.Domain{ASCII: "sender.example"}
 	add := func(r *tlsrpt.Report, from dns.Domain) error {
-		return AddReport(ctxbg, pkglog, from, "tlsrpt@"+from.ASCII, false, r)
+		return AddReport(ctxbg, pkglog, from, "tlsrpt@"+from.ASCII, r)
 	}
 
 	if err := add(report(maxReportPolicies+1, 0), from); !errors.Is(err, ErrReportLimit) {
@@ -419,8 +425,17 @@ func TestReportLimits(t *testing.T) {
 	if err := add(report(1, 0), dns.Domain{ASCII: "last.example"}); err != nil {
 		t.Fatalf("last report within limit for all senders: %v", err)
 	}
-	if err := add(report(1, 0), dns.Domain{ASCII: "new.example"}); !errors.Is(err, ErrReportLimit) {
+	// Not counted in the metrics: the limits would not bound those counts.
+	refused := report(1, 1)
+	refused.Policies[0].FailureDetails[0] = tlsrpt.FailureDetails{ResultType: tlsrpt.ResultDANERequired, FailedSessionCount: 1 << 40}
+	if err := add(refused, dns.Domain{ASCII: "new.example"}); !errors.Is(err, ErrReportLimit) {
 		t.Fatalf("report over limit for all senders: got err %v, expected ErrReportLimit", err)
+	}
+	var m dto.Metric
+	if err := metricSession.WithLabelValues(string(tlsrpt.ResultDANERequired)).Write(&m); err != nil {
+		t.Fatalf("reading metric: %v", err)
+	} else if n := m.Counter.GetValue(); n >= 1<<40 {
+		t.Fatalf("refused report counted in metrics, got %v", n)
 	}
 }
 
@@ -438,7 +453,7 @@ func TestReportLimitIndex(t *testing.T) {
 	}
 	before := ReportDB.Stats()
 	r := &tlsrpt.Report{Policies: []tlsrpt.Result{{Policy: tlsrpt.ResultPolicy{Type: tlsrpt.NoPolicyFound, Domain: "test.xmox.nl"}}}}
-	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "sender.example"}, "tlsrpt@sender.example", false, r); err != nil {
+	if err := AddReport(ctxbg, pkglog, dns.Domain{ASCII: "sender.example"}, "tlsrpt@sender.example", r); err != nil {
 		t.Fatalf("add report: %v", err)
 	}
 	after := ReportDB.Stats()

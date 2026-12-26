@@ -36,7 +36,7 @@ type HostPref struct {
 // If it is an IP address, it is the only destination to try. Otherwise CNAMEs of
 // the domain are followed. Then MX records for the expanded CNAME are looked up.
 // If no MX record is present, the original domain is returned. If an MX record is
-// present but indicates the domain does not accept email, ErrNoMail is returned.
+// present but indicates the domain does not accept email, errNoMail is returned.
 // If valid MX records were found, the MX target hosts are returned.
 //
 // haveMX indicates if an MX record was found.
@@ -314,7 +314,7 @@ func GatherTLSA(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, h
 }
 
 // lookupTLSACNAME composes a TLSA domain name to lookup, follows CNAMEs and looks
-// up TLSA records. no TLSA records exist, a nil error is returned as it means
+// up TLSA records. If no TLSA records exist, a nil error is returned as it means
 // the host does not opt-in to DANE.
 func lookupTLSACNAME(ctx context.Context, log mlog.Log, resolver dns.Resolver, port int, protocol string, host dns.Domain) (l []adns.TLSA, rerr error) {
 	name := fmt.Sprintf("_%d._%s.%s", port, protocol, host.ASCII+".")

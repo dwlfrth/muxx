@@ -67,7 +67,7 @@ func SuppressionAdd(ctx context.Context, originalAddress smtp.Path, sup *webapi.
 	return DB.Insert(ctx, sup)
 }
 
-// SuppressionRemove removes a suppression. The base address for the the given
+// SuppressionRemove removes a suppression. The base address for the given
 // address is removed.
 //
 // SuppressionRemove does not check if an account exists.
@@ -114,13 +114,13 @@ func suppressionProcess(log mlog.Log, tx *bstore.Tx, scl ...suppressionCheck) (s
 			OriginalAddress: origAddr,
 		}
 
-		if isImmedateBlock(sc.Code, sc.Secode) {
+		if isImmediateBlock(sc.Code, sc.Secode) {
 			sup.Reason = fmt.Sprintf("delivery failure from %s with smtp code %d, enhanced code %q", sc.Source, sc.Code, sc.Secode)
 		} else {
 			// If two most recent deliveries failed (excluding this one, so three most recent
 			// messages including this one), we'll add the address to the list.
 			q := bstore.QueryTx[MsgRetired](tx)
-			q.FilterNonzero(MsgRetired{RecipientAddress: origAddr})
+			q.FilterNonzero(MsgRetired{RecipientAddress: origAddr, SenderAccount: sc.Account})
 			q.FilterNotEqual("ID", sc.MsgID)
 			q.SortDesc("LastActivity")
 			q.Limit(2)
@@ -145,7 +145,7 @@ func suppressionProcess(log mlog.Log, tx *bstore.Tx, scl ...suppressionCheck) (s
 // Decide whether an SMTP code and short enhanced code is a reason for an
 // immediate suppression listing. For some errors, we don't want to bother the
 // remote mail server again, or they may decide our behaviour looks spammy.
-func isImmedateBlock(code int, secode string) bool {
+func isImmediateBlock(code int, secode string) bool {
 	switch code {
 	case smtp.C521HostNoMail, // Host is not interested in accepting email at all.
 		smtp.C550MailboxUnavail, // Likely mailbox does not exist.

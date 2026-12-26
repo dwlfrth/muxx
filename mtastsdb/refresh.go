@@ -148,7 +148,7 @@ func refreshDomain(ctx context.Context, log mlog.Log, db *bstore.DB, resolver dn
 		// Try to fetch new policy. It could be just DNS that is down. We don't want to let our policy expire.
 	}
 
-	p, _, err := mtasts.FetchPolicy(ctx, log.Logger, d)
+	p, ptext, err := mtasts.FetchPolicy(ctx, log.Logger, d)
 	if err != nil {
 		if !errors.Is(err, mtasts.ErrNoPolicy) || pr.Mode != mtasts.ModeNone {
 			log.Errorx("refreshing mtasts policy for domain", err, slog.Any("domain", d))
@@ -161,6 +161,7 @@ func refreshDomain(ctx context.Context, log mlog.Log, db *bstore.DB, resolver dn
 		"ValidEnd":   now.Add(time.Duration(p.MaxAgeSeconds) * time.Second),
 		"Backoff":    false,
 		"Policy":     *p,
+		"PolicyText": ptext,
 	}
 	if record != nil {
 		update["RecordID"] = record.ID

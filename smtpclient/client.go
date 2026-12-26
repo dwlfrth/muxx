@@ -853,13 +853,7 @@ func (c *Client) hello(ctx context.Context, tlsMode TLSMode, ehloHostname dns.Do
 		// don't want to log the TLS stream. So we'll do TLS on the underlying connection,
 		// but make sure any bytes already read and in the buffer are used for the TLS
 		// handshake.
-		conn := c.conn
-		if n := c.r.Buffered(); n > 0 {
-			conn = &moxio.PrefixConn{
-				PrefixReader: io.LimitReader(c.r, int64(n)),
-				Conn:         conn,
-			}
-		}
+		conn := moxio.PrefixConn(c.conn, c.r)
 
 		tlsConfig := c.tlsConfig()
 		nconn := tls.Client(conn, tlsConfig)
@@ -1124,12 +1118,6 @@ func (c *Client) SupportsSMTPUTF8() bool {
 	return c.extSMTPUTF8
 }
 
-// SupportsStartTLS returns whether the SMTP server supports the STARTTLS
-// extension.
-func (c *Client) SupportsStartTLS() bool {
-	return c.extStartTLS
-}
-
 // SupportsRequireTLS returns whether the SMTP server supports the REQUIRETLS
 // extension. The REQUIRETLS extension is only announced after enabling
 // STARTTLS.
@@ -1172,15 +1160,16 @@ func (c *Client) Deliver(ctx context.Context, mailFrom string, rcptTo string, ms
 	return err
 }
 
-var errNoRecipientsPipelined = errors.New("no recipients accepted in pipelined transaction")
-var errNoRecipients = errors.New("no recipients accepted in transaction")
+// ErrNoRecipients is returned for a transaction with multiple recipients that were
+// all refused.
+var ErrNoRecipients = errors.New("no recipients accepted in transaction")
 
 // DeliverMultiple is like Deliver, but attempts to deliver a message to multiple
 // recipients.  Errors about the entire transaction, such as i/o errors or error
 // responses to the MAIL FROM or DATA commands, are returned by a non-nil rerr. If
 // rcptTo has a single recipient, an error to the RCPT TO command is returned in
 // rerr instead of rcptResps. Otherwise, the SMTP response for each recipient is
-// returned in rcptResps.
+// returned in rcptResps, also with ErrNoRecipients, when all were refused.
 //
 // The caller should take extLimit* into account when sending. And recognize
 // recipient response code "452" to mean that a recipient limit was reached,
@@ -1314,6 +1303,8 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 			rcptResps[i] = Response{permanent, code, secode, "rcptto", firstLine, moreLines, err}
 			if code == smtp.C250Completed {
 				nok++
+			} else if err == nil {
+				rcptResps[i].Err = fmt.Errorf("%w: got %d, expected 2xx", ErrStatus, code)
 			}
 		}
 
@@ -1373,7 +1364,7 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 			if len(rcptTo) == 1 {
 				panic(Error(rcptResps[0]))
 			}
-			c.xerrorf(false, 0, "", "", nil, "%w", errNoRecipientsPipelined)
+			c.xerrorf(false, 0, "", "", nil, "%w", ErrNoRecipients)
 		}
 
 		if datacode != smtp.C354Continue {
@@ -1417,7 +1408,7 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 			if len(rcptTo) == 1 {
 				panic(Error(rcptResps[0]))
 			}
-			c.xerrorf(false, 0, "", "", nil, "%w", errNoRecipients)
+			c.xerrorf(false, 0, "", "", nil, "%w", ErrNoRecipients)
 		}
 
 		c.cmds[0] = "data"
@@ -1470,24 +1461,31 @@ func (c *Client) Reset() (rerr error) {
 	return
 }
 
-// Botched returns whether this connection is botched, e.g. a protocol error
-// occurred and the connection is in unknown state, and cannot be used for message
-// delivery.
-func (c *Client) Botched() bool {
-	return c.botched || c.origConn == nil
-}
-
 // Close cleans up the client, closing the underlying connection.
 //
 // If the connection is initialized and not botched, a QUIT command is sent and the
 // response read with a short timeout before closing the underlying connection.
 //
-// Close returns any error encountered during QUIT and closing.
+// Close returns any error encountered while writing QUIT and closing. Not getting
+// a response to QUIT is not an error.
 func (c *Client) Close() (rerr error) {
 	if c.origConn == nil {
 		return ErrClosed
 	}
 
+	defer func() {
+		err := c.origConn.Close()
+		if c.conn != c.origConn {
+			// This is the TLS connection. Close will attempt to write a close notification.
+			// But it will fail quickly because the underlying socket was closed.
+			c.conn.Close()
+		}
+		c.origConn = nil
+		c.conn = nil
+		if rerr == nil {
+			rerr = err
+		}
+	}()
 	defer c.recover(&rerr)
 
 	if !c.botched {
@@ -1498,23 +1496,10 @@ func (c *Client) Close() (rerr error) {
 		if err := c.conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 			c.log.Infox("setting read deadline for reading quit response", err)
 		} else if _, err := bufs.Readline(c.log, c.r); err != nil {
-			rerr = fmt.Errorf("reading response to quit command: %v", err)
 			c.log.Debugx("reading quit response", err)
 		}
 	}
-
-	err := c.origConn.Close()
-	if c.conn != c.origConn {
-		// This is the TLS connection. Close will attempt to write a close notification.
-		// But it will fail quickly because the underlying socket was closed.
-		c.conn.Close()
-	}
-	c.origConn = nil
-	c.conn = nil
-	if rerr != nil {
-		rerr = err
-	}
-	return
+	return nil
 }
 
 // Conn returns the connection with the initialized SMTP session, possibly wrapping

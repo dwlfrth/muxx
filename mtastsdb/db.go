@@ -110,25 +110,21 @@ func lookup(ctx context.Context, log mlog.Log, domain dns.Domain) (*PolicyRecord
 	if domain.IsZero() {
 		return nil, fmt.Errorf("empty domain")
 	}
-	now := timeNow()
-	q := bstore.QueryDB[PolicyRecord](ctx, DB)
-	q.FilterNonzero(PolicyRecord{Domain: domain.Name()})
-	q.FilterGreater("ValidEnd", now)
-	pr, err := q.Get()
-	if err == bstore.ErrAbsent {
-		return nil, ErrNotFound
-	} else if err != nil {
+	pr, err := Cached(ctx, domain)
+	if err != nil {
 		return nil, err
+	} else if pr == nil {
+		return nil, ErrNotFound
 	}
 
-	pr.LastUse = now
-	if err := DB.Update(ctx, &pr); err != nil {
+	pr.LastUse = timeNow()
+	if err := DB.Update(ctx, pr); err != nil {
 		log.Errorx("marking cached mta-sts policy as used in database", err)
 	}
 	if pr.Backoff {
 		return nil, ErrBackoff
 	}
-	return &pr, nil
+	return pr, nil
 }
 
 // Cached returns the cached, unexpired policy record for domain, or nil if there
