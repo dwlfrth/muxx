@@ -942,8 +942,14 @@ func failDrop(ctx context.Context, log mlog.Log, filter Filter, fail bool) (affe
 				msgs[i].LastAttempt = &now
 			}
 		}
-		if err := retireMsgs(log, tx, event, 0, "", nil, msgs...); err != nil {
-			return fmt.Errorf("removing queue messages from database: %w", err)
+		byAccount := map[string][]Msg{}
+		for _, m := range msgs {
+			byAccount[m.SenderAccount] = append(byAccount[m.SenderAccount], m)
+		}
+		for _, l := range byAccount {
+			if err := retireMsgs(log, tx, event, 0, "", nil, l...); err != nil {
+				return fmt.Errorf("removing queue messages from database: %w", err)
+			}
 		}
 		return metricHoldUpdate(tx)
 	})
@@ -1233,6 +1239,8 @@ func removeMsgsFS(log mlog.Log, msgs ...Msg) error {
 // Move one or more messages to retire list or remove it. Webhooks are scheduled.
 // IDs of msgs in suppressedMsgIDs caused a suppression to be added.
 //
+// All msgs must be of the same account: its webhook and retention settings are used.
+//
 // Callers should update Msg.Results before calling.
 //
 // Callers must remove the messages from the file system after the commit, see
@@ -1438,10 +1446,17 @@ func prepareDelivery(msgID int64) (a attempt, rerr error) {
 		}
 
 		// Check if recipient is on suppression list. If so, fail delivery.
-		qsup := bstore.QueryTx[webapi.Suppression](tx)
-		qsup.FilterNonzero(webapi.Suppression{Account: m0.SenderAccount, BaseAddress: baseAddress(m0.Recipient()).XString(true)})
-		if exists, err := qsup.Exists(); err != nil {
-			return fmt.Errorf("checking whether recipient address is in suppression list: %w", err)
+		suppressed := func(m *Msg) (bool, error) {
+			q := bstore.QueryTx[webapi.Suppression](tx)
+			q.FilterNonzero(webapi.Suppression{Account: m.SenderAccount, BaseAddress: baseAddress(m.Recipient()).XString(true)})
+			exists, err := q.Exists()
+			if err != nil {
+				return false, fmt.Errorf("checking whether recipient address is in suppression list: %w", err)
+			}
+			return exists, nil
+		}
+		if exists, err := suppressed(m0); err != nil {
+			return err
 		} else if exists {
 			err := fmt.Errorf("not delivering to recipient address %s: %w", m0.Recipient().XString(true), errSuppressed)
 			a.refused = smtpclient.Error{Permanent: true, Err: err}
@@ -1472,6 +1487,12 @@ func prepareDelivery(msgID int64) (a attempt, rerr error) {
 					continue
 				}
 				if tn, _, ok := resolveTransport(m); !ok || tn != a.transportName {
+					continue
+				}
+				// Refused in its own delivery attempt.
+				if exists, err := suppressed(&m); err != nil {
+					return err
+				} else if exists {
 					continue
 				}
 				if err := register(&m); err != nil {

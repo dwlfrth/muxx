@@ -659,7 +659,7 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 			STARTTLS:   sc.TLSConnectionState() != nil,
 			RequireTLS: sc.SupportsRequireTLS(),
 		}
-		accountWork(log, func() {
+		accountWork(log, m0.SenderAccount, func() {
 			err := updateRecipientDomainTLS(mox.Shutdown, log, m0.SenderAccount, rdt)
 			log.Check(err, "storing recipient domain tls status")
 		})

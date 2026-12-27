@@ -251,6 +251,87 @@ func TestDeliverAccountBusy(t *testing.T) {
 	t.Fatalf("got %d dsns, expected 2", len(dsnText(t, acc)))
 }
 
+// A delivery waits once for a busy account, not again for each refused recipient,
+// each of which gets a DSN.
+func TestDeliverAccountBusyRecipients(t *testing.T) {
+	acc, cleanup := setup(t)
+	defer cleanup()
+
+	defer func(d time.Duration) { accountWaitMax = d }(accountWaitMax)
+	accountWaitMax = 300 * time.Millisecond
+
+	const n = 20
+	responses := map[string]string{}
+	var rcpts []string
+	for i := range n {
+		rcpt := fmt.Sprintf("a%d@other.example", i)
+		rcpts = append(rcpts, rcpt)
+		responses[rcpt] = "550 5.1.1 unknown"
+	}
+	tdial(t, responses)
+	l := tadd(t, "mjl", rcpts...)
+	acc.WithWLock(func() {
+		start := time.Now()
+		tdeliver(t, deliverResolver, l[0])
+		if d := time.Since(start); d > 3*time.Second {
+			t.Fatalf("delivery waited %v for busy account", d)
+		}
+	})
+	for range 500 {
+		accountsBusy.Lock()
+		busy := len(accountsBusy.work)
+		accountsBusy.Unlock()
+		if busy == 0 && len(dsnText(t, acc)) == n {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("got %d dsns, expected %d, or account still marked busy", len(dsnText(t, acc)), n)
+}
+
+// A recipient on the suppression list is refused, also when it is not the first of
+// the recipients of a message at a domain.
+func TestDeliverSuppressedRecipient(t *testing.T) {
+	_, cleanup := setup(t)
+	defer cleanup()
+
+	tdial(t, nil)
+	err := SuppressionAdd(ctxbg, tpath(t, "b@other.example"), &webapi.Suppression{Account: "bogus"})
+	tcheck(t, err, "add suppression")
+	l := tadd(t, "bogus", "a@other.example", "b@other.example", "c@other.example")
+	tdeliver(t, deliverResolver, l[0])
+	tcompare(t, tretired(t, l[0].ID).Success, true)
+	tcompare(t, tretired(t, l[2].ID).Success, true)
+	m := Msg{ID: l[1].ID}
+	err = DB.Get(ctxbg, &m)
+	tcheck(t, err, "get message of suppressed recipient")
+	tcompare(t, m.Attempts, 0)
+
+	tdeliver(t, deliverResolver, l[1])
+	mr := tretired(t, l[1].ID)
+	tcompare(t, mr.Success, false)
+	if !strings.Contains(mr.LastResult().Error, errSuppressed.Error()) {
+		t.Fatalf("got result %q, expected suppressed", mr.LastResult().Error)
+	}
+}
+
+// Dropping messages of several accounts uses the webhook of each account: that of the
+// first message got the events of all.
+func TestDropAccounts(t *testing.T) {
+	_, cleanup := setup(t)
+	defer cleanup()
+
+	tadd(t, "hook", "a@other.example")
+	tadd(t, "mjl", "b@other.example") // Without webhook.
+	n, err := Drop(ctxbg, pkglog, Filter{})
+	tcheck(t, err, "drop")
+	tcompare(t, n, 2)
+	hooks, err := bstore.QueryDB[Hook](ctxbg, DB).List()
+	tcheck(t, err, "list hooks")
+	tcompare(t, len(hooks), 1)
+	tcompare(t, hooks[0].Account, "hook")
+}
+
 // tlsaResolver fails TLSA lookups with a DNSSEC error.
 type tlsaResolver struct{ dns.MockResolver }
 

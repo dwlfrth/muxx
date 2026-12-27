@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -206,11 +207,26 @@ func storeFailure(qlog mlog.Log, tx *bstore.Tx, msgs []*Msg, dialedIPs map[strin
 // message, a variable for tests.
 var accountWaitMax = 5 * time.Second
 
+// accountsBusy counts, per account, the work the queue no longer waits for.
+var accountsBusy = struct {
+	sync.Mutex
+	work map[string]int
+}{work: map[string]int{}}
+
 // accountWork runs fn, which needs the account of a message, and waits for it up
 // to accountWaitMax, after which fn continues on its own. An import or a slow IMAP
 // client can keep an account locked for minutes, and ten deliveries waiting for it
-// would stop delivery for all accounts.
-func accountWork(log mlog.Log, fn func()) {
+// would stop delivery for all accounts. While such work continues, further work on
+// the account is not waited for: a delivery can fail for many recipients, each with
+// a DSN.
+//
+// shortcut: work still waiting for the account when the server stops is lost, store
+// DSNs in the queue database if that turns out to matter.
+func accountWork(log mlog.Log, account string, fn func()) {
+	accountsBusy.Lock()
+	busy := accountsBusy.work[account] > 0
+	accountsBusy.Unlock()
+
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -224,10 +240,25 @@ func accountWork(log mlog.Log, fn func()) {
 		}()
 		fn()
 	}()
+	if busy {
+		return
+	}
 	select {
 	case <-done:
 	case <-time.After(accountWaitMax):
-		log.Info("account is busy, queue continues without waiting for it")
+		log.Info("account is busy, queue continues without waiting for it", slog.String("account", account))
+		accountsBusy.Lock()
+		accountsBusy.work[account]++
+		accountsBusy.Unlock()
+		go func() {
+			<-done
+			accountsBusy.Lock()
+			defer accountsBusy.Unlock()
+			accountsBusy.work[account]--
+			if accountsBusy.work[account] == 0 {
+				delete(accountsBusy.work, account)
+			}
+		}()
 	}
 }
 
@@ -386,13 +417,6 @@ func deliverDSN(log mlog.Log, m Msg, remoteMTA dsn.NameIP, secodeOpt, errmsg str
 		log.Check(err, "queue dsn: closing account", slog.String("sender", m.Sender().XString(m.SMTPUTF8)), slog.String("kind", kind))
 	}
 
-	msgFile, err := store.CreateMessageTemp(log, "queue-dsn")
-	if err != nil {
-		closeAccount()
-		qlog("creating temporary message file", err)
-		return
-	}
-
 	msg := store.Message{
 		Received:  time.Now(),
 		MsgPrefix: []byte{},
@@ -409,18 +433,25 @@ func deliverDSN(log mlog.Log, m Msg, remoteMTA dsn.NameIP, secodeOpt, errmsg str
 		log.Info("delivering dsn for failure to deliver outgoing dmarc report")
 	}
 
-	accountWork(log, func() {
+	accountWork(log, acc.Name, func() {
 		defer closeAccount()
-		defer store.CloseRemoveTempFile(log, msgFile, "dsn message")
-
-		msgWriter := message.NewWriter(msgFile)
-		if _, err := msgWriter.Write(msgData); err != nil {
-			qlog("writing dsn message", err)
-			return
-		}
-		msg.Size = msgWriter.Size
 
 		acc.WithWLock(func() {
+			// Only now, so many DSNs waiting for the account do not each have a file open.
+			msgFile, err := store.CreateMessageTemp(log, "queue-dsn")
+			if err != nil {
+				qlog("creating temporary message file", err)
+				return
+			}
+			defer store.CloseRemoveTempFile(log, msgFile, "dsn message")
+
+			msgWriter := message.NewWriter(msgFile)
+			if _, err := msgWriter.Write(msgData); err != nil {
+				qlog("writing dsn message", err)
+				return
+			}
+			msg.Size = msgWriter.Size
+
 			if err := acc.DeliverMailbox(log, mailbox, "", &msg, msgFile); err != nil {
 				qlog("delivering dsn to mailbox", err)
 			}
