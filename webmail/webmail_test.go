@@ -732,8 +732,17 @@ func TestSanitize(t *testing.T) {
 		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body><a target="_blank" rel="noopener noreferrer">click me</a></body></html>`)
 	check(`<link rel="dns-prefetch" href="//opened.example"><link rel="stylesheet" href="https://a.example/x.css">`, // DNS lookups are not blocked by CSP.
 		`<html><head><link rel="stylesheet" href="https://a.example/x.css"/><base target="_blank" rel="noopener noreferrer"/></head><body></body></html>`)
+	// Browsers read noscript, as scripts are blocked, and its text is not escaped again.
+	check(`<body><noscript><link rel="preconnect" href="https://opened.example"><a href="https://badsite">click me</a></noscript>`,
+		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body></body></html>`)
+	check(`<body>a<noscript>&lt;link rel="preconnect" href="https://opened.example"&gt;</noscript>b`,
+		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body>ab</body></html>`)
 	check(`<iframe src="data:text/html;base64,evilhtml"></iframe>`,
-		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body><iframe></iframe></body></html>`)
+		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body></body></html>`)
+	check(`a<iframe src="https://opened.example"></iframe><iframe srcdoc="<link rel=preconnect href=https://opened.example>"></iframe>b`, // Browsers connect, CSP or not.
+		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><body>ab</body></html>`)
+	check(`<frameset><frame src="https://opened.example"></frameset>`,
+		`<html><head><base target="_blank" rel="noopener noreferrer"/></head><frameset></frameset></html>`)
 }
 
 // TestInlineSanitizeHTMLTooLarge checks that an html part larger than

@@ -990,6 +990,17 @@ var targetable = map[string]bool{
 	"base": true,
 }
 
+// removeElements are the elements not shown. Browsers connect to the host of a frame
+// before CSP blocks loading it, which tells the sender the message is opened. The
+// contents of srcdoc and noscript are only text to us, but elements to a browser
+// with scripts disabled, as messages are shown.
+var removeElements = map[string]bool{
+	"script":   true,
+	"noscript": true,
+	"iframe":   true,
+	"frame":    true,
+}
+
 // isStylesheet returns whether a link element is only for a stylesheet.
 func isStylesheet(node *html.Node) bool {
 	for _, a := range node.Attr {
@@ -1000,7 +1011,7 @@ func isStylesheet(node *html.Node) bool {
 	return false
 }
 
-// sanitizeNode removes script elements, links other than stylesheets, on* attributes, javascript: href
+// sanitizeNode removes the elements in removeElements, links other than stylesheets, on* attributes, javascript: href
 // attributes, adds target="_blank" to all links and to a base tag.
 func sanitizeNode(node *html.Node) {
 	i := 0
@@ -1039,9 +1050,9 @@ func sanitizeNode(node *html.Node) {
 		cur := node
 		node = node.NextSibling
 
-		// Remove script elements, and links other than stylesheets: dns-prefetch and
-		// preconnect are not blocked by CSP, and tell the sender the message is opened.
-		if cur.Type == html.ElementNode && (cur.Data == "script" || cur.Data == "link" && !isStylesheet(cur)) {
+		// Links other than stylesheets are removed too: dns-prefetch and preconnect are not
+		// blocked by CSP, and tell the sender the message is opened.
+		if cur.Type == html.ElementNode && (removeElements[cur.Data] || cur.Data == "link" && !isStylesheet(cur)) {
 			parent.RemoveChild(cur)
 			continue
 		}
