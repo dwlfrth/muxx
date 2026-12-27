@@ -231,8 +231,8 @@ func TestServer(t *testing.T) {
 	l.IMAPS.Enabled = true
 	l.IMAPS.EnabledOnHTTPS = true
 	srv := portServes("local", l)[443]
-	imap := make(chan struct{}, 1)
-	nextProto := tlsNextProtoMap{"imap": func(_ *http.Server, conn *tls.Conn, _ http.Handler) { imap <- struct{}{} }}
+	imap := make(chan net.Conn, 1)
+	nextProto := tlsNextProtoMap{"imap": func(_ *http.Server, conn *tls.Conn, _ http.Handler) { imap <- conn.NetConn() }}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	tcheck(t, err, "listen")
@@ -260,7 +260,12 @@ func TestServer(t *testing.T) {
 	}
 
 	conn := dial("imap")
-	<-imap
+	// IMAP sets keepalive on the TCP connection.
+	if x, ok := (<-imap).(interface{ NetConn() net.Conn }); !ok {
+		t.Fatalf("tcp connection not available to imap")
+	} else if _, ok := x.NetConn().(*net.TCPConn); !ok {
+		t.Fatalf("got %T, expected tcp connection", x.NetConn())
+	}
 	conn.Close()
 
 	// The first connection is still open.

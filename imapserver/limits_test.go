@@ -332,3 +332,18 @@ func tcompare(t *testing.T, got, exp any) {
 		t.Fatalf("got %v, expected %v", got, exp)
 	}
 }
+
+// wrappedConn is like the HTTP server's connections.
+type wrappedConn struct{ net.Conn }
+
+func (c wrappedConn) NetConn() net.Conn { return c.Conn }
+
+// Keepalive is set on the TCP connection, also for IMAP through the HTTP server.
+func TestUnwrapConn(t *testing.T) {
+	tc := &net.TCPConn{}
+	for _, c := range []net.Conn{tc, tls.Server(tc, nil), tls.Server(wrappedConn{tc}, nil)} {
+		if got := unwrapConn(c); got != tc {
+			t.Fatalf("unwrapping %T: got %T, expected the tcp connection", c, got)
+		}
+	}
+}

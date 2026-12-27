@@ -757,6 +757,18 @@ func (c *conn) xreadliteral(size int64, sync bool) []byte {
 
 var cleanClose struct{} // Sentinel value for panic/recover indicating clean close of connection.
 
+// unwrapConn returns the connection under TLS, and under the HTTP server's wrapper
+// for counting connections.
+func unwrapConn(c net.Conn) net.Conn {
+	for {
+		x, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			return c
+		}
+		c = x.NetConn()
+	}
+}
+
 // serve handles a single IMAP connection on nc.
 //
 // If xtls is set, immediate TLS should be enabled on the connection, unless
@@ -819,11 +831,7 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 	// Many IMAP connections use IDLE to wait for new incoming messages. We'll enable
 	// keepalive to get a higher chance of the connection staying alive, or otherwise
 	// detecting broken connections early.
-	tcpconn := c.conn
-	if viaHTTPS {
-		tcpconn = nc.(*tls.Conn).NetConn()
-	}
-	if tc, ok := tcpconn.(*net.TCPConn); ok {
+	if tc, ok := unwrapConn(nc).(*net.TCPConn); ok {
 		if err := tc.SetKeepAlivePeriod(5 * time.Minute); err != nil {
 			c.log.Errorx("setting keepalive period", err)
 		} else if err := tc.SetKeepAlive(true); err != nil {

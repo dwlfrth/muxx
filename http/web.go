@@ -1000,6 +1000,9 @@ func (c limitConn) Close() error {
 	return c.Conn.Close()
 }
 
+// NetConn returns the connection itself, e.g. for setting its keepalive.
+func (c limitConn) NetConn() net.Conn { return c.Conn }
+
 // Serve starts serving on the initialized listeners.
 func Serve() {
 	loadStaticGzipCache(mox.DataDirPath("tmp/httpstaticcompresscache"), 512*1024*1024)
