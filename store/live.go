@@ -131,14 +131,20 @@ func liveAppPasswordConnections(accName string) map[int64]int {
 	return m
 }
 
-// liveLoginsEndAll ends all live logins of the account, and those whose
-// credentials were checked before now when they register. Called after the
+// liveEndedAllSet records that all logins of the account end now. Called after the
 // change of credentials is stored.
-func liveLoginsEndAll(accName string) int {
+func liveEndedAllSet(accName string) {
 	live.Lock()
+	defer live.Unlock()
 	live.endedAll[accName] = time.Now()
-	live.Unlock()
-	return liveLoginsEnd(accName, func(*liveLogin) bool { return true })
+}
+
+// liveEndedAllSince returns whether all logins of the account were ended after
+// checked, when the credentials of a login were checked.
+func liveEndedAllSince(accName string, checked time.Time) bool {
+	live.Lock()
+	defer live.Unlock()
+	return checked.Before(live.endedAll[accName])
 }
 
 // liveLoginsEnd ends the account's live logins that match, and returns how many.

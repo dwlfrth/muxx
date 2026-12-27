@@ -29,6 +29,8 @@ import (
 
 	"github.com/mjl-/sconf"
 
+	"slices"
+
 	"github.com/dwlfrth/muxx/admin"
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/dns"
@@ -40,7 +42,6 @@ import (
 	"github.com/dwlfrth/muxx/rdap"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
-	"slices"
 )
 
 //go:embed mox.service
@@ -98,8 +99,11 @@ output of "mox config describe-domains" and see the output of
 	}
 
 	// Write all output to quickstart.log.
-	logfile, err := os.Create("quickstart.log")
+	// It will have passwords, so only for us, also if the file already exists.
+	logfile, err := os.OpenFile("quickstart.log", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	xcheckf(err, "creating quickstart.log")
+	err = logfile.Chmod(0600)
+	xcheckf(err, "setting permissions of quickstart.log")
 
 	origStdout := os.Stdout
 	origStderr := os.Stderr
@@ -625,24 +629,9 @@ in mox.conf and use it in "Routes" in domains.conf. See
 			fmt.Printf(" error: %s (continuing)\n\n", err)
 		} else {
 			age := time.Since(registration)
-			const day = 24 * time.Hour
-			const year = 365 * day
-			years := age / year
-			days := (age - years*year) / day
-			var s string
-			if years == 1 {
-				s = "1 year, "
-			} else if years > 0 {
-				s = fmt.Sprintf("%d years, ", years)
-			}
-			if days == 1 {
-				s += "1 day"
-			} else {
-				s += fmt.Sprintf("%d days", days)
-			}
-			fmt.Printf(" %s", s)
+			fmt.Printf(" %s", formatAge(age))
 			// 6 weeks is a guess, mail servers/service providers will have different policies.
-			if age < 6*7*day {
+			if age < 6*7*24*time.Hour {
 				fmt.Printf(" (recent!)\nWARNING: Mail servers may treat messages coming from recently registered domains\n(in the order of weeks to months) with suspicion, with higher probability of\nmessages being classified as junk.\n\n")
 			} else {
 				fmt.Printf(" OK\n\n")
@@ -1060,7 +1049,7 @@ have been configured correctly. The DNS records to add:
 
 	records, err := admin.DomainRecords(confDomain, domain, domainDNSSECResult.Authentic, "letsencrypt.org", "")
 	if err != nil {
-		fatalf("making required DNS records")
+		fatalf("making required DNS records: %v", err)
 	}
 	fmt.Print("\n\n" + strings.Join(records, "\n") + "\n\n\n\n")
 
@@ -1096,7 +1085,6 @@ starting up. You may want to enable mox as a service.
 		service := strings.ReplaceAll(moxService, "mox", moxvar.ProductName())
 		service = strings.ReplaceAll(service, "/home/"+moxvar.ProductName(), pwd)
 		xwritefile(moxvar.ProductName()+".service", []byte(service), 0644)
-		cleanupPaths = append(cleanupPaths, moxvar.ProductName()+".service")
 		fmt.Print(moxvar.Rename(`See mox.service for a systemd service file. To enable and start:
 
 	sudo chmod 644 mox.service
@@ -1107,7 +1095,6 @@ starting up. You may want to enable mox as a service.
 	} else if runtime.GOOS == "freebsd" {
 		rc := strings.ReplaceAll(moxFreebsdRc, "mox", moxvar.ProductName())
 		xwritefile(moxvar.ProductName()+".freebsd.rc", []byte(rc), 0555)
-		cleanupPaths = append(cleanupPaths, moxvar.ProductName()+".freebsd.rc")
 		fmt.Print(moxvar.Rename(`See mox.freebsd.rc for a FreeBSD rc file. To enable and start, run as root:
 
 	mkdir -p /usr/local/etc/rc.d/

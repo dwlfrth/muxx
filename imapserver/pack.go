@@ -1,11 +1,13 @@
 package imapserver
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/store"
 )
 
 type token interface {
@@ -141,14 +143,28 @@ func (t readerSyncliteral) pack(c *conn) string {
 }
 
 func (t readerSyncliteral) xwriteTo(c *conn, xw io.Writer) {
-	buf, err := io.ReadAll(t.r)
-	if err != nil {
-		panic(err)
+	// We need the size before the data. A large part, up to the whole message, goes
+	// through a file, a few connections fetching them could use all memory.
+	var buf bytes.Buffer
+	size, err := io.Copy(&buf, io.LimitReader(t.r, readerSyncliteralMemory))
+	xcheckf(err, "reading data")
+	r := io.Reader(&buf)
+	if size == readerSyncliteralMemory {
+		f, err := store.CreateMessageTemp(c.log, "imap-fetch")
+		xcheckf(err, "creating temp file")
+		defer store.CloseRemoveTempFile(c.log, f, "temporary file for fetch")
+		n, err := io.Copy(f, t.r)
+		xcheckf(err, "writing data to temp file")
+		_, err = f.Seek(0, io.SeekStart)
+		xcheckf(err, "seek temp file")
+		size += n
+		r = io.MultiReader(&buf, f)
 	}
-	fmt.Fprintf(xw, "{%d}\r\n", len(buf))
-	defer c.xtracewrite(mlog.LevelTracedata)()
-	xw.Write(buf)
+	readerSizeSyncliteral{r, size, false}.xwriteTo(c, xw)
 }
+
+// How much data of unknown size is kept in memory. Changed during tests.
+var readerSyncliteralMemory int64 = 1024 * 1024
 
 // list with tokens space-separated
 type listspace []token

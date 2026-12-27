@@ -229,6 +229,7 @@ fieldset { border: 0; }
 		<p>Configure webhooks in mox to receive notifications about outgoing delivery event, and/or incoming deliveries of messages.</p>
 		<p>Documentation and examples:</p>
 		<p><a href="{{ .WebapiDocsURL }}">{{ .WebapiDocsURL }}</a></p>
+		<p><a href="{{ .WebhookDocsURL }}">{{ .WebhookDocsURL }}</a></p>
 		<h2>Methods</h2>
 		<p>The methods below are available in this version of mox. Follow a link for an example request/response JSON, and a button to make an API call.</p>
 		<ul>
@@ -352,6 +353,14 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A browser keeps the credentials after a call from the page above, and would send
+	// them along with a form that another website posts here.
+	if err := http.NewCrossOriginProtection().Check(r); err != nil {
+		log.Debugx("refusing cross-origin request", err)
+		http.Error(w, "403 - forbidden - "+err.Error(), http.StatusForbidden)
+		return
+	}
+
 	// Account is available during call, but we close it before we start writing a
 	// response, to prevent slow readers from holding a reference for a long time.
 	var acc *store.Account
@@ -384,7 +393,10 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "500 - internal server error - cannot find remote ip", http.StatusInternalServerError)
 		return
 	}
-	if !mox.LimiterFailedAuth.CanAdd(clientIP, t0, 1) {
+	// Counted before the check, and reset on success, as for web logins: checking first
+	// and counting a failure after the password check let concurrent requests all
+	// pass the limit.
+	if !mox.LimiterFailedAuth.Add(clientIP, t0, 1) {
 		metrics.AuthenticationRatelimitedInc("webapi")
 		log.Debug("refusing connection due to many auth failures", slog.Any("clientip", clientIP))
 		http.Error(w, "429 - too many auth attempts", http.StatusTooManyRequests)
@@ -431,7 +443,6 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var err error
 	acc, la.AccountName, _, err = store.OpenEmailAuth(log, email, password, true, store.ProtocolWebAPI)
 	if err != nil {
-		mox.LimiterFailedAuth.Add(clientIP, t0, 1)
 		if errors.Is(err, mox.ErrDomainNotFound) || errors.Is(err, mox.ErrAddressNotFound) || errors.Is(err, store.ErrUnknownCredentials) || errors.Is(err, store.ErrLoginDisabled) {
 			log.Debug("bad http basic authentication credentials")
 			metricResults.WithLabelValues(fn, "badauth").Inc()
@@ -459,9 +470,18 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ct == "multipart/form-data" {
+		// The HTTP server only removes them for the original request, not for this copy.
+		defer func() {
+			if r.MultipartForm != nil {
+				err := r.MultipartForm.RemoveAll()
+				log.Check(err, "removing temporary files of request")
+			}
+		}()
+		// Files are written to temporary files before the message size is checked.
+		r.Body = http.MaxBytesReader(w, r.Body, 2*s.maxMsgSize)
 		err = r.ParseMultipartForm(200 * 1024)
 	} else {
-		err = r.ParseForm()
+		err = r.ParseForm() // At most 10 MB, Go's limit without a MaxBytesReader.
 	}
 	if err != nil {
 		writeError(webapi.Error{Code: "protocol", Message: "parsing form: " + err.Error()})
@@ -562,19 +582,45 @@ func xdbwrite(ctx context.Context, acc *store.Account, fn func(tx *bstore.Tx)) {
 	xcheckf(err, "transaction")
 }
 
-func xdbread(ctx context.Context, acc *store.Account, fn func(tx *bstore.Tx)) {
-	err := acc.DB.Read(ctx, func(tx *bstore.Tx) error {
-		fn(tx)
-		return nil
-	})
-	xcheckf(err, "transaction")
-}
-
 func xcheckcontrol(s string) {
 	for _, c := range s {
 		if c < 0x20 {
 			xcheckuserf(errors.New("control characters not allowed"), "checking header values")
 		}
+	}
+}
+
+// xcheckHeaderName checks the name of an additional header. Headers that Send adds
+// itself are refused: a second From, for example, would get around the check that
+// the account may use the address, for a domain without DKIM (signing refuses it).
+func xcheckHeaderName(name string, m webapi.Message) {
+	valid := name != ""
+	for _, c := range name {
+		valid = valid && c > ' ' && c < 0x7f && c != ':'
+	}
+	if !valid {
+		xcheckuserf(fmt.Errorf("invalid name %q", name), "checking additional header")
+	}
+
+	var have bool
+	switch strings.ToLower(name) {
+	case "from", "date", "message-id", "mime-version", "content-type", "content-transfer-encoding":
+		have = true
+	case "bcc":
+		have = len(m.BCC) > 0 // For the copy in the Sent mailbox.
+	case "to":
+		have = len(m.To) > 0
+	case "cc":
+		have = len(m.CC) > 0
+	case "reply-to":
+		have = len(m.ReplyTo) > 0
+	case "subject":
+		have = m.Subject != ""
+	case "references", "in-reply-to":
+		have = len(m.References) > 0
+	}
+	if have {
+		xcheckuserf(fmt.Errorf("%s is set through the other fields of the request", name), "checking additional header")
 	}
 }
 
@@ -649,19 +695,6 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 	if len(recipients) == 0 {
 		return resp, webapi.Error{Code: "noRecipients", Message: "no recipients"}
 	}
-
-	// Check outgoing message rate limit.
-	xdbread(ctx, acc, func(tx *bstore.Tx) {
-		msglimit, rcptlimit, err := acc.SendLimitReached(tx, recipients)
-		if msglimit >= 0 {
-			metricSubmission.WithLabelValues("messagelimiterror").Inc()
-			panic(webapi.Error{Code: "messageLimitReached", Message: "outgoing message rate limit reached"})
-		} else if rcptlimit >= 0 {
-			metricSubmission.WithLabelValues("recipientlimiterror").Inc()
-			panic(webapi.Error{Code: "recipientLimitReached", Message: "outgoing new recipient rate limit reached"})
-		}
-		xcheckf(err, "checking send limit")
-	})
 
 	// If we have a non-ascii localpart, we will be sending with smtputf8. We'll go
 	// full utf-8 then.
@@ -764,7 +797,7 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 
 	var haveUserAgent bool
 	for _, kv := range req.Headers {
-		xcheckcontrol(kv[0])
+		xcheckHeaderName(kv[0], m)
 		xcheckcontrol(kv[1])
 		xc.Header(kv[0], kv[1])
 		if strings.EqualFold(kv[0], "User-Agent") || strings.EqualFold(kv[0], "X-Mailer") {
@@ -846,7 +879,7 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 		xcheckf(err, "write html part")
 	}
 
-	xaddFileBase64 := func(ct string, inline bool, filename string, cid string, base64Data string) {
+	xaddFileData := func(ct string, inline bool, filename string, cid string, r io.Reader) error {
 		h := textproto.MIMEHeader{}
 		disp := "attachment"
 		if inline {
@@ -854,25 +887,21 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 		}
 		cd := mime.FormatMediaType(disp, map[string]string{"filename": filename})
 
-		xcheckcontrol(ct)
-		h.Set("Content-Type", ct)
+		if ct != "" {
+			xcheckcontrol(ct)
+			h.Set("Content-Type", ct)
+		}
 		h.Set("Content-Disposition", cd)
 		if cid != "" {
 			xcheckcontrol(cid)
 			h.Set("Content-ID", cid)
 		}
 		h.Set("Content-Transfer-Encoding", "base64")
-		p := xcreatePart(h)
-
-		for len(base64Data) > 0 {
-			line := base64Data
-			n := min(len(line), 76) // ../rfc/2045:1372
-			line, base64Data = base64Data[:n], base64Data[n:]
-			_, err := p.Write([]byte(line))
-			xcheckf(err, "writing attachment")
-			_, err = p.Write([]byte("\r\n"))
-			xcheckf(err, "writing attachment")
+		bw := moxio.Base64Writer(xcreatePart(h))
+		if _, err := io.Copy(bw, r); err != nil {
+			return err
 		}
+		return bw.Close()
 	}
 	xaddJSONFiles := func(l []webapi.File, inline bool) {
 		for _, f := range l {
@@ -884,11 +913,9 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 				}
 			}
 
-			// Ensure base64 is valid, then we'll write the original string.
-			_, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(f.Data)))
+			// Encoded again: the data can have line endings, at any place.
+			err := xaddFileData(f.ContentType, inline, f.Name, f.ContentID, base64.NewDecoder(base64.StdEncoding, strings.NewReader(f.Data)))
 			xcheckuserf(err, "parsing attachment as base64")
-
-			xaddFileBase64(f.ContentType, inline, f.Name, f.ContentID, f.Data)
 		}
 	}
 	xaddFile := func(fh *multipart.FileHeader, inline bool) {
@@ -912,28 +939,8 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 			}
 		}
 
-		h := textproto.MIMEHeader{}
-		disp := "attachment"
-		if inline {
-			disp = "inline"
-		}
-		cd := mime.FormatMediaType(disp, map[string]string{"filename": fh.Filename})
-
-		if ct != "" {
-			h.Set("Content-Type", ct)
-		}
-		h.Set("Content-Disposition", cd)
-		cid := fh.Header.Get("Content-ID")
-		if cid != "" {
-			h.Set("Content-ID", cid)
-		}
-		h.Set("Content-Transfer-Encoding", "base64")
-		p := xcreatePart(h)
-		bw := moxio.Base64Writer(p)
-		_, err = io.Copy(bw, f)
+		err = xaddFileData(ct, inline, fh.Filename, fh.Header.Get("Content-ID"), f)
 		xcheckf(err, "adding uploaded file")
-		err = bw.Close()
-		xcheckf(err, "flushing uploaded file")
 	}
 
 	cur = alternative
@@ -1037,6 +1044,21 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 		}
 		qml[i] = qm
 	}
+	// Check and record the outgoing message rate limit.
+	var msglimit, rcptlimit int
+	xdbwrite(ctx, acc, func(tx *bstore.Tx) {
+		var err error
+		msglimit, rcptlimit, err = acc.SendLimitAdd(tx, recipients)
+		xcheckf(err, "checking send limit")
+	})
+	if msglimit >= 0 {
+		metricSubmission.WithLabelValues("messagelimiterror").Inc()
+		panic(webapi.Error{Code: "messageLimitReached", Message: "outgoing message rate limit reached"})
+	} else if rcptlimit >= 0 {
+		metricSubmission.WithLabelValues("recipientlimiterror").Inc()
+		panic(webapi.Error{Code: "recipientLimitReached", Message: "outgoing new recipient rate limit reached"})
+	}
+
 	err = queue.Add(ctx, log, acc.Name, dataFile, qml...)
 	if err != nil {
 		metricSubmission.WithLabelValues("queueerror").Inc()
@@ -1164,7 +1186,6 @@ func (s server) SuppressionRemove(ctx context.Context, req webapi.SuppressionRem
 func (s server) SuppressionPresent(ctx context.Context, req webapi.SuppressionPresentRequest) (resp webapi.SuppressionPresentResult, err error) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	addr := xparseAddress(req.EmailAddress)
-	xcheckuserf(err, "parsing address %q", req.EmailAddress)
 	sup, err := queue.SuppressionLookup(ctx, reqInfo.Account.Name, addr.Path())
 	if sup != nil {
 		resp.Present = true
@@ -1175,12 +1196,7 @@ func (s server) SuppressionPresent(ctx context.Context, req webapi.SuppressionPr
 func xwebapiAddresses(l []message.Address) (r []webapi.NameAddress) {
 	r = make([]webapi.NameAddress, len(l))
 	for i, ma := range l {
-		dom, err := dns.ParseDomain(ma.Host)
-		xcheckf(err, "parsing host %q for address", ma.Host)
-		lp, err := smtp.ParseLocalpart(ma.User)
-		xcheckf(err, "parsing localpart %q for address", ma.User)
-		path := smtp.Path{Localpart: lp, IPDomain: dns.IPDomain{Domain: dom}}
-		r[i] = webapi.NameAddress{Name: ma.Name, Address: path.XString(true)}
+		r[i] = webapi.NameAddress{Name: ma.Name, Address: queue.FormatAddress(ma)}
 	}
 	return r
 }
@@ -1349,6 +1365,9 @@ func (s server) MessagePartGet(ctx context.Context, req webapi.MessagePartGetReq
 		}
 		p = p.Parts[index]
 	}
+	// Without, the browser is told the detected type: HTML from a message, opened from
+	// the page for this method, would run as one of our own pages.
+	reqInfo.Response.Header().Set("Content-Type", "application/octet-stream")
 	return struct {
 		io.Reader
 		io.Closer

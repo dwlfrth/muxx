@@ -70,6 +70,9 @@ func TestParse(t *testing.T) {
 		if r.Policy != "" {
 			rr.Policy = r.Policy
 		}
+		if r.SubdomainPolicy != "" {
+			rr.SubdomainPolicy = r.SubdomainPolicy
+		}
 		if r.AggregateReportAddresses != nil {
 			rr.AggregateReportAddresses = r.AggregateReportAddresses
 		}
@@ -118,6 +121,15 @@ func TestParse(t *testing.T) {
 		Percentage: 25,
 	}))
 
+	// Keywords are case-insensitive, addresses are not. Also at the end of the record.
+	valid("v=DMARC1; p=reject; rua=mailto:Reports@example.com; ruf=mailto:Reports@example.com; sp=None", record(Record{
+		Policy:                   "reject",
+		SubdomainPolicy:          "none",
+		AggregateReportAddresses: []URI{{Address: "mailto:Reports@example.com"}},
+		FailureReportAddresses:   []URI{{Address: "mailto:Reports@example.com"}},
+	}))
+	valid("v=DMARC1; p=reject; sp=Quarantine", record(Record{Policy: "reject", SubdomainPolicy: "quarantine"}))
+
 	valid("V = DMARC1 ; P = reject ;\tSP=none; unknown \t=\t ignored-future-value \t ; adkim=s; aspf=s; rua=mailto:dmarc-feedback@example.com  ,\t\tmailto:tld-test@thirdparty.example.net!10m; RUF=mailto:auth-reports@example.com  ,\t\tmailto:tld-test@thirdparty.example.net!0G; RI = 123; FO = 0:1:d:s ; RF= afrf : other; Pct = 0",
 		Record{
 			Version:         "DMARC1",
@@ -139,4 +151,29 @@ func TestParse(t *testing.T) {
 			Percentage:                 0,
 		},
 	)
+}
+
+// TestRecordString checks that a record with all fields set is the same after
+// formatting and parsing it.
+func TestRecordString(t *testing.T) {
+	exp := Record{
+		Version:                    "DMARC1",
+		Policy:                     "reject",
+		SubdomainPolicy:            "none",
+		AggregateReportAddresses:   []URI{{Address: "mailto:a@example.com", MaxSize: 10, Unit: "m"}},
+		FailureReportAddresses:     []URI{{Address: "mailto:f@example.com"}},
+		ADKIM:                      "s",
+		ASPF:                       "s",
+		AggregateReportingInterval: 123,
+		FailureReportingOptions:    []string{"1", "d"},
+		ReportingFormat:            []string{"afrf", "other"},
+		Percentage:                 50,
+	}
+	r, _, err := ParseRecord(exp.String())
+	if err != nil {
+		t.Fatalf("parsing %q: %v", exp.String(), err)
+	}
+	if !reflect.DeepEqual(*r, exp) {
+		t.Fatalf("got %#v, expected %#v", *r, exp)
+	}
 }

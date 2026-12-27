@@ -20,12 +20,37 @@ import (
 
 var ErrNoReport = errors.New("no dmarc aggregate report found in message")
 
-// ParseReport parses an XML aggregate feedback report.
-// The maximum report size is 20MB.
+// MaxRecords is the maximum number of records in a report. Large senders' reports
+// list one record per source IP.
+const MaxRecords = 10000
+
+// recordLimiter returns ErrLimit for a report with more than MaxRecords records.
+type recordLimiter struct {
+	d *xml.Decoder
+	n int
+}
+
+func (l *recordLimiter) Token() (xml.Token, error) {
+	t, err := l.d.Token()
+	if e, ok := t.(xml.StartElement); ok && e.Name.Local == "record" {
+		l.n++
+		if l.n > MaxRecords {
+			return nil, fmt.Errorf("%w: more than %d records", moxio.ErrLimit, MaxRecords)
+		}
+	}
+	return t, err
+}
+
+// ParseReport parses an XML aggregate feedback report. The maximum report size is
+// 20MB, with at most MaxRecords records.
 func ParseReport(r io.Reader) (*Feedback, error) {
 	r = &moxio.LimitReader{R: r, Limit: 20 * 1024 * 1024}
+	// An empty element of a few bytes takes up to 200 bytes parsed: a report of a few
+	// KB compressed took 1.5 GB. MaxRecords usual records, of about 25 elements, have
+	// about 540,000 of these characters.
+	r = &moxio.CharLimitReader{R: r, Chars: "<=", Limit: 700_000}
 	var feedback Feedback
-	d := xml.NewDecoder(r)
+	d := xml.NewTokenDecoder(&recordLimiter{d: xml.NewDecoder(r)})
 	if err := d.Decode(&feedback); err != nil {
 		return nil, err
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/dmarcdb"
+	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/mtastsdb"
@@ -26,6 +27,32 @@ import (
 	"github.com/dwlfrth/muxx/store"
 	"github.com/dwlfrth/muxx/tlsrptdb"
 )
+
+// backupCopyFile copies a file to a path that must not exist yet. A partial file is
+// left on error, the backup is marked as failed.
+func backupCopyFile(log mlog.Log, srcpath, dstpath string, perm fs.FileMode) error {
+	sf, err := os.Open(srcpath)
+	if err != nil {
+		return fmt.Errorf("open source file: %v", err)
+	}
+	defer func() {
+		err := sf.Close()
+		log.Check(err, "closing source file")
+	}()
+	df, err := os.OpenFile(dstpath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return fmt.Errorf("creating destination file: %v", err)
+	}
+	if _, err := io.Copy(df, sf); err != nil {
+		xerr := df.Close()
+		log.Check(xerr, "closing destination file after error")
+		return fmt.Errorf("copying file: %v", err)
+	}
+	if err := df.Close(); err != nil {
+		return fmt.Errorf("closing destination file: %v", err)
+	}
+	return nil
+}
 
 func xbackupctl(ctx context.Context, xctl *ctl) {
 	/* protocol:
@@ -103,19 +130,33 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 		xwarnx("destination data directory already exists", nil, slog.String("datadir", dstDataDir))
 	}
 
-	os.MkdirAll(dstDir, 0770)
 	os.MkdirAll(dstConfigDir, 0770)
 	os.MkdirAll(dstDataDir, 0770)
 
+	// The backup can be made inside the config or data directory. It must not be backed
+	// up itself: we would keep finding files we just wrote.
+	dstDirInfo, err := os.Stat(dstDir)
+	xctl.xcheck(err, "stat destination directory")
+	isDstDir := func(path string, d fs.DirEntry) bool {
+		if !d.IsDir() {
+			return false
+		}
+		fi, err := os.Stat(path)
+		return err == nil && os.SameFile(fi, dstDirInfo)
+	}
+
 	// Copy all files in the config dir.
 	srcConfigDir := filepath.Clean(mox.ConfigDirPath("."))
-	err := filepath.WalkDir(srcConfigDir, func(srcPath string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(srcConfigDir, func(srcPath string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 
 		if srcConfigDir == srcPath {
 			return nil
+		}
+		if isDstDir(srcPath, d) {
+			return fs.SkipDir
 		}
 
 		// Trim directory and separator.
@@ -146,35 +187,13 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 			return nil
 		}
 
-		sf, err := os.Open(srcPath)
-		if err != nil {
-			return fmt.Errorf("open config file %s: %v", srcPath, err)
-		}
-		info, err := sf.Stat()
+		info, err := d.Info()
 		if err != nil {
 			return fmt.Errorf("stat config file %s: %v", srcPath, err)
 		}
-		df, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0777&info.Mode())
-		if err != nil {
-			return fmt.Errorf("create destination config file %s: %v", destPath, err)
-		}
-		defer func() {
-			if df != nil {
-				err := df.Close()
-				xctl.log.Check(err, "closing file")
-			}
-		}()
-		defer func() {
-			err := sf.Close()
-			xctl.log.Check(err, "closing file")
-		}()
-		if _, err := io.Copy(df, sf); err != nil {
+		if err := backupCopyFile(xctl.log, srcPath, destPath, 0777&info.Mode()); err != nil {
 			return fmt.Errorf("copying config file %s to %s: %v", srcPath, destPath, err)
 		}
-		if err := df.Close(); err != nil {
-			return fmt.Errorf("closing destination config file %s: %v", srcPath, err)
-		}
-		df = nil
 		return nil
 	})
 	if err != nil {
@@ -203,36 +222,9 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 		srcpath := filepath.Join(srcDataDir, path)
 		dstpath := filepath.Join(dstDataDir, path)
 
-		sf, err := os.Open(srcpath)
-		if err != nil {
-			xerrx("open source file (not backed up)", err, slog.String("srcpath", srcpath), slog.String("dstpath", dstpath))
-			return
-		}
-		defer func() {
-			err := sf.Close()
-			xctl.log.Check(err, "closing source file")
-		}()
-
 		ensureDestDir(dstpath)
-		df, err := os.OpenFile(dstpath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0660)
-		if err != nil {
-			xerrx("creating destination file (not backed up)", err, slog.String("srcpath", srcpath), slog.String("dstpath", dstpath))
-			return
-		}
-		defer func() {
-			if df != nil {
-				err := df.Close()
-				xctl.log.Check(err, "closing destination file")
-			}
-		}()
-		if _, err := io.Copy(df, sf); err != nil {
+		if err := backupCopyFile(xctl.log, srcpath, dstpath, 0660); err != nil {
 			xerrx("copying file (not backed up properly)", err, slog.String("srcpath", srcpath), slog.String("dstpath", dstpath))
-			return
-		}
-		err = df.Close()
-		df = nil
-		if err != nil {
-			xerrx("closing destination file (not backed up properly)", err, slog.String("srcpath", srcpath), slog.String("dstpath", dstpath))
 			return
 		}
 		xvlog("backed up file", slog.String("path", path), slog.Duration("duration", time.Since(tmFile)))
@@ -335,44 +327,13 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 		}
 
 		// Fall back to copying.
-		sf, err := os.Open(srcpath)
-		if err != nil {
-			return false, fmt.Errorf("open source path %s: %v", srcpath, err)
-		}
-		defer func() {
-			err := sf.Close()
-			xctl.log.Check(err, "closing copied source file")
-		}()
-
-		df, err := os.OpenFile(dstpath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0660)
-		if err != nil {
-			return false, fmt.Errorf("create destination path %s: %v", dstpath, err)
-		}
-		defer func() {
-			if df != nil {
-				err := df.Close()
-				xctl.log.Check(err, "closing partial destination file")
-			}
-		}()
-		if _, err := io.Copy(df, sf); err != nil {
-			return false, fmt.Errorf("coping: %v", err)
-		}
-		err = df.Close()
-		df = nil
-		if err != nil {
-			return false, fmt.Errorf("closing destination file: %v", err)
-		}
-		return false, nil
+		return false, backupCopyFile(xctl.log, srcpath, dstpath, 0660)
 	}
 
 	// Start making the backup.
 	tmStart := time.Now()
 
 	xctl.log.Print("making backup", slog.String("destdir", dstDataDir))
-
-	if err := os.MkdirAll(dstDataDir, 0770); err != nil {
-		xerrx("creating destination data directory", err)
-	}
 
 	if err := os.WriteFile(filepath.Join(dstDataDir, "moxversion"), []byte(moxvar.Version), 0660); err != nil {
 		xerrx("writing moxversion", err)
@@ -470,7 +431,7 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 			}
 			// Skip any messages that were added since we started on our consistent snapshot.
 			// We don't want to cause spurious backup warnings.
-			if id, err := strconv.ParseInt(filepath.Base(p), 10, 64); err == nil && maxID > 0 && id > maxID && p == store.MessagePath(id) {
+			if id, err := strconv.ParseInt(filepath.Base(p), 10, 64); err == nil && id > maxID && p == store.MessagePath(id) {
 				return nil
 			}
 
@@ -485,7 +446,7 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 			xvlog("walked queue directory", slog.Duration("duration", time.Since(tmWalk)))
 		}
 
-		xvlog("queue backed finished", slog.Duration("duration", time.Since(tmQueue)))
+		xvlog("queue backup finished", slog.Duration("duration", time.Since(tmQueue)))
 	}
 	backupQueue(filepath.FromSlash("queue/index.db"))
 
@@ -651,6 +612,9 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 
 		if srcpath == srcDataDir {
 			return nil
+		}
+		if isDstDir(srcpath, d) {
+			return fs.SkipDir
 		}
 		p := srcpath[len(srcDataDir)+1:]
 		if p == "queue" || p == "acme" || p == "tmp" {

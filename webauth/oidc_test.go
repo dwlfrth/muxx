@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -199,6 +200,7 @@ func TestOIDC(t *testing.T) {
 	for _, claims := range []map[string]any{
 		{"email": "nobody@mox.example"},
 		{"email": "mjl☺@mox.example", "email_verified": false},
+		{"email": "mjl☺@mox.example", "email_verified": "false"},
 		{"email": "mjl☺@mox.example", "nonce": "other"},
 		{"email": "mjl☺@mox.example", "aud": "other"},
 		{"email": "disabled@mox.example"},
@@ -206,6 +208,17 @@ func TestOIDC(t *testing.T) {
 		idp.claims = claims
 		status(login(Accounts, "webaccount", "/account/", nil), http.StatusForbidden)
 	}
+
+	// Callbacks count as failed logins until one succeeds: past the limit, the code
+	// is not sent to the provider.
+	for mox.LimiterFailedAuth.Add(net.ParseIP("192.0.2.1"), time.Now(), 1) {
+	}
+	idp.claims = map[string]any{"email": "mjl☺@mox.example"}
+	status(login(Accounts, "webaccount", "/account/", nil), http.StatusTooManyRequests)
+	if idp.code == "" {
+		t.Fatalf("callback past the limit of failed logins sent its code to the provider")
+	}
+	mox.LimitersInit()
 
 	// Admin: by group from the provider, checked again on use; without the group
 	// refused.
@@ -413,4 +426,42 @@ func TestOIDC(t *testing.T) {
 	tcheck(t, openAuth("mjl☺@mox.example", "test1234", store.ProtocolIMAP), "password with LoginOIDC but no OIDC")
 	mox.Conf.Static.OIDC = oidcConf
 	mox.Conf.Dynamic.Domains["mox.example"] = origDomain
+}
+
+// TestOIDCProviderFailCache checks that a failed fetch of the provider
+// configuration is kept for a minute: each login fetched it again, waiting up to
+// 30 seconds each, one after the other, while the provider was down.
+func TestOIDCProviderFailCache(t *testing.T) {
+	var fetches int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches++
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	defer func() { oidcDiscovery.failIssuer = "" }()
+	for range 3 {
+		if _, err := oidcProviderGet(ctxbg, config.OIDC{Issuer: srv.URL}); err == nil {
+			t.Fatalf("provider configuration from a failing provider")
+		}
+	}
+	if fetches != 1 {
+		t.Fatalf("%d fetches from a failing provider, expected 1", fetches)
+	}
+}
+
+// TestOIDCProviderClientGone checks that a client that disconnects while the
+// provider configuration is fetched does not make the fetch fail: the failure was
+// kept, and refused everyone's single sign-on for a minute.
+func TestOIDCProviderClientGone(t *testing.T) {
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"issuer":%q,"authorization_endpoint":%q,"token_endpoint":%q}`, srv.URL, srv.URL+"/auth", srv.URL+"/token")
+	}))
+	defer srv.Close()
+	defer func() { oidcDiscovery.issuer, oidcDiscovery.failIssuer = "", "" }()
+	gone, cancel := context.WithCancel(ctxbg)
+	cancel()
+	_, _ = oidcProviderGet(gone, config.OIDC{Issuer: srv.URL})
+	_, err := oidcProviderGet(ctxbg, config.OIDC{Issuer: srv.URL})
+	tcheck(t, err, "provider configuration after another client disconnected")
 }

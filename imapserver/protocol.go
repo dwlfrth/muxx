@@ -1,7 +1,9 @@
 package imapserver
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/dwlfrth/muxx/store"
@@ -106,14 +108,15 @@ func (ss numSet) xcontainsKnownUID(uid store.UID, searchResult []store.UID, xhig
 }
 
 // xinterpretStar returns a numset that interprets stars in a uid set using
-// xlastUID, returning a new uid set without stars, with increasing first/last, and
-// without unneeded ranges (first.number != last.number).
+// xlastUID, returning a new uid set without stars, in increasing order, with
+// overlapping and adjacent ranges merged, and without unneeded ranges (first.number
+// != last.number). Merging ensures evaluating a set takes time for the messages it
+// matches, not for each of possibly thousands of ranges with the same messages.
 // If there are no messages in the mailbox, xlastUID must return zero and the
 // returned numSet will include 0.
 func (s numSet) xinterpretStar(xlastUID func() store.UID) numSet {
-	var ns numSet
-
-	for _, r := range s.ranges {
+	l := make([][2]uint32, len(s.ranges))
+	for i, r := range s.ranges {
 		first := r.first.number
 		if r.first.star {
 			first = uint32(xlastUID())
@@ -126,8 +129,15 @@ func (s numSet) xinterpretStar(xlastUID func() store.UID) numSet {
 				last = r.last.number
 			}
 		}
-		if first > last {
-			first, last = last, first
+		l[i] = [2]uint32{min(first, last), max(first, last)}
+	}
+	slices.SortFunc(l, func(a, b [2]uint32) int { return cmp.Compare(a[0], b[0]) })
+
+	var ns numSet
+	for i := 0; i < len(l); {
+		first, last := l[i][0], l[i][1]
+		for i++; i < len(l) && uint64(l[i][0]) <= uint64(last)+1; i++ {
+			last = max(last, l[i][1])
 		}
 		nr := numRange{first: setNumber{number: first}}
 		if first != last {
@@ -136,6 +146,14 @@ func (s numSet) xinterpretStar(xlastUID func() store.UID) numSet {
 		ns.ranges = append(ns.ranges, nr)
 	}
 	return ns
+}
+
+// bounds returns the first and last number of a range without star.
+func (r numRange) bounds() (first, last uint32) {
+	if r.last == nil {
+		return r.first.number, r.first.number
+	}
+	return r.first.number, r.last.number
 }
 
 // contains returns whether the numset contains the number.
@@ -147,10 +165,6 @@ func (ss numSet) contains(v uint32) bool {
 		}
 	}
 	return false
-}
-
-func (ss numSet) empty() bool {
-	return !ss.searchResult && len(ss.ranges) == 0
 }
 
 // Strings returns the numset in zero or more strings of maxSize bytes. If
@@ -251,47 +265,21 @@ func (i *numIter) Next() (uint32, bool) {
 }
 
 type rangeIter struct {
-	r numRange
-	o int
+	next, last uint64 // Larger than the numbers, so next can go past the highest.
 }
 
 // newIter must only be called on a range in a numSet that is basic (no star/search) and ascending.
 func (r numRange) newIter() *rangeIter {
-	return &rangeIter{r: r, o: 0}
+	first, last := r.bounds()
+	return &rangeIter{uint64(first), uint64(last)}
 }
 
 func (r *rangeIter) Next() (uint32, bool) {
-	if r == nil {
+	if r == nil || r.next > r.last {
 		return 0, false
 	}
-	if r.o == 0 {
-		r.o++
-		return r.r.first.number, true
-	}
-	if r.r.last == nil || r.r.first.number+uint32(r.o) > r.r.last.number {
-		return 0, false
-	}
-	v := r.r.first.number + uint32(r.o)
-	r.o++
-	return v, true
-}
-
-// append adds a new number to the set, extending a range, or starting a new one (possibly the first).
-// can only be used on basic numsets, without star/searchResult.
-func (s *numSet) append(v uint32) {
-	if len(s.ranges) == 0 {
-		s.ranges = []numRange{{first: setNumber{number: v}}}
-		return
-	}
-	ri := len(s.ranges) - 1
-	r := s.ranges[ri]
-	if v == r.first.number+1 && r.last == nil {
-		s.ranges[ri].last = &setNumber{number: v}
-	} else if r.last != nil && v == r.last.number+1 {
-		r.last.number++
-	} else {
-		s.ranges = append(s.ranges, numRange{first: setNumber{number: v}})
-	}
+	r.next++
+	return uint32(r.next - 1), true
 }
 
 type partial struct {

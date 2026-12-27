@@ -281,15 +281,17 @@ func (p *parser) xlocalpart() Localpart {
 	if p.hasPrefix(`"`) {
 		s = p.xquotedString()
 	} else {
-		s = p.xatom()
+		o := p.o
+		p.xatom()
 		for p.take(".") {
-			s += "." + p.xatom()
+			p.xatom()
 		}
+		s = p.s[o:p.o]
 	}
 	// In the wild, some services use large localparts for generated (bounce) addresses.
 	if Pedantic && len(s) > 64 || len(s) > 128 {
 		// ../rfc/5321:3486
-		p.xerrorf("localpart longer than 64 octets")
+		p.xerrorf("localpart too long, %d octets", len(s))
 	}
 	return Localpart(norm.NFC.String(s))
 }

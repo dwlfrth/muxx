@@ -10,7 +10,6 @@ own ham/spam emails.
 ./mox junk test testdata/check/ham testdata/check/spam
 ./mox junk analyze testdata/train/ham testdata/train/spam
 ./mox junk analyze -top-words 10 -train-ratio 0.5 -spam-threshold 0.85 -max-power 0.01 -sent-dir testdata/sent testdata/train/ham testdata/train/spam
-./mox junk play -top-words 10 -train-ratio 0.5 -spam-threshold 0.85 -max-power 0.01 -sent-dir testdata/sent testdata/train/ham testdata/train/spam
 */
 
 import (
@@ -21,11 +20,9 @@ import (
 	mathrand "math/rand"
 	"os"
 	"path/filepath"
-	"sort"
 	"time"
 
 	"github.com/dwlfrth/muxx/junk"
-	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 )
@@ -157,39 +154,8 @@ func cmdJunkTest(c *cmd) {
 		}
 	}()
 
-	testDir := func(dir string, ham bool) (int, int) {
-		ok, bad := 0, 0
-		files, err := os.ReadDir(dir)
-		xcheckf(err, "readdir %q", dir)
-		for _, fi := range files {
-			path := filepath.Join(dir, fi.Name())
-			result, err := f.ClassifyMessagePath(context.Background(), path)
-			if err != nil {
-				log.Printf("classify message %q: %s", path, err)
-				continue
-			}
-			if ham && result.Probability < a.spamThreshold || !ham && result.Probability > a.spamThreshold {
-				ok++
-			} else {
-				bad++
-			}
-			if ham && result.Probability > a.spamThreshold {
-				fmt.Printf("ham %q: %.4f\n", path, result.Probability)
-			}
-			if !ham && result.Probability < a.spamThreshold {
-				fmt.Printf("spam %q: %.4f\n", path, result.Probability)
-			}
-		}
-		return ok, bad
-	}
-
-	nhamok, nhambad := testDir(args[0], true)
-	nspamok, nspambad := testDir(args[1], false)
-	fmt.Printf("total ham, ok %d, bad %d\n", nhamok, nhambad)
-	fmt.Printf("total spam, ok %d, bad %d\n", nspamok, nspambad)
-	fmt.Printf("specifity (true negatives, hams identified): %.6f\n", float64(nhamok)/(float64(nhamok+nhambad)))
-	fmt.Printf("sensitivity (true positives, spams identified): %.6f\n", float64(nspamok)/(float64(nspamok+nspambad)))
-	fmt.Printf("accuracy: %.6f\n", float64(nhamok+nspamok)/float64(nhamok+nhambad+nspamok+nspambad))
+	hamDir, spamDir := args[0], args[1]
+	a.classifyDirs(f, hamDir, listDir(hamDir), spamDir, listDir(spamDir))
 }
 
 func cmdJunkAnalyze(c *cmd) {
@@ -252,182 +218,35 @@ messages are shuffled, with optional random seed.`
 	err := f.TrainDirs(hamDir, a.sentDir, spamDir, trainHam, trainSent, trainSpam)
 	xcheckf(err, "train")
 
-	testDir := func(dir string, files []string, ham bool) (ok, bad, malformed int) {
+	fmt.Printf("training done, nham %d, nsent %d, nspam %d\n", ntrainham, len(trainSent), ntrainspam)
+	a.classifyDirs(f, hamDir, testHam, spamDir, testSpam)
+}
+
+// classifyDirs classifies ham and spam messages with the filter, and prints how
+// many were recognized.
+func (a junkArgs) classifyDirs(f *junk.Filter, hamDir string, hamFiles []string, spamDir string, spamFiles []string) {
+	classify := func(kind, dir string, files []string) (ok, bad int) {
+		var malformed int
 		for _, name := range files {
 			path := filepath.Join(dir, name)
 			result, err := f.ClassifyMessagePath(context.Background(), path)
 			if err != nil {
-				// log.Infof("%s: %s", path, err)
+				log.Printf("classify message %q: %s", path, err)
 				malformed++
-				continue
-			}
-			if ham && result.Probability < a.spamThreshold || !ham && result.Probability > a.spamThreshold {
+			} else if (kind == "spam") == (result.Probability > a.spamThreshold) {
 				ok++
 			} else {
 				bad++
-			}
-			if ham && result.Probability > a.spamThreshold {
-				fmt.Printf("ham %q: %.4f\n", path, result.Probability)
-			}
-			if !ham && result.Probability < a.spamThreshold {
-				fmt.Printf("spam %q: %.4f\n", path, result.Probability)
+				fmt.Printf("%s %q: %.4f\n", kind, path, result.Probability)
 			}
 		}
-		return
+		fmt.Printf("total %s, ok %d, bad %d, malformed %d\n", kind, ok, bad, malformed)
+		return ok, bad
 	}
 
-	nhamok, nhambad, nmalformedham := testDir(args[0], testHam, true)
-	nspamok, nspambad, nmalformedspam := testDir(args[1], testSpam, false)
-	fmt.Printf("training done, nham %d, nsent %d, nspam %d\n", ntrainham, len(trainSent), ntrainspam)
-	fmt.Printf("total ham, ok %d, bad %d, malformed %d\n", nhamok, nhambad, nmalformedham)
-	fmt.Printf("total spam, ok %d, bad %d, malformed %d\n", nspamok, nspambad, nmalformedspam)
-	fmt.Printf("specifity (true negatives, hams identified): %.6f\n", float64(nhamok)/(float64(nhamok+nhambad)))
-	fmt.Printf("sensitivity (true positives, spams identified): %.6f\n", float64(nspamok)/(float64(nspamok+nspambad)))
-	fmt.Printf("accuracy: %.6f\n", float64(nhamok+nspamok)/float64(nhamok+nhambad+nspamok+nspambad))
-}
-
-func cmdJunkPlay(c *cmd) {
-	c.unlisted = true
-	c.params = "hamdir spamdir"
-	c.help = "Play messages from ham and spam directory according to their time of arrival and report on junk filter performance."
-	a := junkFlags(c.flag)
-	args := c.Parse()
-	if len(args) != 2 {
-		c.Usage()
-	}
-	a.SetLogLevel()
-
-	f := must(junk.NewFilter(context.Background(), c.log, a.params, a.databasePath, a.bloomfilterPath))
-	defer func() {
-		if err := f.Close(); err != nil {
-			log.Printf("closing junk filter: %v", err)
-		}
-	}()
-
-	// We'll go through all emails to find their dates.
-	type msg struct {
-		dir, filename string
-		ham, sent     bool
-		t             time.Time
-	}
-	var msgs []msg
-
-	var nbad, nnodate, nham, nspam, nsent int
-
-	scanDir := func(dir string, ham, sent bool) {
-		for _, name := range listDir(dir) {
-			path := filepath.Join(dir, name)
-			mf, err := os.Open(path)
-			xcheckf(err, "open %q", path)
-			fi, err := mf.Stat()
-			xcheckf(err, "stat %q", path)
-			p, err := message.EnsurePart(c.log.Logger, false, mf, fi.Size())
-			if err != nil {
-				nbad++
-				if err := mf.Close(); err != nil {
-					log.Printf("closing message file: %v", err)
-				}
-				continue
-			}
-			if p.Envelope.Date.IsZero() {
-				nnodate++
-				if err := mf.Close(); err != nil {
-					log.Printf("closing message file: %v", err)
-				}
-				continue
-			}
-			if err := mf.Close(); err != nil {
-				log.Printf("closing message file: %v", err)
-			}
-			msgs = append(msgs, msg{dir, name, ham, sent, p.Envelope.Date})
-			if sent {
-				nsent++
-			} else if ham {
-				nham++
-			} else {
-				nspam++
-			}
-		}
-	}
-
-	hamDir := args[0]
-	spamDir := args[1]
-	scanDir(hamDir, true, false)
-	scanDir(spamDir, false, false)
-	if a.sentDir != "" {
-		scanDir(a.sentDir, true, true)
-	}
-
-	// Sort the messages, earliest first.
-	sort.Slice(msgs, func(i, j int) bool {
-		return msgs[i].t.Before(msgs[j].t)
-	})
-
-	// Play all messages as if they are coming in. We predict their spaminess, check if
-	// we are right. And we train the system with the result.
-	var nhamok, nhambad, nspamok, nspambad int
-
-	play := func(msg msg) {
-		var words map[string]struct{}
-		path := filepath.Join(msg.dir, msg.filename)
-		if !msg.sent {
-			result, err := f.ClassifyMessagePath(context.Background(), path)
-			if err != nil {
-				nbad++
-				return
-			}
-			if msg.ham {
-				if result.Probability < a.spamThreshold {
-					nhamok++
-				} else {
-					nhambad++
-				}
-			} else {
-				if result.Probability > a.spamThreshold {
-					nspamok++
-				} else {
-					nspambad++
-				}
-			}
-		} else {
-			mf, err := os.Open(path)
-			xcheckf(err, "open %q", path)
-			defer func() {
-				if err := mf.Close(); err != nil {
-					log.Printf("closing message file: %v", err)
-				}
-			}()
-			fi, err := mf.Stat()
-			xcheckf(err, "stat %q", path)
-			p, err := message.EnsurePart(c.log.Logger, false, mf, fi.Size())
-			if err != nil {
-				log.Printf("bad sent message %q: %s", path, err)
-				return
-			}
-
-			words, err = f.ParseMessage(p)
-			if err != nil {
-				log.Printf("bad sent message %q: %s", path, err)
-				return
-			}
-		}
-
-		if err := f.Train(context.Background(), msg.ham, words); err != nil {
-			log.Printf("train: %s", err)
-		}
-	}
-
-	for _, m := range msgs {
-		play(m)
-	}
-
-	err := f.Save()
-	xcheckf(err, "saving filter")
-
-	fmt.Printf("completed, nham %d, nsent %d, nspam %d, nbad %d, nwithoutdate %d\n", nham, nsent, nspam, nbad, nnodate)
-	fmt.Printf("total ham, ok %d, bad %d\n", nhamok, nhambad)
-	fmt.Printf("total spam, ok %d, bad %d\n", nspamok, nspambad)
-	fmt.Printf("specifity (true negatives, hams identified): %.6f\n", float64(nhamok)/(float64(nhamok+nhambad)))
-	fmt.Printf("sensitivity (true positives, spams identified): %.6f\n", float64(nspamok)/(float64(nspamok+nspambad)))
+	nhamok, nhambad := classify("ham", hamDir, hamFiles)
+	nspamok, nspambad := classify("spam", spamDir, spamFiles)
+	fmt.Printf("specificity (true negatives, hams identified): %.6f\n", float64(nhamok)/float64(nhamok+nhambad))
+	fmt.Printf("sensitivity (true positives, spams identified): %.6f\n", float64(nspamok)/float64(nspamok+nspambad))
 	fmt.Printf("accuracy: %.6f\n", float64(nhamok+nspamok)/float64(nhamok+nhambad+nspamok+nspambad))
 }

@@ -40,6 +40,9 @@ func LicensesWrite(dst io.Writer) error {
 	}
 
 	err := fs.WalkDir(LicensesFsys, "licenses", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
 		if !d.Type().IsRegular() {
 			return nil
 		}

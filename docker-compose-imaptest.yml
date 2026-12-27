@@ -2,7 +2,7 @@ services:
   mox:
     build:
       context: .
-      dockerfile: Dockerfile.moximaptest
+      dockerfile: Dockerfile
     volumes:
       - ./testdata/imaptest/config:/mox/config:z
       - ./testdata/imaptest/data:/mox/data:z

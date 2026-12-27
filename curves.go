@@ -1,10 +1,6 @@
-//go:build go1.24
-
 package main
 
-import (
-	"crypto/tls"
-)
+import "crypto/tls"
 
 var curvesList = []tls.CurveID{
 	tls.CurveP256,

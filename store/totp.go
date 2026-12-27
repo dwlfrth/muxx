@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mjl-/bstore"
@@ -157,6 +158,7 @@ func (a *Account) TOTPSetupConfirm(ctx context.Context, log mlog.Log, code strin
 	if err != nil {
 		return nil, err
 	}
+	totpFailsClear(a.Name)
 	log.Info("two-factor authentication enabled", slog.String("account", a.Name))
 	return recoveryCodes, nil
 }
@@ -172,15 +174,71 @@ func (a *Account) TOTPDisable(ctx context.Context, log mlog.Log) error {
 		return err
 	})
 	if err == nil {
+		totpFailsClear(a.Name)
 		log.Info("two-factor authentication disabled", slog.String("account", a.Name))
 	}
 	return err
 }
 
+// Wrong codes per account, besides the limit per address for all logins: with the
+// password, 1000 addresses could otherwise try about 50,000 codes a day. Past the
+// limit only recovery codes are accepted, which cannot be guessed, so whoever has
+// the password can block the account's 6-digit codes for a while, not its logins.
+// In memory: a restart, which no client can cause, clears it.
+const (
+	totpFailLimit  = 10
+	totpFailWindow = 15 * time.Minute
+)
+
+var totpFails = struct {
+	sync.Mutex
+	m map[string]totpFail // By account name.
+}{m: map[string]totpFail{}}
+
+type totpFail struct {
+	start time.Time
+	n     int
+}
+
+// ErrTOTPLimited is returned by TOTPVerify for a code that is not a recovery code
+// while the account is past its limit of wrong codes.
+var ErrTOTPLimited = fmt.Errorf("%w: too many wrong codes, try again later or use a recovery code", ErrTOTPInvalid)
+
+// totpFailsClear forgets the account's wrong codes, when two-factor
+// authentication is turned on with a new secret or turned off: they were guesses
+// against the old one.
+func totpFailsClear(accName string) {
+	totpFails.Lock()
+	defer totpFails.Unlock()
+	delete(totpFails.m, accName)
+}
+
+// totpLimited returns whether the account is past its limit of wrong codes, and
+// with fail set, counts one more.
+func totpLimited(accName string, now time.Time, fail bool) bool {
+	totpFails.Lock()
+	defer totpFails.Unlock()
+	f := totpFails.m[accName]
+	if now.Sub(f.start) > totpFailWindow {
+		f = totpFail{start: now}
+	}
+	if fail {
+		f.n++
+		totpFails.m[accName] = f
+		for k, v := range totpFails.m {
+			if now.Sub(v.start) > totpFailWindow {
+				delete(totpFails.m, k)
+			}
+		}
+	}
+	return f.n >= totpFailLimit
+}
+
 // TOTPVerify checks a second factor if the account has one enabled: nil if none
 // is enabled or code is valid, ErrTOTPRequired if code is empty, ErrTOTPInvalid
 // otherwise. Code is a current 6-digit code, accepted once, or an unused
-// recovery code, which is used up.
+// recovery code, which is used up. Past the account's limit of wrong codes, only
+// recovery codes are accepted, and others get ErrTOTPLimited.
 func (a *Account) TOTPVerify(ctx context.Context, log mlog.Log, code string) error {
 	return a.DB.Write(ctx, func(tx *bstore.Tx) error {
 		t, err := totpGet(tx)
@@ -191,7 +249,9 @@ func (a *Account) TOTPVerify(ctx context.Context, log mlog.Log, code string) err
 		if code == "" {
 			return ErrTOTPRequired
 		}
-		if totpCheckCode(&t, code, time.Now()) {
+		now := time.Now()
+		limited := totpLimited(a.Name, now, false)
+		if !limited && totpCheckCode(&t, code, now) {
 			return tx.Update(&t)
 		}
 		if s := normalizeLetters(code, totpRecoveryLength); s != "" {
@@ -203,6 +263,12 @@ func (a *Account) TOTPVerify(ctx context.Context, log mlog.Log, code string) err
 					return tx.Update(&t)
 				}
 			}
+		}
+		if limited {
+			return ErrTOTPLimited
+		}
+		if totpLimited(a.Name, now, true) {
+			log.Info("too many wrong two-factor authentication codes, accepting only recovery codes for a while", slog.String("account", a.Name))
 		}
 		return ErrTOTPInvalid
 	})

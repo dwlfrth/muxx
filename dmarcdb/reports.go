@@ -70,11 +70,8 @@ var ErrReportLimit = errors.New("dmarc report over limit")
 
 // Limits on reports from senders: anyone with a domain passing DMARC can send
 // reports about our domains, and they are stored outside any account's quota.
-// Their size is limited by reportday.
+// Their size is limited by reportday, and their records by dmarcrpt.MaxRecords.
 const (
-	// One report of 40,000 records, a message of 479 KB, took 4 MB in the database.
-	// Large senders' reports list one record per source IP.
-	maxReportRecords = 10000
 	// Per organizational domain of the sender. Reporters send a report per day for
 	// each of our domains.
 	maxReportsPerDay = 100
@@ -93,9 +90,6 @@ func AddReport(ctx context.Context, f *dmarcrpt.Feedback, fromDomain dns.Domain)
 		return fmt.Errorf("parsing domain in report: %v", err)
 	}
 
-	if len(f.Records) > maxReportRecords {
-		return fmt.Errorf("%w: %d records, more than %d", ErrReportLimit, len(f.Records), maxReportRecords)
-	}
 	size, err := reportday.Size(f, ErrReportLimit)
 	if err != nil {
 		return err
@@ -176,9 +170,11 @@ func RecordID(ctx context.Context, id int64) (DomainFeedback, error) {
 	return e, err
 }
 
-// RecordsPeriodDomain returns the reports overlapping start and end, for the given
-// domain. If domain is empty, all records match for domain.
-func RecordsPeriodDomain(ctx context.Context, start, end time.Time, domain string) ([]DomainFeedback, error) {
+// RecordsPeriodDomain calls fn for each report starting or ending between start and
+// end, most recently added first, for the given domain, or all domains if empty. It
+// stops without error when fn returns bstore.StopForEach. Reports are not returned
+// as a list: a month of them can take gigabytes of memory.
+func RecordsPeriodDomain(ctx context.Context, start, end time.Time, domain string, fn func(r DomainFeedback) error) error {
 	s := start.Unix()
 	e := end.Unix()
 
@@ -190,5 +186,6 @@ func RecordsPeriodDomain(ctx context.Context, start, end time.Time, domain strin
 		m := d.Feedback.ReportMetadata.DateRange
 		return m.Begin >= s && m.Begin < e || m.End > s && m.End <= e
 	})
-	return q.List()
+	q.SortDesc("ID")
+	return q.ForEach(fn)
 }

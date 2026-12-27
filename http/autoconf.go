@@ -4,6 +4,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/dwlfrth/muxx/admin"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/smtp"
+	"github.com/dwlfrth/muxx/webauth"
 )
 
 var (
@@ -63,7 +65,8 @@ func autoconfHandle(w http.ResponseWriter, r *http.Request) {
 		metricAutoconf.WithLabelValues(addrDom).Inc()
 	}()
 
-	email := r.FormValue("emailaddress")
+	// From the query only: FormValue would also read a request body, before login.
+	email := r.URL.Query().Get("emailaddress")
 	log.Debug("autoconfig request", slog.String("email", email))
 	var domain dns.Domain
 	if email == "" {
@@ -103,6 +106,8 @@ func autoconfHandle(w http.ResponseWriter, r *http.Request) {
 	var imapTLS, submissionTLS string
 	config, err := admin.ClientConfigDomain(domain)
 	if err == nil {
+		// Only configured domains, so the metric has a bounded number of labels.
+		addrDom = domain.Name()
 		imapTLS, err = socketType(config.IMAP.TLSMode)
 	}
 	if err == nil {
@@ -201,9 +206,10 @@ func autodiscoverHandle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	webauth.LimitBody(log, w, r)
 	var req autodiscoverRequest
 	if err := xml.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "400 - bad request - parsing autodiscover request: "+err.Error(), http.StatusMethodNotAllowed)
+		http.Error(w, "400 - bad request - parsing autodiscover request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -233,6 +239,8 @@ func autodiscoverHandle(w http.ResponseWriter, r *http.Request) {
 	var submissionSSL, submissionEncryption string
 	config, err := admin.ClientConfigDomain(addr.Domain)
 	if err == nil {
+		// Only configured domains, so the metric has a bounded number of labels.
+		addrDom = addr.Domain.Name()
 		imapSSL, imapEncryption, err = tlsmode(config.IMAP.TLSMode)
 	}
 	if err == nil {
@@ -378,8 +386,10 @@ func mobileconfigHandle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "405 - method not allowed - get required", http.StatusMethodNotAllowed)
 		return
 	}
-	addresses := r.FormValue("addresses")
-	fullName := r.FormValue("name")
+	// From the query only: FormValue would also read a request body, before login.
+	q := r.URL.Query()
+	addresses := q.Get("addresses")
+	fullName := q.Get("name")
 	var buf []byte
 	var err error
 	if addresses == "" {
@@ -398,7 +408,7 @@ func mobileconfigHandle(w http.ResponseWriter, r *http.Request) {
 	filename = strings.ReplaceAll(filename, ".", "-")
 	filename = strings.ReplaceAll(filename, "@", "-at-")
 	filename = "email-account-" + filename + ".mobileconfig"
-	h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	_, err = w.Write(buf)
 	log.Check(err, "writing mobileconfig response")
 }

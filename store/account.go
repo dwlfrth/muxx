@@ -22,6 +22,7 @@ package store
 // todo: make up a function naming scheme that indicates whether caller should broadcast changes.
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
 	cryptorand "crypto/rand"
@@ -279,7 +280,7 @@ func (mc *MailboxCounts) Add(delta MailboxCounts) {
 	mc.Size += delta.Size
 }
 
-// Add decreases mailbox counts mc with those of delta.
+// Sub decreases mailbox counts mc with those of delta.
 func (mc *MailboxCounts) Sub(delta MailboxCounts) {
 	mc.Total -= delta.Total
 	mc.Deleted -= delta.Deleted
@@ -355,7 +356,7 @@ func (mb Mailbox) KeywordsChanged(origmb Mailbox) bool {
 	return false
 }
 
-// CountsChange returns a change with mailbox counts.
+// ChangeCounts returns a change with mailbox counts.
 func (mb Mailbox) ChangeCounts() ChangeMailboxCounts {
 	return ChangeMailboxCounts{mb.ID, mb.Name, mb.MailboxCounts}
 }
@@ -515,7 +516,7 @@ type Message struct {
 	// in OrigDKIMDomains.
 	DKIMDomains []string `bstore:"index DKIMDomains+Received"`
 
-	// For forwarded messages,
+	// For forwarded messages, the values left out of EHLODomain and DKIMDomains.
 	OrigEHLODomain  string
 	OrigDKIMDomains []string
 
@@ -564,7 +565,7 @@ type Message struct {
 	// at the subject when matching threads.
 	DSN bool
 
-	ReceivedTLSVersion     uint16 // 0 if unknown, 1 if plaintext/no TLS, otherwise TLS cipher suite.
+	ReceivedTLSVersion     uint16 // 0 if unknown, 1 if plaintext/no TLS, otherwise TLS version.
 	ReceivedTLSCipherSuite uint16
 	ReceivedRequireTLS     bool // Whether RequireTLS was known to be used for incoming delivery.
 
@@ -653,7 +654,7 @@ func ModSeqFromClient(modseq int64) ModSeq {
 	return ModSeq(modseq)
 }
 
-// Erase clears fields from a Message that are no longer needed after actually
+// erase clears fields from a Message that are no longer needed after actually
 // removing the message file from the file system, after all references to the
 // message have gone away. Only the fields necessary for synchronisation are kept.
 func (m *Message) erase() {
@@ -1125,6 +1126,13 @@ func removeAccount(log mlog.Log, accountName string) error {
 func OpenAccount(log mlog.Log, name string, checkLoginDisabled bool) (*Account, error) {
 	openAccounts.Lock()
 	defer openAccounts.Unlock()
+
+	// With the lock, or an account removed in the meantime would be created again.
+	a, known := mox.Conf.Account(name)
+	if known && checkLoginDisabled && a.LoginDisabled != "" {
+		return nil, fmt.Errorf("%w: %s", ErrLoginDisabled, a.LoginDisabled)
+	}
+
 	if acc, ok := openAccounts.names[name]; ok {
 		if acc.removed {
 			return nil, fmt.Errorf("account has been removed")
@@ -1134,25 +1142,16 @@ func OpenAccount(log mlog.Log, name string, checkLoginDisabled bool) (*Account, 
 		return acc, nil
 	}
 
-	if a, ok := mox.Conf.Account(name); !ok {
+	if !known {
 		return nil, ErrAccountUnknown
-	} else if checkLoginDisabled && a.LoginDisabled != "" {
-		return nil, fmt.Errorf("%w: %s", ErrLoginDisabled, a.LoginDisabled)
 	}
 
-	acc, err := openAccount(log, name)
+	acc, err := OpenAccountDB(log, filepath.Join(mox.DataDirPath("accounts"), name), name)
 	if err != nil {
 		return nil, err
 	}
 	openAccounts.names[name] = acc
 	return acc, nil
-}
-
-// openAccount opens an existing account, or creates it if it is missing.
-// Called with openAccounts lock held.
-func openAccount(log mlog.Log, name string) (a *Account, rerr error) {
-	dir := filepath.Join(mox.DataDirPath("accounts"), name)
-	return OpenAccountDB(log, dir, name)
 }
 
 // OpenAccountDB opens an account database file and returns an initialized account
@@ -1206,151 +1205,20 @@ func OpenAccountDB(log mlog.Log, accountDir, accountName string) (a *Account, re
 		return acc, nil
 	}
 
-	// Ensure singletons are present, like DiskUsage and Settings.
-	// Process pending MessageErase records. Check that next the message ID assigned by
-	// the database does not already have a file on disk, or increase the sequence so
-	// it doesn't.
 	err = db.Write(context.TODO(), func(tx *bstore.Tx) error {
-		if tx.Get(&Settings{ID: 1}) == bstore.ErrAbsent {
-			if err := tx.Insert(&Settings{ID: 1, ShowAddressSecurity: true}); err != nil {
-				return err
-			}
+		if err := ensureSingletons(tx); err != nil {
+			return fmt.Errorf("ensuring settings and disk usage: %w", err)
 		}
-
-		du := DiskUsage{ID: 1}
-		err = tx.Get(&du)
-		if err == bstore.ErrAbsent {
-			// No DiskUsage record yet, calculate total size and insert.
-			err := bstore.QueryTx[Mailbox](tx).FilterEqual("Expunged", false).ForEach(func(mb Mailbox) error {
-				du.MessageSize += mb.Size
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-			if err := tx.Insert(&du); err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
+		if err := acc.erasePending(log, tx); err != nil {
+			return fmt.Errorf("erasing expunged messages: %w", err)
 		}
-
-		var erase []MessageErase
-		if _, err := bstore.QueryTx[MessageErase](tx).Gather(&erase).Delete(); err != nil {
-			return fmt.Errorf("fetching messages to erase: %w", err)
+		if err := acc.ensureNextMessageID(log, tx); err != nil {
+			return fmt.Errorf("checking next message id: %w", err)
 		}
-		if len(erase) > 0 {
-			log.Debug("deleting message files from message erase records", slog.Int("count", len(erase)))
-		}
-		var duChanged bool
-		for _, me := range erase {
-			// Clear the fields from the message not needed for synchronization.
-			m := Message{ID: me.ID}
-			if err := tx.Get(&m); err != nil {
-				return fmt.Errorf("get message %d to expunge: %w", me.ID, err)
-			} else if !m.Expunged {
-				return fmt.Errorf("message %d to erase is not expunged", m.ID)
-			}
-
-			// We remove before we update/commit the database, so we are sure we don't leave
-			// files behind in case of an error/crash.
-			p := acc.MessagePath(me.ID)
-			err := os.Remove(p)
-			log.Check(err, "removing message file for expunged message", slog.String("path", p))
-
-			if !me.SkipUpdateDiskUsage {
-				du.MessageSize -= m.Size
-				duChanged = true
-			}
-
-			m.erase()
-			if err := tx.Update(&m); err != nil {
-				return fmt.Errorf("save erase of message %d in database: %w", m.ID, err)
-			}
-		}
-
-		if duChanged {
-			if err := tx.Update(&du); err != nil {
-				return fmt.Errorf("saving disk usage after erasing messages: %w", err)
-			}
-		}
-
-		// Ensure the message directories don't have a higher message ID than occurs in our
-		// database. If so, increase the next ID used for inserting a message to prevent
-		// clash during delivery.
-		last, err := bstore.QueryTx[Message](tx).SortDesc("ID").Limit(1).Get()
-		if err != nil && err != bstore.ErrAbsent {
-			return fmt.Errorf("querying last message: %v", err)
-		}
-
-		// We look in the directory where the message is stored (the id can be 0, which is fine).
-		maxDBID := last.ID
-		p := acc.MessagePath(maxDBID)
-		dir := filepath.Dir(p)
-		maxFSID := maxDBID
-		// We also try looking for the next directories that would be created for messages,
-		// until one doesn't exist anymore. We never delete these directories.
-		for {
-			np := acc.MessagePath(maxFSID + msgFilesPerDir)
-			ndir := filepath.Dir(np)
-			if _, err := os.Stat(ndir); err == nil {
-				maxFSID = (maxFSID + msgFilesPerDir) &^ (msgFilesPerDir - 1) // First ID for dir.
-				dir = ndir
-			} else if errors.Is(err, fs.ErrNotExist) {
-				break
-			} else {
-				return fmt.Errorf("stat next message directory %q: %v", ndir, err)
-			}
-		}
-		// Find highest numbered file within the directory.
-		entries, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("read message directory %q: %v", dir, err)
-		}
-		dirFirstID := maxFSID &^ (msgFilesPerDir - 1)
-		for _, e := range entries {
-			id, err := strconv.ParseInt(e.Name(), 10, 64)
-			if err == nil && (id < dirFirstID || id >= dirFirstID+msgFilesPerDir) {
-				err = fmt.Errorf("directory %s has message id %d outside of range [%d - %d), ignoring", dir, id, dirFirstID, dirFirstID+msgFilesPerDir)
-			}
-			if err != nil {
-				p := filepath.Join(dir, e.Name())
-				log.Errorx("unrecognized file in message directory, parsing filename as number", err, slog.String("path", p))
-			} else {
-				maxFSID = max(maxFSID, id)
-			}
-		}
-		// Warn if we need to increase the message ID in the database.
-		var mailboxID int64
-		if maxFSID > maxDBID {
-			log.Warn("unexpected message file with higher message id than highest id in database, moving database id sequence forward to prevent clashes during future deliveries", slog.Int64("maxdbmsgid", maxDBID), slog.Int64("maxfilemsgid", maxFSID))
-
-			mb, err := bstore.QueryTx[Mailbox](tx).Limit(1).Get()
-			if err != nil {
-				return fmt.Errorf("get a mailbox: %v", err)
-			}
-			mailboxID = mb.ID
-		}
-		for maxFSID > maxDBID {
-			// Set fields that must be non-zero.
-			m := Message{
-				UID:       ^UID(0),
-				MailboxID: mailboxID,
-			}
-			// Insert and delete to increase the sequence, silly but effective.
-			if err := tx.Insert(&m); err != nil {
-				return fmt.Errorf("inserting message to increase id: %v", err)
-			}
-			if err := tx.Delete(&m); err != nil {
-				return fmt.Errorf("deleting message after increasing id: %v", err)
-			}
-			maxDBID = m.ID
-		}
-
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("calculating counts for mailbox, inserting settings, expunging messages: %v", err)
+		return nil, fmt.Errorf("preparing account database: %w", err)
 	}
 
 	up := Upgrade{ID: 1}
@@ -1372,168 +1240,34 @@ func OpenAccountDB(log mlog.Log, accountDir, accountName string) (a *Account, re
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("checking message threading: %v", err)
+		return nil, fmt.Errorf("reading upgrade state: %v", err)
 	}
 
-	// Ensure all mailboxes have a modseq based on highest modseq message in each
-	// mailbox, and a createseq.
-	if !up.MailboxModSeq {
-		log.Debug("upgrade: adding modseq to each mailbox")
-		err := acc.DB.Write(context.TODO(), func(tx *bstore.Tx) error {
-			var modseq ModSeq
-
-			mbl, err := bstore.QueryTx[Mailbox](tx).FilterEqual("Expunged", false).List()
-			if err != nil {
-				return fmt.Errorf("listing mailboxes: %v", err)
-			}
-			for _, mb := range mbl {
-				// Get current highest modseq of message in account.
-				qms := bstore.QueryTx[Message](tx)
-				qms.FilterNonzero(Message{MailboxID: mb.ID})
-				qms.SortDesc("ModSeq")
-				qms.Limit(1)
-				m, err := qms.Get()
-				if err == nil {
-					mb.ModSeq = ModSeq(m.ModSeq.Client())
-				} else if err == bstore.ErrAbsent {
-					if modseq == 0 {
-						modseq, err = acc.NextModSeq(tx)
-						if err != nil {
-							return fmt.Errorf("get next mod seq for mailbox without messages: %v", err)
-						}
-					}
-					mb.ModSeq = modseq
-				} else {
-					return fmt.Errorf("looking up highest modseq for mailbox: %v", err)
-				}
-				mb.CreateSeq = 1
-				if err := tx.Update(&mb); err != nil {
-					return fmt.Errorf("updating mailbox with modseq: %v", err)
-				}
-			}
-
-			up.MailboxModSeq = true
-			if err := tx.Update(&up); err != nil {
-				return fmt.Errorf("marking upgrade done: %v", err)
-			}
-
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("upgrade: adding modseq to each mailbox: %v", err)
+	for _, u := range []struct {
+		done *bool
+		name string
+		fn   func(tx *bstore.Tx) error
+	}{
+		{&up.MailboxModSeq, "adding modseq to each mailbox", acc.upgradeMailboxModSeq},
+		{&up.MailboxParentID, "setting parentid on each mailbox", acc.upgradeMailboxParentID},
+		{&up.MailboxCounts, "ensuring all mailboxes have message counts", acc.upgradeMailboxCounts},
+	} {
+		if *u.done {
+			continue
 		}
-	}
-
-	// Add ParentID to mailboxes.
-	if !up.MailboxParentID {
-		log.Debug("upgrade: setting parentid on each mailbox")
-
-		err := acc.DB.Write(context.TODO(), func(tx *bstore.Tx) error {
-			mbl, err := bstore.QueryTx[Mailbox](tx).FilterEqual("Expunged", false).SortAsc("Name").List()
-			if err != nil {
-				return fmt.Errorf("listing mailboxes: %w", err)
-			}
-
-			names := map[string]Mailbox{}
-			for _, mb := range mbl {
-				names[mb.Name] = mb
-			}
-
-			var modseq ModSeq
-
-			// Ensure a parent mailbox for name exists, creating it if needed, including any
-			// grandparents, up to the top.
-			var ensureParentMailboxID func(name string) (int64, error)
-			ensureParentMailboxID = func(name string) (int64, error) {
-				parentName := mox.ParentMailboxName(name)
-				if parentName == "" {
-					return 0, nil
-				}
-				parent := names[parentName]
-				if parent.ID != 0 {
-					return parent.ID, nil
-				}
-
-				parentParentID, err := ensureParentMailboxID(parentName)
-				if err != nil {
-					return 0, fmt.Errorf("creating parent mailbox %q: %w", parentName, err)
-				}
-
-				if modseq == 0 {
-					modseq, err = a.NextModSeq(tx)
-					if err != nil {
-						return 0, fmt.Errorf("get next modseq: %w", err)
-					}
-				}
-
-				uidvalidity, err := a.NextUIDValidity(tx)
-				if err != nil {
-					return 0, fmt.Errorf("next uid validity: %w", err)
-				}
-
-				parent = Mailbox{
-					CreateSeq:   modseq,
-					ModSeq:      modseq,
-					ParentID:    parentParentID,
-					Name:        parentName,
-					UIDValidity: uidvalidity,
-					UIDNext:     1,
-					SpecialUse:  SpecialUse{},
-					HaveCounts:  true,
-				}
-				if err := tx.Insert(&parent); err != nil {
-					return 0, fmt.Errorf("creating parent mailbox: %w", err)
-				}
-				return parent.ID, nil
-			}
-
-			for _, mb := range mbl {
-				parentID, err := ensureParentMailboxID(mb.Name)
-				if err != nil {
-					return fmt.Errorf("creating missing parent mailbox for mailbox %q: %w", mb.Name, err)
-				}
-				mb.ParentID = parentID
-				if err := tx.Update(&mb); err != nil {
-					return fmt.Errorf("update mailbox with parentid: %w", err)
-				}
-			}
-
-			up.MailboxParentID = true
-			if err := tx.Update(&up); err != nil {
-				return fmt.Errorf("marking upgrade done: %w", err)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, fmt.Errorf("upgrade: setting parentid on each mailbox: %w", err)
-		}
-	}
-
-	if !up.MailboxCounts {
-		log.Debug("upgrade: ensuring all mailboxes have message counts")
-
-		err := acc.DB.Write(context.TODO(), func(tx *bstore.Tx) error {
-			err := bstore.QueryTx[Mailbox](tx).FilterEqual("HaveCounts", false).ForEach(func(mb Mailbox) error {
-				mc, err := mb.CalculateCounts(tx)
-				if err != nil {
-					return err
-				}
-				mb.HaveCounts = true
-				mb.MailboxCounts = mc
-				return tx.Update(&mb)
-			})
-			if err != nil {
+		log.Debug("upgrade: " + u.name)
+		err := db.Write(context.TODO(), func(tx *bstore.Tx) error {
+			if err := u.fn(tx); err != nil {
 				return err
 			}
-
-			up.MailboxCounts = true
+			*u.done = true
 			if err := tx.Update(&up); err != nil {
 				return fmt.Errorf("marking upgrade done: %w", err)
 			}
 			return nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("upgrade: ensuring message counts on all mailboxes")
+			return nil, fmt.Errorf("upgrade: %s: %w", u.name, err)
 		}
 	}
 
@@ -1634,13 +1368,291 @@ func OpenAccountDB(log mlog.Log, accountDir, accountName string) (a *Account, re
 
 		err := upgradeThreads(mox.Shutdown, log, acc, up)
 		if err != nil {
-			a.threadsErr = err
+			acc.threadsErr = err
 			log.Errorx("upgrading account for threading, aborted", err)
 		} else {
 			log.Info("upgrading account for threading, completed")
 		}
 	}()
 	return acc, nil
+}
+
+// ensureSingletons ensures the Settings and DiskUsage records are present.
+func ensureSingletons(tx *bstore.Tx) error {
+	if tx.Get(&Settings{ID: 1}) == bstore.ErrAbsent {
+		if err := tx.Insert(&Settings{ID: 1, ShowAddressSecurity: true}); err != nil {
+			return err
+		}
+	}
+
+	du := DiskUsage{ID: 1}
+	err := tx.Get(&du)
+	if err == bstore.ErrAbsent {
+		// No DiskUsage record yet, calculate total size and insert.
+		err := bstore.QueryTx[Mailbox](tx).FilterEqual("Expunged", false).ForEach(func(mb Mailbox) error {
+			du.MessageSize += mb.Size
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if err := tx.Insert(&du); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	return nil
+}
+
+// erasePending processes pending MessageErase records: no session is left that
+// references the messages.
+func (a *Account) erasePending(log mlog.Log, tx *bstore.Tx) error {
+	var erase []MessageErase
+	if _, err := bstore.QueryTx[MessageErase](tx).Gather(&erase).Delete(); err != nil {
+		return fmt.Errorf("fetching messages to erase: %w", err)
+	}
+	if len(erase) == 0 {
+		return nil
+	}
+	log.Debug("deleting message files from message erase records", slog.Int("count", len(erase)))
+
+	du := DiskUsage{ID: 1}
+	if err := tx.Get(&du); err != nil {
+		return fmt.Errorf("get disk usage: %w", err)
+	}
+	var duChanged bool
+	for _, me := range erase {
+		// Clear the fields from the message not needed for synchronization.
+		m := Message{ID: me.ID}
+		if err := tx.Get(&m); err != nil {
+			return fmt.Errorf("get message %d to expunge: %w", me.ID, err)
+		} else if !m.Expunged {
+			return fmt.Errorf("message %d to erase is not expunged", m.ID)
+		}
+
+		// We remove before we update/commit the database, so we are sure we don't leave
+		// files behind in case of an error/crash.
+		p := a.MessagePath(me.ID)
+		err := os.Remove(p)
+		log.Check(err, "removing message file for expunged message", slog.String("path", p))
+
+		if !me.SkipUpdateDiskUsage {
+			du.MessageSize -= m.Size
+			duChanged = true
+		}
+
+		m.erase()
+		if err := tx.Update(&m); err != nil {
+			return fmt.Errorf("save erase of message %d in database: %w", m.ID, err)
+		}
+	}
+
+	if duChanged {
+		if err := tx.Update(&du); err != nil {
+			return fmt.Errorf("saving disk usage after erasing messages: %w", err)
+		}
+	}
+	return nil
+}
+
+// ensureNextMessageID checks that the next message ID assigned by the database
+// does not already have a file on disk, or increases the sequence so it doesn't.
+func (a *Account) ensureNextMessageID(log mlog.Log, tx *bstore.Tx) error {
+	last, err := bstore.QueryTx[Message](tx).SortDesc("ID").Limit(1).Get()
+	if err != nil && err != bstore.ErrAbsent {
+		return fmt.Errorf("querying last message: %v", err)
+	}
+
+	// We look in the directory where the message is stored (the id can be 0, which is fine).
+	maxDBID := last.ID
+	p := a.MessagePath(maxDBID)
+	dir := filepath.Dir(p)
+	maxFSID := maxDBID
+	// We also try looking for the next directories that would be created for messages,
+	// until one doesn't exist anymore. We never delete these directories.
+	for {
+		np := a.MessagePath(maxFSID + msgFilesPerDir)
+		ndir := filepath.Dir(np)
+		if _, err := os.Stat(ndir); err == nil {
+			maxFSID = (maxFSID + msgFilesPerDir) &^ (msgFilesPerDir - 1) // First ID for dir.
+			dir = ndir
+		} else if errors.Is(err, fs.ErrNotExist) {
+			break
+		} else {
+			return fmt.Errorf("stat next message directory %q: %v", ndir, err)
+		}
+	}
+	// Find highest numbered file within the directory.
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("read message directory %q: %v", dir, err)
+	}
+	dirFirstID := maxFSID &^ (msgFilesPerDir - 1)
+	for _, e := range entries {
+		id, err := strconv.ParseInt(e.Name(), 10, 64)
+		if err == nil && (id < dirFirstID || id >= dirFirstID+msgFilesPerDir) {
+			err = fmt.Errorf("directory %s has message id %d outside of range [%d - %d), ignoring", dir, id, dirFirstID, dirFirstID+msgFilesPerDir)
+		}
+		if err != nil {
+			p := filepath.Join(dir, e.Name())
+			log.Errorx("unrecognized file in message directory, parsing filename as number", err, slog.String("path", p))
+		} else {
+			maxFSID = max(maxFSID, id)
+		}
+	}
+	// Warn if we need to increase the message ID in the database.
+	var mailboxID int64
+	if maxFSID > maxDBID {
+		log.Warn("unexpected message file with higher message id than highest id in database, moving database id sequence forward to prevent clashes during future deliveries", slog.Int64("maxdbmsgid", maxDBID), slog.Int64("maxfilemsgid", maxFSID))
+
+		mb, err := bstore.QueryTx[Mailbox](tx).Limit(1).Get()
+		if err != nil {
+			return fmt.Errorf("get a mailbox: %v", err)
+		}
+		mailboxID = mb.ID
+	}
+	for maxFSID > maxDBID {
+		// Set fields that must be non-zero.
+		m := Message{
+			UID:       ^UID(0),
+			MailboxID: mailboxID,
+		}
+		// Insert and delete to increase the sequence, silly but effective.
+		if err := tx.Insert(&m); err != nil {
+			return fmt.Errorf("inserting message to increase id: %v", err)
+		}
+		if err := tx.Delete(&m); err != nil {
+			return fmt.Errorf("deleting message after increasing id: %v", err)
+		}
+		maxDBID = m.ID
+	}
+	return nil
+}
+
+// upgradeMailboxModSeq sets the modseq of each mailbox, based on the highest
+// modseq of its messages, and its createseq.
+func (a *Account) upgradeMailboxModSeq(tx *bstore.Tx) error {
+	var modseq ModSeq
+
+	mbl, err := bstore.QueryTx[Mailbox](tx).FilterEqual("Expunged", false).List()
+	if err != nil {
+		return fmt.Errorf("listing mailboxes: %v", err)
+	}
+	for _, mb := range mbl {
+		// Get current highest modseq of message in account.
+		qms := bstore.QueryTx[Message](tx)
+		qms.FilterNonzero(Message{MailboxID: mb.ID})
+		qms.SortDesc("ModSeq")
+		qms.Limit(1)
+		m, err := qms.Get()
+		if err == nil {
+			mb.ModSeq = ModSeq(m.ModSeq.Client())
+		} else if err == bstore.ErrAbsent {
+			if modseq == 0 {
+				modseq, err = a.NextModSeq(tx)
+				if err != nil {
+					return fmt.Errorf("get next mod seq for mailbox without messages: %v", err)
+				}
+			}
+			mb.ModSeq = modseq
+		} else {
+			return fmt.Errorf("looking up highest modseq for mailbox: %v", err)
+		}
+		mb.CreateSeq = 1
+		if err := tx.Update(&mb); err != nil {
+			return fmt.Errorf("updating mailbox with modseq: %v", err)
+		}
+	}
+	return nil
+}
+
+// upgradeMailboxParentID sets the ParentID of each mailbox, creating missing
+// parents.
+func (a *Account) upgradeMailboxParentID(tx *bstore.Tx) error {
+	mbl, err := bstore.QueryTx[Mailbox](tx).FilterEqual("Expunged", false).SortAsc("Name").List()
+	if err != nil {
+		return fmt.Errorf("listing mailboxes: %w", err)
+	}
+
+	names := map[string]Mailbox{}
+	for _, mb := range mbl {
+		names[mb.Name] = mb
+	}
+
+	var modseq ModSeq
+
+	// Ensure a parent mailbox for name exists, creating it if needed, including any
+	// grandparents, up to the top.
+	var ensureParentMailboxID func(name string) (int64, error)
+	ensureParentMailboxID = func(name string) (int64, error) {
+		parentName := mox.ParentMailboxName(name)
+		if parentName == "" {
+			return 0, nil
+		}
+		parent := names[parentName]
+		if parent.ID != 0 {
+			return parent.ID, nil
+		}
+
+		parentParentID, err := ensureParentMailboxID(parentName)
+		if err != nil {
+			return 0, fmt.Errorf("creating parent mailbox %q: %w", parentName, err)
+		}
+
+		if modseq == 0 {
+			modseq, err = a.NextModSeq(tx)
+			if err != nil {
+				return 0, fmt.Errorf("get next modseq: %w", err)
+			}
+		}
+
+		uidvalidity, err := a.NextUIDValidity(tx)
+		if err != nil {
+			return 0, fmt.Errorf("next uid validity: %w", err)
+		}
+
+		parent = Mailbox{
+			CreateSeq:   modseq,
+			ModSeq:      modseq,
+			ParentID:    parentParentID,
+			Name:        parentName,
+			UIDValidity: uidvalidity,
+			UIDNext:     1,
+			SpecialUse:  SpecialUse{},
+			HaveCounts:  true,
+		}
+		if err := tx.Insert(&parent); err != nil {
+			return 0, fmt.Errorf("creating parent mailbox: %w", err)
+		}
+		names[parentName] = parent
+		return parent.ID, nil
+	}
+
+	for _, mb := range mbl {
+		parentID, err := ensureParentMailboxID(mb.Name)
+		if err != nil {
+			return fmt.Errorf("creating missing parent mailbox for mailbox %q: %w", mb.Name, err)
+		}
+		mb.ParentID = parentID
+		if err := tx.Update(&mb); err != nil {
+			return fmt.Errorf("update mailbox with parentid: %w", err)
+		}
+	}
+	return nil
+}
+
+// upgradeMailboxCounts calculates the message counts of mailboxes without them.
+func (a *Account) upgradeMailboxCounts(tx *bstore.Tx) error {
+	return bstore.QueryTx[Mailbox](tx).FilterEqual("HaveCounts", false).ForEach(func(mb Mailbox) error {
+		mc, err := mb.CalculateCounts(tx)
+		if err != nil {
+			return err
+		}
+		mb.HaveCounts = true
+		mb.MailboxCounts = mc
+		return tx.Update(&mb)
+	})
 }
 
 // ThreadingWait blocks until the one-time account threading upgrade for the
@@ -1678,96 +1690,61 @@ func initAccount(db *bstore.DB) error {
 			return fmt.Errorf("get next modseq: %v", err)
 		}
 
+		// Inbox is first, and always created.
+		type mailbox struct {
+			name string // Skipped if empty.
+			use  SpecialUse
+		}
+		mailboxes := []mailbox{{"Inbox", SpecialUse{}}}
 		if len(mox.Conf.Static.DefaultMailboxes) > 0 {
 			// Deprecated in favor of InitialMailboxes.
-			defaultMailboxes := mox.Conf.Static.DefaultMailboxes
-			mailboxes := []string{"Inbox"}
-			for _, name := range defaultMailboxes {
-				if strings.EqualFold(name, "Inbox") {
-					continue
+			for _, name := range mox.Conf.Static.DefaultMailboxes {
+				use := SpecialUse{
+					Archive: strings.HasPrefix(name, "Archive"),
+					Draft:   strings.HasPrefix(name, "Drafts"),
+					Junk:    strings.HasPrefix(name, "Junk"),
+					Sent:    strings.HasPrefix(name, "Sent"),
+					Trash:   strings.HasPrefix(name, "Trash"),
 				}
-				mailboxes = append(mailboxes, name)
-			}
-			for _, name := range mailboxes {
-				mb := Mailbox{
-					CreateSeq:   modseq,
-					ModSeq:      modseq,
-					ParentID:    0,
-					Name:        name,
-					UIDValidity: uidvalidity,
-					UIDNext:     1,
-					HaveCounts:  true,
-				}
-				if strings.HasPrefix(name, "Archive") {
-					mb.Archive = true
-				} else if strings.HasPrefix(name, "Drafts") {
-					mb.Draft = true
-				} else if strings.HasPrefix(name, "Junk") {
-					mb.Junk = true
-				} else if strings.HasPrefix(name, "Sent") {
-					mb.Sent = true
-				} else if strings.HasPrefix(name, "Trash") {
-					mb.Trash = true
-				}
-				if err := tx.Insert(&mb); err != nil {
-					return fmt.Errorf("creating mailbox: %w", err)
-				}
-				if err := tx.Insert(&Subscription{name}); err != nil {
-					return fmt.Errorf("adding subscription: %w", err)
-				}
+				mailboxes = append(mailboxes, mailbox{name, use})
 			}
 		} else {
-			mailboxes := mox.Conf.Static.InitialMailboxes
-			var zerouse config.SpecialUseMailboxes
-			if mailboxes.SpecialUse == zerouse && len(mailboxes.Regular) == 0 {
-				mailboxes = DefaultInitialMailboxes
+			initial := mox.Conf.Static.InitialMailboxes
+			if initial.SpecialUse == (config.SpecialUseMailboxes{}) && len(initial.Regular) == 0 {
+				initial = DefaultInitialMailboxes
 			}
+			mailboxes = append(mailboxes,
+				mailbox{initial.SpecialUse.Archive, SpecialUse{Archive: true}},
+				mailbox{initial.SpecialUse.Draft, SpecialUse{Draft: true}},
+				mailbox{initial.SpecialUse.Junk, SpecialUse{Junk: true}},
+				mailbox{initial.SpecialUse.Sent, SpecialUse{Sent: true}},
+				mailbox{initial.SpecialUse.Trash, SpecialUse{Trash: true}},
+			)
+			for _, name := range initial.Regular {
+				mailboxes = append(mailboxes, mailbox{name, SpecialUse{}})
+			}
+		}
 
-			add := func(name string, use SpecialUse) error {
-				mb := Mailbox{
-					CreateSeq:   modseq,
-					ModSeq:      modseq,
-					ParentID:    0,
-					Name:        name,
-					UIDValidity: uidvalidity,
-					UIDNext:     1,
-					SpecialUse:  use,
-					HaveCounts:  true,
-				}
-				if err := tx.Insert(&mb); err != nil {
-					return fmt.Errorf("creating mailbox: %w", err)
-				}
-				if err := tx.Insert(&Subscription{name}); err != nil {
-					return fmt.Errorf("adding subscription: %w", err)
-				}
-				return nil
+		for i, mb := range mailboxes {
+			// The deprecated DefaultMailboxes can have Inbox, in any casing. The configuration
+			// refuses child mailboxes, so there are no parents to create.
+			if mb.name == "" || i > 0 && strings.EqualFold(mb.name, "Inbox") {
+				continue
 			}
-			addSpecialOpt := func(nameOpt string, use SpecialUse) error {
-				if nameOpt == "" {
-					return nil
-				}
-				return add(nameOpt, use)
+			nmb := Mailbox{
+				CreateSeq:   modseq,
+				ModSeq:      modseq,
+				Name:        mb.name,
+				UIDValidity: uidvalidity,
+				UIDNext:     1,
+				SpecialUse:  mb.use,
+				HaveCounts:  true,
 			}
-			l := []struct {
-				nameOpt string
-				use     SpecialUse
-			}{
-				{"Inbox", SpecialUse{}},
-				{mailboxes.SpecialUse.Archive, SpecialUse{Archive: true}},
-				{mailboxes.SpecialUse.Draft, SpecialUse{Draft: true}},
-				{mailboxes.SpecialUse.Junk, SpecialUse{Junk: true}},
-				{mailboxes.SpecialUse.Sent, SpecialUse{Sent: true}},
-				{mailboxes.SpecialUse.Trash, SpecialUse{Trash: true}},
+			if err := tx.Insert(&nmb); err != nil {
+				return fmt.Errorf("creating mailbox: %w", err)
 			}
-			for _, e := range l {
-				if err := addSpecialOpt(e.nameOpt, e.use); err != nil {
-					return err
-				}
-			}
-			for _, name := range mailboxes.Regular {
-				if err := add(name, SpecialUse{}); err != nil {
-					return err
-				}
+			if err := tx.Insert(&Subscription{mb.name}); err != nil {
+				return fmt.Errorf("adding subscription: %w", err)
 			}
 		}
 
@@ -1814,9 +1791,9 @@ func (a *Account) Close() error {
 	return closeAccount(a)
 }
 
-// SetSkipMessageModSeqZeroCheck skips consistency checks for Message.ModSeq and
-// Message.CreateSeq being zero.
-func (a *Account) SetSkipMessageModSeqZeroCheck(skip bool) {
+// SkipMessageModSeqZeroCheck makes the consistency check when closing the account
+// skip Message.ModSeq and Message.CreateSeq being zero. For tests.
+func (a *Account) SkipMessageModSeqZeroCheck() {
 	a.Lock()
 	defer a.Unlock()
 	a.skipMessageZeroSeqCheck = true
@@ -2253,7 +2230,7 @@ type AddOpts struct {
 
 	SkipTraining bool
 
-	// If true, a preview will be generated if the Message doesn't already have one.
+	// If set, no preview is generated for a Message without one.
 	SkipPreview bool
 }
 
@@ -2279,10 +2256,6 @@ type AddOpts struct {
 // If the message ModSeq is zero, it is assigned automatically. If the message
 // CreateSeq is zero, it is set to ModSeq. The mailbox ModSeq is set to the message
 // ModSeq.
-//
-// If the message does not fit in the quota, an error with ErrOverQuota is returned
-// and the mailbox and message are unchanged and the transaction can continue. For
-// other errors, the caller must abort the transaction.
 //
 // If the destination mailbox has the Sent special-use flag, the message is parsed
 // for its recipients (to/cc/bcc). Their domains are added to Recipients for use in
@@ -2551,6 +2524,9 @@ func (a *Account) MessageAdd(log mlog.Log, tx *bstore.Tx, mb *Mailbox, m *Messag
 	return nil
 }
 
+// ErrPasswordInvalid is returned for a new password that cannot be used.
+var ErrPasswordInvalid = errors.New("invalid password")
+
 // SetPassword saves a new password for this account. This password is used for
 // IMAP, SMTP (submission) sessions and the HTTP account web page.
 //
@@ -2558,12 +2534,14 @@ func (a *Account) MessageAdd(log mlog.Log, tx *bstore.Tx, mb *Mailbox, m *Messag
 func (a *Account) SetPassword(log mlog.Log, password string) error {
 	password, err := precis.OpaqueString.String(password)
 	if err != nil {
-		return fmt.Errorf(`password not allowed by "precis"`)
+		return fmt.Errorf(`%w: not allowed by "precis"`, ErrPasswordInvalid)
 	}
 
 	if len(password) < 8 {
 		// We actually check for bytes...
-		return fmt.Errorf("password must be at least 8 characters long")
+		return fmt.Errorf("%w: must be at least 8 characters long", ErrPasswordInvalid)
+	} else if len(password) > 72 {
+		return fmt.Errorf("%w: must be at most 72 bytes long", ErrPasswordInvalid) // Limit of bcrypt.
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -2571,7 +2549,7 @@ func (a *Account) SetPassword(log mlog.Log, password string) error {
 		return fmt.Errorf("generating password hash: %w", err)
 	}
 
-	err = a.DB.Write(context.TODO(), func(tx *bstore.Tx) error {
+	_, err = a.sessionsClear(context.TODO(), func(tx *bstore.Tx) error {
 		if _, err := bstore.QueryTx[Password](tx).Delete(); err != nil {
 			return fmt.Errorf("deleting existing password: %v", err)
 		}
@@ -2586,12 +2564,10 @@ func (a *Account) SetPassword(log mlog.Log, password string) error {
 		if _, err := bstore.QueryTx[AppPassword](tx).Delete(); err != nil {
 			return fmt.Errorf("removing app passwords: %v", err)
 		}
-
-		return sessionRemoveAll(context.TODO(), log, tx, a.Name)
+		return nil
 	})
 	if err == nil {
 		log.Info("new password set for account", slog.String("account", a.Name))
-		liveLoginsEndAll(a.Name)
 	}
 	return err
 }
@@ -2600,13 +2576,9 @@ func (a *Account) SetPassword(log mlog.Log, password string) error {
 //
 // Live logins, IMAP and SMTP connections and webmail event streams, end too.
 func (a *Account) SessionsClear(ctx context.Context, log mlog.Log) error {
-	err := a.DB.Write(ctx, func(tx *bstore.Tx) error {
-		return sessionRemoveAll(ctx, log, tx, a.Name)
-	})
-	if err == nil {
-		if n := liveLoginsEndAll(a.Name); n > 0 {
-			log.Info("ended live logins", slog.String("account", a.Name), slog.Int("count", n))
-		}
+	n, err := a.sessionsClear(ctx, nil)
+	if n > 0 {
+		log.Info("ended live logins", slog.String("account", a.Name), slog.Int("count", n))
 	}
 	return err
 }
@@ -2839,13 +2811,14 @@ func MessageRuleset(log mlog.Log, dest config.Destination, m *Message, msgPrefix
 	mr := FileMsgReader(msgPrefix, msgFile) // We don't close, it would close the msgFile.
 	p, err := message.Parse(log.Logger, false, mr)
 	if err != nil {
-		log.Errorx("parsing message for evaluating rulesets, continuing with headers", err, slog.String("parse", ""))
+		// Not an error to act on: the sender chooses the message.
+		log.Infox("parsing message for evaluating rulesets, continuing with headers", err, slog.String("parse", ""))
 		// note: part is still set.
 	}
 	// todo optimize: only parse header if needed for rulesets. and probably reuse an earlier parsing.
 	header, err := p.Header()
 	if err != nil {
-		log.Errorx("parsing message headers for evaluating rulesets, delivering to default mailbox", err, slog.String("parse", ""))
+		log.Infox("parsing message headers for evaluating rulesets, delivering to default mailbox", err, slog.String("parse", ""))
 		// todo: reject message?
 		return nil
 	}
@@ -3008,6 +2981,192 @@ type RemoveOpts struct {
 	JunkFilter *junk.Filter // If set, this filter is used for training, instead of opening and saving the junk filter.
 }
 
+// MessageMove moves messages to mailbox mbDst, which must be different than their
+// current mailbox. A message is moved by changing its MailboxID and assigning a new
+// UID, and inserting a replacement Message record with a new ID that is marked
+// expunged in the original mailbox, along with a MessageErase record, so the
+// message gets erased when all sessions stopped referencing it.
+//
+// If markSeen is true, the messages are marked as seen.
+//
+// The mailboxes are updated in the database. If the transaction fails later on, the
+// caller must remove the message files of the returned newIDs. After committing, the
+// caller must queue the rspamd training and broadcast the changes.
+func (a *Account) MessageMove(ctx context.Context, log mlog.Log, tx *bstore.Tx, modseq ModSeq, mbDst *Mailbox, markSeen bool, l []Message) (newIDs []int64, changes []Change, rspamdLearns []RspamdLearn, rerr error) {
+	var jf *junk.Filter
+	defer func() {
+		if rerr == nil {
+			return
+		}
+		for _, id := range newIDs {
+			p := a.MessagePath(id)
+			err := os.Remove(p)
+			log.Check(err, "removing new message file after failed move", slog.String("path", p))
+		}
+		newIDs = nil
+		if jf != nil {
+			err := jf.CloseDiscard()
+			log.Check(err, "closing junk filter after failed move")
+		}
+	}()
+
+	conf, _ := a.Conf()
+	nkeywords := len(mbDst.Keywords)
+	now := time.Now()
+	mbDst.ModSeq = modseq
+
+	// Group by mailbox, in order of UID.
+	l = slices.Clone(l)
+	slices.SortFunc(l, func(a, b Message) int {
+		return cmp.Or(cmp.Compare(a.MailboxID, b.MailboxID), cmp.Compare(a.UID, b.UID))
+	})
+
+	// n adds, 1 remove, 2 mailbox counts, 1 mailbox keywords, optimistic that messages
+	// are in a single source mailbox.
+	changes = make([]Change, 0, len(l)+4)
+
+	var mbSrc Mailbox
+	var chremove ChangeRemoveUIDs
+	finishSource := func() error {
+		if mbSrc.ID == 0 {
+			return nil
+		}
+		chremove.UIDNext = mbSrc.UIDNext
+		chremove.MessageCountIMAP = mbSrc.MessageCountIMAP()
+		chremove.Unseen = uint32(mbSrc.MailboxCounts.Unseen)
+		changes = append(changes, chremove, mbSrc.ChangeCounts())
+		if err := tx.Update(&mbSrc); err != nil {
+			return fmt.Errorf("updating source mailbox: %v", err)
+		}
+		return nil
+	}
+
+	syncDirs := map[string]struct{}{}
+
+	for _, om := range l {
+		if om.MailboxID != mbSrc.ID {
+			err := finishSource()
+			if err != nil {
+				return newIDs, nil, nil, err
+			}
+			mbSrc, err = MailboxID(tx, om.MailboxID)
+			if err != nil {
+				return newIDs, nil, nil, fmt.Errorf("get source mailbox: %w", err)
+			}
+			mbSrc.ModSeq = modseq
+			chremove = ChangeRemoveUIDs{MailboxID: mbSrc.ID, ModSeq: modseq}
+		}
+
+		nm := om
+		nm.MailboxID = mbDst.ID
+		nm.UID = mbDst.UIDNext
+		if err := mbDst.UIDNextAdd(1); err != nil {
+			return newIDs, nil, nil, fmt.Errorf("adding uid: %w", err)
+		}
+		nm.ModSeq = modseq
+		nm.CreateSeq = modseq
+		nm.SaveDate = &now
+		if nm.IsReject && nm.MailboxDestinedID != 0 {
+			// Incorrectly delivered to Rejects mailbox. Adjust MailboxOrigID so this message
+			// is used for reputation calculation during future deliveries.
+			nm.MailboxOrigID = nm.MailboxDestinedID
+			nm.IsReject = false
+			nm.Seen = false
+		}
+		if markSeen {
+			nm.Seen = true
+		}
+
+		oflags := nm.Flags
+		nm.RspamdJunkFlagsForMailboxMove(mbSrc, *mbDst, conf)
+
+		if err := tx.Update(&nm); err != nil {
+			return newIDs, nil, nil, fmt.Errorf("updating message with new mailbox: %v", err)
+		}
+		if l, ok := RspamdLearnFlags(nm, oflags, nm.Flags); ok {
+			rspamdLearns = append(rspamdLearns, l)
+		}
+
+		mbDst.Add(nm.MailboxCounts())
+
+		mbSrc.Sub(om.MailboxCounts())
+		om.ID = 0
+		om.Expunged = true
+		om.ModSeq = modseq
+		om.TrainedJunk = nil
+		if err := tx.Insert(&om); err != nil {
+			return newIDs, nil, nil, fmt.Errorf("inserting expunged message in old mailbox: %v", err)
+		}
+
+		dstPath := a.MessagePath(om.ID)
+		dstDir := filepath.Dir(dstPath)
+		if _, ok := syncDirs[dstDir]; !ok {
+			os.MkdirAll(dstDir, 0770)
+			syncDirs[dstDir] = struct{}{}
+		}
+
+		// The moved message keeps its ID and file, the new file is for the expunged message.
+		if err := moxio.LinkOrCopy(log, dstPath, a.MessagePath(nm.ID), nil, false); err != nil {
+			return newIDs, nil, nil, fmt.Errorf("duplicating message in old mailbox for current sessions: %w", err)
+		}
+		newIDs = append(newIDs, om.ID)
+		// We don't sync the file. In case of a crash and files disappearing, the eraser
+		// will simply not find the file at next startup.
+
+		if err := tx.Insert(&MessageErase{ID: om.ID, SkipUpdateDiskUsage: true}); err != nil {
+			return newIDs, nil, nil, fmt.Errorf("inserting message erase: %v", err)
+		}
+
+		mbDst.Keywords, _ = MergeKeywords(mbDst.Keywords, nm.Keywords)
+
+		if conf.JunkFilter != nil && nm.NeedsTraining() {
+			// Lazily open junk filter.
+			if jf == nil {
+				var err error
+				jf, _, err = a.OpenJunkFilter(ctx, log)
+				if err != nil {
+					return newIDs, nil, nil, fmt.Errorf("open junk filter: %w", err)
+				}
+			}
+			if err := a.RetrainMessage(ctx, log, tx, jf, &nm); err != nil {
+				return newIDs, nil, nil, fmt.Errorf("retrain message after moving: %w", err)
+			}
+		}
+
+		chremove.UIDs = append(chremove.UIDs, om.UID)
+		chremove.MsgIDs = append(chremove.MsgIDs, om.ID)
+		changes = append(changes, nm.ChangeAddUID(*mbDst))
+	}
+
+	for dir := range syncDirs {
+		if err := moxio.SyncDir(log, dir); err != nil {
+			return newIDs, nil, nil, fmt.Errorf("sync directory: %w", err)
+		}
+	}
+
+	if err := finishSource(); err != nil {
+		return newIDs, nil, nil, err
+	}
+
+	changes = append(changes, mbDst.ChangeCounts())
+	if len(mbDst.Keywords) > nkeywords {
+		changes = append(changes, mbDst.ChangeKeywords())
+	}
+
+	if err := tx.Update(mbDst); err != nil {
+		return newIDs, nil, nil, fmt.Errorf("updating destination mailbox: %v", err)
+	}
+
+	if jf != nil {
+		err := jf.Close()
+		jf = nil
+		if err != nil {
+			return newIDs, nil, nil, fmt.Errorf("saving junk filter: %w", err)
+		}
+	}
+	return newIDs, changes, rspamdLearns, nil
+}
+
 // MessageRemove markes messages as expunged, updates mailbox counts for the
 // messages, sets a new modseq on the messages and mailbox, untrains the junk
 // filter and queues the messages for erasing when the last reference has gone.
@@ -3085,11 +3244,11 @@ func (a *Account) MessageRemove(log mlog.Log, tx *bstore.Tx, modseq ModSeq, mb *
 				return ChangeRemoveUIDs{}, ChangeMailboxCounts{}, fmt.Errorf("open junk filter: %v", err)
 			}
 			defer func() {
-				err := jf.Close()
-				if rerr == nil {
-					rerr = err
+				if rerr != nil {
+					err := jf.CloseDiscard()
+					log.Check(err, "close junk filter without saving")
 				} else {
-					log.Check(err, "closing junk filter")
+					rerr = jf.Close()
 				}
 			}()
 		}
@@ -3662,6 +3821,23 @@ func (a *Account) SendLimitReached(tx *bstore.Tx, recipients []smtp.Path) (msgli
 	return -1, -1, nil
 }
 
+// SendLimitAdd checks the limits as SendLimitReached does and, if neither is
+// reached, records the recipients as sent. Call it just before queueing, in a
+// write transaction: checking in one transaction and recording in another let
+// concurrent submissions all pass the check.
+func (a *Account) SendLimitAdd(tx *bstore.Tx, recipients []smtp.Path) (msglimit, rcptlimit int, rerr error) {
+	msglimit, rcptlimit, rerr = a.SendLimitReached(tx, recipients)
+	if rerr != nil || msglimit >= 0 || rcptlimit >= 0 {
+		return
+	}
+	for _, r := range recipients {
+		if err := tx.Insert(&Outgoing{Recipient: r.XString(true)}); err != nil {
+			return -1, -1, fmt.Errorf("adding outgoing message: %v", err)
+		}
+	}
+	return -1, -1, nil
+}
+
 var ErrMailboxExpunged = errors.New("mailbox was deleted")
 
 // MailboxID gets a mailbox by ID.
@@ -3686,31 +3862,21 @@ func MailboxID(tx *bstore.Tx, id int64) (Mailbox, error) {
 //
 // Name must be in normalized form, see config.CheckMailboxName.
 func (a *Account) MailboxCreate(tx *bstore.Tx, name string, specialUse SpecialUse) (nmb Mailbox, changes []Change, created []string, exists bool, rerr error) {
-	elems := strings.Split(name, "/")
-	var p strings.Builder
+	exists, err := a.MailboxExists(tx, name)
+	if err != nil {
+		return Mailbox{}, nil, nil, false, fmt.Errorf("checking if mailbox exists: %v", err)
+	} else if exists {
+		return Mailbox{}, nil, nil, true, fmt.Errorf("mailbox already exists")
+	}
 	var modseq ModSeq
-	for i, elem := range elems {
-		if i > 0 {
-			p.WriteString("/")
+	nmb, changes, err = a.MailboxEnsure(tx, name, true, specialUse, &modseq)
+	if err != nil {
+		return Mailbox{}, nil, nil, false, fmt.Errorf("ensuring mailbox exists: %v", err)
+	}
+	for _, c := range changes {
+		if add, ok := c.(ChangeAddMailbox); ok {
+			created = append(created, add.Mailbox.Name)
 		}
-		p.WriteString(elem)
-		exists, err := a.MailboxExists(tx, p.String())
-		if err != nil {
-			return Mailbox{}, nil, nil, false, fmt.Errorf("checking if mailbox exists")
-		}
-		if exists {
-			if i == len(elems)-1 {
-				return Mailbox{}, nil, nil, true, fmt.Errorf("mailbox already exists")
-			}
-			continue
-		}
-		mb, nchanges, err := a.MailboxEnsure(tx, p.String(), true, specialUse, &modseq)
-		if err != nil {
-			return Mailbox{}, nil, nil, false, fmt.Errorf("ensuring mailbox exists: %v", err)
-		}
-		nmb = mb
-		changes = append(changes, nchanges...)
-		created = append(created, p.String())
 	}
 	return nmb, changes, created, false, nil
 }

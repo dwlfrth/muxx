@@ -1,25 +1,34 @@
 package moxio
 
 import (
-	"io"
+	"bufio"
+	"bytes"
 	"net"
 )
 
-// PrefixConn is a net.Conn prefixed with a reader that is first drained.
-// Used for STARTTLS where already did a buffered read of initial TLS data.
-type PrefixConn struct {
-	PrefixReader io.Reader // If not nil, reads are fulfilled from here. It is cleared when a read returns io.EOF.
+type prefixConn struct {
+	prefix *bytes.Reader
 	net.Conn
 }
 
-// Read returns data when PrefixReader when not nil, and net.Conn otherwise.
-func (c *PrefixConn) Read(buf []byte) (int, error) {
-	if c.PrefixReader != nil {
-		n, err := c.PrefixReader.Read(buf)
-		if err == io.EOF {
-			c.PrefixReader = nil
-		}
-		return n, err
+// PrefixConn returns a connection from which the data already buffered in br is
+// read first, followed by data from conn. Data is moved out of br. For starting
+// TLS or compression after commands were read through br: the client may already
+// have sent the start of the next layer.
+func PrefixConn(conn net.Conn, br *bufio.Reader) net.Conn {
+	n := br.Buffered()
+	if n == 0 {
+		return conn
+	}
+	buf, _ := br.Peek(n) // Cannot fail, the data is buffered.
+	c := &prefixConn{bytes.NewReader(bytes.Clone(buf)), conn}
+	br.Discard(n)
+	return c
+}
+
+func (c *prefixConn) Read(buf []byte) (int, error) {
+	if c.prefix.Len() > 0 {
+		return c.prefix.Read(buf)
 	}
 	return c.Conn.Read(buf)
 }

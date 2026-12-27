@@ -146,7 +146,7 @@ Run "muxx" without arguments to list its subcommands and usage, and "muxx help
 muxx is configured through configuration files, and each field comes with
 documentation. The example config files, with all fields and their
 documentation, are printed by "muxx config describe-static" and "muxx config
-describe-dynamic", and are in [config/doc.go](config/doc.go).
+describe-domains", and are in [config/doc.go](config/doc.go).
 
 If you're missing some documentation, please create an issue describing what is
 unclear or confusing.

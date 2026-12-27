@@ -213,7 +213,8 @@ func (c Client) MessageRawGet(ctx context.Context, req MessageRawGetRequest) (re
 // MessagePartGet returns a single part from a multipart message, by a "parts
 // path", a series of indices into the multipart hierarchy as seen in the parsed
 // message. The initial selection is the body of the outer message (excluding
-// headers).
+// headers). The content-type of the response is always application/octet-stream:
+// see the parsed message for the type of the part.
 //
 // Error codes:
 //   - messageNotFound, if the message does not exist.

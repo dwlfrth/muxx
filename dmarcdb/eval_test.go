@@ -278,7 +278,7 @@ func TestSendReports(t *testing.T) {
 		return <-step
 	}
 
-	sleepBetween = func(ctx context.Context, between time.Duration) (ok bool) { return true }
+	sleepBetween = func(ctx context.Context, between time.Duration) (ctxDone bool) { return false }
 
 	test := func(evals []Evaluation, expAggrAddrs map[string]struct{}, expErrorAddrs map[string]struct{}, optExpReport *dmarcrpt.Feedback) {
 		t.Helper()

@@ -20,17 +20,6 @@ func tcheck(t *testing.T, err error, msg string) {
 	}
 }
 
-func tlistdir(t *testing.T, name string) []string {
-	t.Helper()
-	l, err := os.ReadDir(name)
-	tcheck(t, err, "readdir")
-	names := make([]string, len(l))
-	for i, e := range l {
-		names[i] = e.Name()
-	}
-	return names
-}
-
 func TestFilter(t *testing.T) {
 	log := mlog.New("junk", nil)
 	params := Params{
@@ -42,10 +31,9 @@ func TestFilter(t *testing.T) {
 		IgnoreWords: 0.1,
 		RareWords:   1,
 	}
-	dbPath := filepath.FromSlash("../testdata/junk/filter.db")
-	bloomPath := filepath.FromSlash("../testdata/junk/filter.bloom")
-	os.Remove(dbPath)
-	os.Remove(bloomPath)
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "filter.db")
+	bloomPath := filepath.Join(dir, "filter.bloom")
 	f, err := NewFilter(ctxbg, log, params, dbPath, bloomPath)
 	tcheck(t, err, "new filter")
 	err = f.Close()
@@ -54,28 +42,25 @@ func TestFilter(t *testing.T) {
 	f, err = OpenFilter(ctxbg, log, params, dbPath, bloomPath, true)
 	tcheck(t, err, "open filter")
 
-	// Ensure these dirs exist. Developers should bring their own ham/spam example
-	// emails.
-	os.MkdirAll("../testdata/train/ham", 0770)
-	os.MkdirAll("../testdata/train/spam", 0770)
-
-	hamdir := filepath.FromSlash("../testdata/train/ham")
-	spamdir := filepath.FromSlash("../testdata/train/spam")
-	hamfiles := tlistdir(t, hamdir)
-	if len(hamfiles) > 100 {
-		hamfiles = hamfiles[:100]
+	hamdir := filepath.Join(dir, "ham")
+	spamdir := filepath.Join(dir, "spam")
+	write := func(dir, text string) (names []string) {
+		tcheck(t, os.Mkdir(dir, 0700), "mkdir")
+		for i := range 3 {
+			name := fmt.Sprintf("%d.eml", i)
+			msg := "Subject: message\r\nContent-Type: text/plain\r\n\r\n" + text + "\r\n"
+			tcheck(t, os.WriteFile(filepath.Join(dir, name), []byte(msg), 0600), "write message")
+			names = append(names, name)
+		}
+		return names
 	}
-	spamfiles := tlistdir(t, spamdir)
-	if len(spamfiles) > 100 {
-		spamfiles = spamfiles[:100]
-	}
+	hamfiles := write(hamdir, "lunch with the family tomorrow at noon, bring the garden photos please")
+	spamfiles := write(spamdir, "cheap pills casino winner claim your prize money now without prescription")
 
 	err = f.TrainDirs(hamdir, "", spamdir, hamfiles, nil, spamfiles)
 	tcheck(t, err, "train dirs")
-
-	if len(hamfiles) == 0 || len(spamfiles) == 0 {
-		fmt.Println("not training, no ham and/or spam messages, add them to testdata/train/ham and testdata/train/spam")
-		return
+	if f.hams != 3 || f.spams != 3 {
+		t.Fatalf("trained %d ham and %d spam messages, expected 3 and 3", f.hams, f.spams)
 	}
 
 	result, err := f.ClassifyMessagePath(ctxbg, filepath.Join(hamdir, hamfiles[0]))

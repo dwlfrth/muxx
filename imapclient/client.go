@@ -12,7 +12,6 @@ package imapclient
 
 import (
 	"bufio"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"log/slog"
@@ -25,9 +24,8 @@ import (
 
 // Conn is an connection to an IMAP server.
 //
-// Method names on Conn are the names of IMAP commands. CloseMailbox, which
-// executes the IMAP CLOSE command, is an exception. The Close method closes the
-// connection.
+// Method names on Conn are the names of IMAP commands, except Close, which closes
+// the connection.
 //
 // The methods starting with MSN are the original (old) IMAP commands. The variants
 // starting with UID should almost always be used instead, if available.
@@ -143,7 +141,8 @@ func New(conn net.Conn, opts *Opts) (client *Conn, rerr error) {
 	if opts != nil {
 		c.errHandle = opts.Error
 		clog = opts.Logger
-	} else {
+	}
+	if clog == nil {
 		clog = slog.Default()
 	}
 	c.log = mlog.New("imapclient", clog)
@@ -189,7 +188,9 @@ func (c *Conn) recover(rerr *error, resp *Response) {
 		if r, ok := (*rerr).(Response); ok && resp != nil {
 			*resp = r
 		}
-		c.errHandle(*rerr)
+		if c.errHandle != nil {
+			c.errHandle(*rerr)
+		}
 		return
 	}
 
@@ -349,17 +350,6 @@ func (c *Conn) Close() (rerr error) {
 	c.xcheckf(err, "close connection")
 	c.conn = nil
 	return
-}
-
-// TLSConnectionState returns the TLS connection state if the connection uses TLS,
-// either because the conn passed to [New] was a TLS connection, or because
-// [Conn.StartTLS] was called.
-func (c *Conn) TLSConnectionState() *tls.ConnectionState {
-	if conn, ok := c.conn.(*tls.Conn); ok {
-		cs := conn.ConnectionState()
-		return &cs
-	}
-	return nil
 }
 
 // WriteCommandf writes a free-form IMAP command to the server. An ending \r\n is

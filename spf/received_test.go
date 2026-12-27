@@ -1,7 +1,10 @@
 package spf
 
 import (
+	"context"
+	"log/slog"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/dwlfrth/muxx/dns"
@@ -36,4 +39,23 @@ func TestReceived(t *testing.T) {
 		Receiver:     "z",
 		Identity:     ReceivedMailFrom,
 	}, "Received-SPF: pass client-ip=0.0.0.0; envelope-from=\"x@x\";\r\n\thelo=\"2001:db8::1\"; receiver=z; identity=mailfrom\r\n")
+}
+
+// TestReceivedLongMechanism checks that the header stays small: the mechanism is
+// from the sender's DNS record, and one of 60 KB can still match and pass.
+func TestReceivedLongMechanism(t *testing.T) {
+	spec := "%{l" + strings.Repeat(".", 60000) + "}.example"
+	resolver := dns.MockResolver{
+		TXT: map[string][]string{"mox.example.": {"v=spf1 exists:" + spec + " -all"}},
+		A:   map[string][]string{"x.example.": {"127.0.0.1"}},
+	}
+	domain := dns.Domain{ASCII: "mox.example"}
+	args := Args{RemoteIP: net.ParseIP("10.0.0.1"), MailFromLocalpart: "x", MailFromDomain: domain, HelloDomain: dns.IPDomain{Domain: domain}}
+	r, _, _, _, err := Verify(context.Background(), slog.New(slog.DiscardHandler), resolver, args)
+	if err != nil || r.Result != StatusPass {
+		t.Fatalf("got %v, err %v, expected pass", r.Result, err)
+	}
+	if h := r.Header(); len(h) > 500 {
+		t.Fatalf("header is %d bytes", len(h))
+	}
 }

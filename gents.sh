@@ -3,9 +3,9 @@ set -eu
 
 # generate new typescript client, only install it when it is different, so we
 # don't trigger frontend builds needlessly.
-go tool sherpats -bytes-to-string -slices-nullable -maps-nullable -nullable-optional api <$1 >$2.tmp
-if cmp -s $2 $2.tmp; then
-	rm $2.tmp
+go tool sherpats -bytes-to-string -slices-nullable -maps-nullable -nullable-optional api <"$1" >"$2.tmp"
+if cmp -s "$2" "$2.tmp"; then
+	rm "$2.tmp"
 else
-	mv $2.tmp $2
+	mv "$2.tmp" "$2"
 fi

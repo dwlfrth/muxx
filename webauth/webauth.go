@@ -69,8 +69,9 @@ type SessionAuth interface {
 	login(ctx context.Context, log mlog.Log, username, password, code string) (valid bool, disabled bool, accountName string, rerr error)
 
 	// Add a new session for account and login address. Groups are those from the
-	// identity provider for single sign-on, for permission checks.
-	add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error)
+	// identity provider for single sign-on, for permission checks. Checked is a time
+	// before the credentials were checked, see store.SessionAdd.
+	add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool, checked time.Time) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error)
 
 	// Use an existing session. If csrfToken is empty, no CSRF check must be done.
 	// Otherwise the CSRF token must be associated with the session token, as returned
@@ -133,6 +134,8 @@ func Check(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind stri
 	// todo future: possibly get a session-tied value to use in paths for resources, and verify server-side that it matches the session token.
 	var csrfValue string
 	if requireCSRF && postFormCSRF {
+		// Read before the session is checked, so limited: the form is small.
+		LimitBody(log, w, r)
 		csrfValue = r.PostFormValue("csrf")
 	} else {
 		csrfValue = r.Header.Get("x-mox-csrf")
@@ -188,6 +191,10 @@ func Check(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind stri
 
 	loginAddress, err = sessionAuth.use(ctx, log, accountName, sessionToken, csrfToken)
 	if err != nil {
+		if _, ok := mox.Conf.Account(accountName); !ok && accountName != adminPasswordName {
+			// Anyone can put any name in the cookie, and records are kept per name.
+			la.AccountName = ""
+		}
 		la.Result = store.AuthBadCredentials
 		time.Sleep(BadAuthDelay)
 		respondAuthError("user:badAuth", err.Error())
@@ -218,12 +225,20 @@ func PreLogin(log mlog.Log, w http.ResponseWriter, r *http.Request) bool {
 	default:
 		return false
 	}
+	LimitBody(log, w, r)
+	return true
+}
+
+// LimitBody limits the request body to PreLoginMaxBody, sent within 30 seconds,
+// for requests read before login, which anyone can make: without it, one request
+// of 200 MB to autodiscover took 859 MB of memory, and form parsing writes file
+// parts of any size to temporary files.
+func LimitBody(log mlog.Log, w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, PreLoginMaxBody)
 	err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Second))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		log.Debugx("setting read deadline for api call before login", err)
+		log.Debugx("setting read deadline for request before login", err)
 	}
-	return true
 }
 
 func ClientIP(log mlog.Log, isForwarded bool, r *http.Request) net.IP {
@@ -354,8 +369,11 @@ func Login(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, kind, coo
 	if pending != nil {
 		groups = pending.Groups
 	}
-	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accountName, username, groups, pending != nil)
-	if err != nil {
+	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accountName, username, groups, pending != nil, start)
+	if errors.Is(err, store.ErrUnknownCredentials) {
+		la.Result = store.AuthBadCredentials
+		return "", &sherpa.Error{Code: "user:loginFailed", Message: "invalid credentials"}
+	} else if err != nil {
 		la.Result = store.AuthError
 		log.Errorx("adding session after login", err)
 		return "", fmt.Errorf("adding session: %v", err)

@@ -33,7 +33,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -65,7 +64,6 @@ import (
 	"github.com/mjl-/flate"
 
 	"github.com/dwlfrth/muxx/config"
-	"github.com/dwlfrth/muxx/junk"
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
@@ -637,16 +635,7 @@ func (c *conn) xreadline(readCmd bool) string {
 		line, err = c.readline0()
 	}
 	if err != nil {
-		if readCmd && errors.Is(err, os.ErrDeadlineExceeded) {
-			err := c.conn.SetDeadline(time.Now().Add(10 * time.Second))
-			c.log.Check(err, "setting deadline")
-			c.xwritelinef("* BYE inactive")
-		}
-		c.connBroken = true
-		if !errors.Is(err, errIO) && !errors.Is(err, errProtocol) {
-			c.xbrokenf("%s (%w)", err, errIO)
-		}
-		panic(err)
+		c.xreadlineError(err, readCmd)
 	}
 	c.lastLine = line
 
@@ -663,6 +652,21 @@ func (c *conn) xreadline(readCmd bool) string {
 	c.log.Check(err, "setting write deadline")
 
 	return line
+}
+
+// xreadlineError ends the connection after an error reading a line. If the client
+// was idle for too long, we tell it, unless it was in the middle of a command.
+func (c *conn) xreadlineError(err error, sayInactive bool) {
+	if sayInactive && errors.Is(err, os.ErrDeadlineExceeded) {
+		err := c.conn.SetDeadline(time.Now().Add(10 * time.Second))
+		c.log.Check(err, "setting deadline")
+		c.xwritelinef("* BYE inactive")
+	}
+	c.connBroken = true
+	if !errors.Is(err, errIO) && !errors.Is(err, errProtocol) {
+		c.xbrokenf("%s (%w)", err, errIO)
+	}
+	panic(err)
 }
 
 // write tagged command response, but first write pending changes.
@@ -753,11 +757,23 @@ func (c *conn) xreadliteral(size int64, sync bool) []byte {
 
 var cleanClose struct{} // Sentinel value for panic/recover indicating clean close of connection.
 
+// unwrapConn returns the connection under TLS, and under the HTTP server's wrapper
+// for counting connections.
+func unwrapConn(c net.Conn) net.Conn {
+	for {
+		x, ok := c.(interface{ NetConn() net.Conn })
+		if !ok {
+			return c
+		}
+		c = x.NetConn()
+	}
+}
+
 // serve handles a single IMAP connection on nc.
 //
 // If xtls is set, immediate TLS should be enabled on the connection, unless
 // viaHTTP is set, which indicates TLS is already active with the connection coming
-// from the webserver with IMAP chosen through ALPN. activated. If viaHTTP is set,
+// from the webserver with IMAP chosen through ALPN. If viaHTTP is set,
 // the TLS config ddid not enable client certificate authentication. If xtls is
 // false and tlsConfig is set, STARTTLS may enable TLS later on.
 //
@@ -815,11 +831,7 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 	// Many IMAP connections use IDLE to wait for new incoming messages. We'll enable
 	// keepalive to get a higher chance of the connection staying alive, or otherwise
 	// detecting broken connections early.
-	tcpconn := c.conn
-	if viaHTTPS {
-		tcpconn = nc.(*tls.Conn).NetConn()
-	}
-	if tc, ok := tcpconn.(*net.TCPConn); ok {
+	if tc, ok := unwrapConn(nc).(*net.TCPConn); ok {
 		if err := tc.SetKeepAlivePeriod(5 * time.Minute); err != nil {
 			c.log.Errorx("setting keepalive period", err)
 		} else if err := tc.SetKeepAlive(true); err != nil {
@@ -868,6 +880,34 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 		}
 	}()
 
+	// Limits are checked before the TLS handshake: connections that do not complete it
+	// count too, and a refused one should not cost us a handshake. Without TLS, we
+	// can still tell why.
+	refuse := func(msg string) {
+		c.log.Debug("refusing connection", slog.String("reason", msg), slog.Any("remoteip", c.remoteIP))
+		if !xtls || viaHTTPS {
+			c.xwritelinef("* BYE %s", msg)
+		}
+	}
+	if !limiterConnectionrate.Add(c.remoteIP, time.Now(), 1) {
+		refuse("connection rate from your ip or network too high, slow down please")
+		return
+	}
+	if !limiterConnections.Add(c.remoteIP, time.Now(), 1) {
+		refuse("too many open connections from your ip or network")
+		return
+	}
+	defer limiterConnections.Add(c.remoteIP, time.Now(), -1)
+
+	// Ensure any pending loginAttempt is written before we stop.
+	defer func() {
+		if c.loginAttempt != nil {
+			store.LoginAttemptAdd(context.Background(), c.logbg(), *c.loginAttempt)
+			c.loginAttempt = nil
+			c.loginAttemptTime = time.Time{}
+		}
+	}()
+
 	if xtls && !viaHTTPS {
 		// Start TLS on connection. We perform the handshake explicitly, so we can set a
 		// timeout, do client certificate authentication, log TLS details afterwards.
@@ -882,11 +922,6 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 	default:
 	}
 
-	if !limiterConnectionrate.Add(c.remoteIP, time.Now(), 1) {
-		c.xwritelinef("* BYE connection rate from your ip or network too high, slow down please")
-		return
-	}
-
 	// If remote IP/network resulted in too many authentication failures, refuse to serve.
 	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
 		metrics.AuthenticationRatelimitedInc("imap")
@@ -895,14 +930,7 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 		return
 	}
 
-	if !limiterConnections.Add(c.remoteIP, time.Now(), 1) {
-		c.log.Debug("refusing connection due to many open connections", slog.Any("remoteip", c.remoteIP))
-		c.xwritelinef("* BYE too many open connections from your ip or network")
-		return
-	}
-	defer limiterConnections.Add(c.remoteIP, time.Now(), -1)
-
-	// We register and unregister the original connection, in case it c.conn is
+	// We register and unregister the original connection, in case c.conn is
 	// replaced with a TLS connection later on.
 	mox.Connections.Register(nc, "imap", listenerName)
 	defer mox.Connections.Unregister(nc)
@@ -927,15 +955,6 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 	} else {
 		c.xwritelinef("* OK [CAPABILITY %s] mox imap", c.capabilities())
 	}
-
-	// Ensure any pending loginAttempt is written before we stop.
-	defer func() {
-		if c.loginAttempt != nil {
-			store.LoginAttemptAdd(context.Background(), c.logbg(), *c.loginAttempt)
-			c.loginAttempt = nil
-			c.loginAttemptTime = time.Time{}
-		}
-	}()
 
 	for {
 		c.command()
@@ -989,94 +1008,43 @@ func (c *conn) newLoginAttempt(useTLS bool, authMech string) {
 	}
 }
 
-// makeTLSConfig makes a new tls config that is bound to the connection for
-// possible client certificate authentication.
+// makeTLSConfig returns the tls config for the connection, requesting a client
+// certificate for possible authentication.
 func (c *conn) makeTLSConfig() *tls.Config {
-	// We clone the config so we can set VerifyPeerCertificate below to a method bound
-	// to this connection. Earlier, we set session keys explicitly on the base TLS
-	// config, so they can be used for this connection too.
-	tlsConf := c.baseTLSConfig.Clone()
-
 	if c.noTLSClientAuth {
-		return tlsConf
+		return c.baseTLSConfig
 	}
+
+	// Earlier, we set session keys explicitly on the base TLS config, so they can be
+	// used for this connection too.
+	tlsConf := c.baseTLSConfig.Clone()
 
 	// Allow client certificate authentication, for use with the sasl "external"
 	// authentication mechanism.
 	tlsConf.ClientAuth = tls.RequestClientCert
 
-	// We verify the client certificate during the handshake. The TLS handshake is
-	// initiated explicitly for incoming connections and during starttls, so we can
-	// immediately extract the account name and address used for authentication.
-	tlsConf.VerifyPeerCertificate = c.tlsClientAuthVerifyPeerCert
-
 	return tlsConf
 }
 
-// tlsClientAuthVerifyPeerCert can be used as tls.Config.VerifyPeerCertificate, and
-// sets authentication-related fields on conn. This is not called on resumed TLS
-// connections.
-func (c *conn) tlsClientAuthVerifyPeerCert(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
-	if len(rawCerts) == 0 {
-		return nil
-	}
-
-	// If we had too many authentication failures from this IP, don't attempt
-	// authentication. If this is a new incoming connetion, it is closed after the TLS
-	// handshake.
-	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
-		return nil
-	}
-
-	cert, err := x509.ParseCertificate(rawCerts[0])
-	if err != nil {
-		c.log.Debugx("parsing tls client certificate", err)
-		return err
-	}
-	if err := c.tlsClientAuthVerifyPeerCertParsed(cert); err != nil {
-		c.log.Debugx("verifying tls client certificate", err)
-		return fmt.Errorf("verifying client certificate: %w", err)
-	}
-	return nil
-}
-
-// tlsClientAuthVerifyPeerCertParsed verifies a client certificate. Called both for
-// fresh and resumed TLS connections.
-func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
+// tlsClientAuth logs in with a TLS client certificate, after the handshake: only
+// then has the client proven it has the private key. Done during the handshake,
+// a copy of someone's certificate, which is not secret, was a successful login for
+// the login attempts and the limit on failed logins.
+func (c *conn) tlsClientAuth(cert *x509.Certificate) error {
 	if c.account != nil {
 		return fmt.Errorf("cannot authenticate with tls client certificate after previous authentication")
 	}
 
-	// todo: it would be nice to postpone storing the loginattempt for tls pubkey auth until we have the ID command. but delaying is complicated because we can't get the tls information in this function. that's why we store the login attempt in a goroutine below, where it can can get a lock when accessing the tls connection only when this function has returned. we can't access c.loginAttempt (we would turn it into a slice) in a goroutine without adding more locking. for now we'll do without user-agent/id for tls pub key auth.
-	c.newLoginAttempt(false, "tlsclientauth")
+	c.newLoginAttempt(true, "tlsclientauth")
 	defer func() {
-		// Get TLS connection state in goroutine because we are called while performing the
-		// TLS handshake, which already has the tls connection locked.
-		conn := c.conn.(*tls.Conn)
-		la := *c.loginAttempt
-		c.loginAttempt = nil
-		logbg := c.logbg() // Evaluate attributes now, can't do it in goroutine.
-		go func() {
-			defer func() {
-				// In case of panic don't take the whole program down.
-				x := recover()
-				if x != nil {
-					c.log.Error("recover from panic", slog.Any("panic", x))
-					debug.PrintStack()
-					metrics.PanicInc(metrics.Imapserver)
-				}
-			}()
-
-			state := conn.ConnectionState()
-			la.TLS = store.LoginAttemptTLS(&state)
-			store.LoginAttemptAdd(context.Background(), logbg, la)
-		}()
-
-		if la.Result == store.AuthSuccess {
+		if c.loginAttempt.Result == store.AuthSuccess {
+			// Stored after a next command, which may be ID with details about the client.
 			mox.LimiterFailedAuth.Reset(c.remoteIP, time.Now())
-		} else {
-			mox.LimiterFailedAuth.Add(c.remoteIP, time.Now(), 1)
+			return
 		}
+		mox.LimiterFailedAuth.Add(c.remoteIP, time.Now(), 1)
+		store.LoginAttemptAdd(context.Background(), c.logbg(), *c.loginAttempt)
+		c.loginAttempt = nil
 	}()
 
 	// For many failed auth attempts, slow down verification attempts.
@@ -1092,56 +1060,24 @@ func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
 		}
 	}()
 
-	shabuf := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	fp := base64.RawURLEncoding.EncodeToString(shabuf[:])
-	c.loginAttempt.TLSPubKeyFingerprint = fp
 	checked := time.Now()
-	pubKey, err := store.TLSPublicKeyGet(context.TODO(), fp)
+	// Without preauth, the client still has to authenticate, which checks for a
+	// disabled login, with a more helpful error message.
+	noPreauth := func(k store.TLSPublicKey) bool { return k.NoIMAPPreauth }
+	acc, pubKey, err := store.OpenTLSPublicKey(c.log, cert, noPreauth, c.loginAttempt)
 	if err != nil {
-		if err == bstore.ErrAbsent {
-			c.loginAttempt.Result = store.AuthBadCredentials
-		}
-		return fmt.Errorf("looking up tls public key with fingerprint %s, subject %q, issuer %q: %v", fp, cert.Subject, cert.Issuer, err)
+		return err
 	}
-	c.loginAttempt.LoginAddress = pubKey.LoginAddress
-
-	// Verify account exists and still matches address. We don't check for account
-	// login being disabled if preauth is disabled. In that case, sasl external auth
-	// will be done before credentials can be used, and login disabled will be checked
-	// then, where it will result in a more helpful error message.
-	checkLoginDisabled := !pubKey.NoIMAPPreauth
-	acc, accName, _, err := store.OpenEmail(c.log, pubKey.LoginAddress, checkLoginDisabled)
-	c.loginAttempt.AccountName = accName
-	if err != nil {
-		if errors.Is(err, store.ErrLoginDisabled) {
-			c.loginAttempt.Result = store.AuthLoginDisabled
-		}
-		// note: we cannot send a more helpful error message to the client.
-		return fmt.Errorf("opening account for address %s for public key %s: %w", pubKey.LoginAddress, fp, err)
-	}
-	defer func() {
-		if acc != nil {
-			err := acc.Close()
-			c.xsanity(err, "close account")
-		}
-	}()
-	c.loginAttempt.AccountName = acc.Name
-	if acc.Name != pubKey.Account {
-		return fmt.Errorf("tls client public key %s is for account %s, but email address %s is for account %s", fp, pubKey.Account, pubKey.LoginAddress, acc.Name)
-	}
-
-	c.loginAttempt.Result = store.AuthSuccess
 
 	c.authFailed = 0
 	c.noPreauth = pubKey.NoIMAPPreauth
 	c.account = acc
-	acc = nil // Prevent cleanup by defer.
 	c.username = pubKey.LoginAddress
 	c.comm = store.RegisterComm(c.account)
-	c.tlsKey = fp
-	c.liveLoginSet(checked, false, 0, fp)
+	c.tlsKey = pubKey.Fingerprint
+	c.liveLoginSet(checked, false, 0, pubKey.Fingerprint)
 	c.log.Debug("tls client authenticated with client certificate",
-		slog.String("fingerprint", fp),
+		slog.String("fingerprint", pubKey.Fingerprint),
 		slog.String("username", c.username),
 		slog.String("account", c.account.Name),
 		slog.Any("remote", c.remoteIP))
@@ -1166,12 +1102,16 @@ func (c *conn) xtlsHandshakeAndAuthenticate(conn net.Conn) {
 	cancel()
 
 	cs := tlsConn.ConnectionState()
-	if cs.DidResume && len(cs.PeerCertificates) > 0 && !c.noTLSClientAuth {
-		// Verify client after session resumption.
-		err := c.tlsClientAuthVerifyPeerCertParsed(cs.PeerCertificates[0])
-		if err != nil {
-			c.xwritelinef("* BYE [ALERT] Error verifying client certificate after TLS session resumption: %s", err)
-			c.xbrokenf("tls verify client certificate after resumption: %s (%w)", err, errIO)
+	// With too many authentication failures from this IP, don't attempt authentication.
+	// If this is a new incoming connection, it is closed after the TLS handshake.
+	if len(cs.PeerCertificates) > 0 && !c.noTLSClientAuth && mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
+		if err := c.tlsClientAuth(cs.PeerCertificates[0]); err != nil {
+			msg := "tls client certificate not accepted"
+			if errors.Is(err, store.ErrLoginDisabled) {
+				msg += ", login disabled for account"
+			}
+			c.xwritelinef("* BYE [ALERT] %s", msg)
+			c.xbrokenf("tls client certificate authentication: %w (%w)", err, errIO)
 		}
 	}
 
@@ -1241,9 +1181,6 @@ func (c *conn) command() {
 		if isClosed(err) {
 			c.log.Infox("imap command ioerror", err, logFields...)
 			result = "ioerror"
-			if errors.Is(err, errProtocol) {
-				debug.PrintStack()
-			}
 			panic(err)
 		} else if errors.As(err, &sxerr) {
 			result = "badsyntax"
@@ -1306,17 +1243,8 @@ func (c *conn) command() {
 			select {
 			case le := <-c.lineChan():
 				c.line = nil
-				if err := le.err; err != nil {
-					if errors.Is(err, os.ErrDeadlineExceeded) {
-						err := c.conn.SetDeadline(time.Now().Add(10 * time.Second))
-						c.log.Check(err, "setting write deadline")
-						c.xwritelinef("* BYE inactive")
-					}
-					c.connBroken = true
-					if !errors.Is(err, errIO) && !errors.Is(err, errProtocol) {
-						c.xbrokenf("%s (%w)", err, errIO)
-					}
-					panic(err)
+				if le.err != nil {
+					c.xreadlineError(le.err, true)
 				}
 				line = le.line
 				break Wait
@@ -1403,13 +1331,22 @@ func (noMatch) MatchString(s string) bool {
 
 // xmailboxPatternMatcher returns a matcher for mailbox names given the reference and patterns.
 // Patterns can include "%" and "*", matching any character excluding and including a slash respectively.
+//
+// The patterns are limited to 10,000 bytes together: matching takes time for each
+// byte of the patterns with each byte of a name, 11 seconds for a single name with
+// the 900 KB a command can hold.
 func xmailboxPatternMatcher(ref string, patterns []string) matchStringer {
 	if strings.HasPrefix(ref, "/") {
 		return noMatch{}
 	}
 
 	var subs []string
+	var size int
 	for _, pat := range patterns {
+		size += len(ref) + len(pat)
+		if size > 10*1000 {
+			xuserErrorf("mailbox patterns longer than 10000 bytes")
+		}
 		if strings.HasPrefix(pat, "/") {
 			continue
 		}
@@ -1483,18 +1420,51 @@ func (c *conn) xsequence(uid store.UID) msgseq {
 	return seq
 }
 
-func (c *conn) sequenceRemove(seq msgseq, uid store.UID) {
+// xremoveUIDs removes messages from the session, and tells the client with untagged
+// responses.
+func (c *conn) xremoveUIDs(uids []store.UID) {
+	uids = slices.Sorted(slices.Values(uids))
+
+	// With uidonly, we must always return VANISHED. ../rfc/9586:210 ../rfc/9586:232
+	if c.uidonly || c.enabled[capQresync] {
+		// VANISHED without EARLIER. ../rfc/7162:2004
+		for _, s := range compactUIDSet(uids).Strings(4*1024 - 32) {
+			c.xbwritelinef("* VANISHED %s", s)
+		}
+	}
 	if c.uidonly {
-		panic("sequenceRemove with uidonly")
+		c.exists -= uint32(len(uids))
+		return
 	}
-	i := seq - 1
-	if c.uids[i] != uid {
-		xserverErrorf("got uid %d at msgseq %d, expected uid %d", uid, seq, c.uids[i])
+
+	for i, uid := range uids {
+		seq := c.xsequence(uid)
+		if !c.enabled[capQresync] {
+			// Each EXPUNGE lowers the later sequence numbers.
+			c.xbwritelinef("* %d EXPUNGE", int(seq)-i)
+		}
 	}
-	copy(c.uids[i:], c.uids[i+1:])
-	c.uids = c.uids[:c.exists-1]
-	c.exists--
+	c.uids = slices.DeleteFunc(c.uids, func(uid store.UID) bool {
+		return uidSearch(uids, uid) > 0
+	})
+	c.exists = uint32(len(c.uids))
 	c.checkUIDs(c.uids, true)
+}
+
+// xwriteFlags writes an untagged response with the flags of a message, and its
+// modseq if withModSeq is set.
+func (c *conn) xwriteFlags(uid store.UID, flags store.Flags, keywords []string, modseq store.ModSeq, withModSeq bool) {
+	var modseqStr string
+	if withModSeq {
+		modseqStr = fmt.Sprintf(" MODSEQ (%d)", modseq.Client())
+	}
+	fl := flaglist(flags, keywords).pack(c)
+	// UIDFETCH in case of uidonly. ../rfc/9586:228
+	if c.uidonly {
+		c.xbwritelinef("* %d UIDFETCH (FLAGS %s%s)", uid, fl, modseqStr)
+	} else {
+		c.xbwritelinef("* %d FETCH (UID %d FLAGS %s%s)", c.xsequence(uid), uid, fl, modseqStr)
+	}
 }
 
 // add uid to session, through c.uidnext, and if uidonly isn't enabled to c.uids.
@@ -1629,43 +1599,18 @@ func (c *conn) xnumSetEval(tx *bstore.Tx, isUID bool, nums numSet) []store.UID {
 	}
 
 	if !isUID {
-		uids := map[store.UID]struct{}{}
-
 		// Sequence numbers that don't exist, or * on an empty mailbox, should result in a BAD response. ../rfc/9051:7018
-		for _, r := range nums.ranges {
-			var ia, ib int
-			if r.first.star {
-				if c.exists == 0 {
-					xsyntaxErrorf("invalid seqset * on empty mailbox")
-				}
-				ia = int(c.exists) - 1
-			} else {
-				ia = int(r.first.number - 1)
-				if ia >= int(c.exists) {
-					xsyntaxErrorf("msgseq %d not in mailbox", r.first.number)
-				}
+		var uids []store.UID
+		for _, r := range nums.xinterpretStar(func() store.UID { return store.UID(c.exists) }).ranges {
+			first, last := r.bounds()
+			if first == 0 {
+				xsyntaxErrorf("invalid seqset * on empty mailbox")
+			} else if last > c.exists {
+				xsyntaxErrorf("msgseq %d not in mailbox", last)
 			}
-			if r.last == nil {
-				uids[c.uids[ia]] = struct{}{}
-				continue
-			}
-
-			if r.last.star {
-				ib = int(c.exists) - 1
-			} else {
-				ib = int(r.last.number - 1)
-				if ib >= int(c.exists) {
-					xsyntaxErrorf("msgseq %d not in mailbox", r.last.number)
-				}
-			}
-			if ia > ib {
-				ia, ib = ib, ia
-			}
-			for _, uid := range c.uids[ia : ib+1] {
-				uids[uid] = struct{}{}
-			}
+			uids = append(uids, c.uids[first-1:last]...)
 		}
-		return slices.Sorted(maps.Keys(uids))
+		return uids
 	}
 
 	// UIDs that do not exist can be ignored.
@@ -1673,73 +1618,31 @@ func (c *conn) xnumSetEval(tx *bstore.Tx, isUID bool, nums numSet) []store.UID {
 		return nil
 	}
 
-	uids := map[store.UID]struct{}{}
-
-	if c.uidonly {
-		xlastUID := c.newCachedLastUID(tx, c.mailboxID, func(xerr error) { xuserErrorf("%s", xerr) })
-		for _, r := range nums.xinterpretStar(xlastUID).ranges {
-			q := bstore.QueryTx[store.Message](tx)
-			q.FilterNonzero(store.Message{MailboxID: c.mailboxID})
-			q.FilterEqual("Expunged", false)
-			if r.last == nil {
-				q.FilterEqual("UID", r.first.number)
-			} else {
-				q.FilterGreaterEqual("UID", r.first.number)
-				q.FilterLessEqual("UID", r.last.number)
+	xlastUID := c.newCachedLastUID(tx, c.mailboxID, func(xerr error) { xuserErrorf("%s", xerr) })
+	var uids []store.UID
+	for _, r := range nums.xinterpretStar(xlastUID).ranges {
+		first, last := r.bounds()
+		if !c.uidonly {
+			i, _ := slices.BinarySearch(c.uids, store.UID(first))
+			for ; i < len(c.uids) && c.uids[i] <= store.UID(last); i++ {
+				uids = append(uids, c.uids[i])
 			}
-			q.FilterLess("UID", c.uidnext)
-			q.SortAsc("UID")
-			for m, err := range q.All() {
-				xcheckf(err, "enumerating uids")
-				uids[m.UID] = struct{}{}
-			}
-		}
-		return slices.Sorted(maps.Keys(uids))
-	}
-
-	for _, r := range nums.ranges {
-		last := r.first
-		if r.last != nil {
-			last = *r.last
+			continue
 		}
 
-		uida := store.UID(r.first.number)
-		if r.first.star {
-			uida = c.uids[c.exists-1]
-		}
-
-		uidb := store.UID(last.number)
-		if last.star {
-			uidb = c.uids[c.exists-1]
-		}
-
-		if uida > uidb {
-			uida, uidb = uidb, uida
-		}
-
-		// Binary search for uida.
-		s := 0
-		e := int(c.exists)
-		for s < e {
-			m := (s + e) / 2
-			if uida < c.uids[m] {
-				e = m
-			} else if uida > c.uids[m] {
-				s = m + 1
-			} else {
-				break
-			}
-		}
-
-		for _, uid := range c.uids[s:] {
-			if uid >= uida && uid <= uidb {
-				uids[uid] = struct{}{}
-			} else if uid > uidb {
-				break
-			}
+		q := bstore.QueryTx[store.Message](tx)
+		q.FilterNonzero(store.Message{MailboxID: c.mailboxID})
+		q.FilterEqual("Expunged", false)
+		q.FilterGreaterEqual("UID", store.UID(first))
+		q.FilterLessEqual("UID", store.UID(last))
+		q.FilterLess("UID", c.uidnext)
+		q.SortAsc("UID")
+		for m, err := range q.All() {
+			xcheckf(err, "enumerating uids")
+			uids = append(uids, m.UID)
 		}
 	}
-	return slices.Sorted(maps.Keys(uids))
+	return uids
 }
 
 func (c *conn) ok(tag, cmd string) {
@@ -1785,6 +1688,7 @@ func (c *conn) xmailboxID(tx *bstore.Tx, id int64) store.Mailbox {
 		// ../rfc/9051:5140
 		xusercodeErrorf("NONEXISTENT", "mailbox has been deleted")
 	}
+	xcheckf(err, "get mailbox")
 	return mb
 }
 
@@ -1863,7 +1767,6 @@ func (c *conn) xapplyChanges(overflow bool, changes []store.Change, sendDelayed 
 	}
 	changes = n
 
-	qresync := c.enabled[capQresync]
 	condstore := c.enabled[capCondstore]
 
 	i := 0
@@ -1884,17 +1787,7 @@ func (c *conn) xapplyChanges(overflow bool, changes []store.Change, sendDelayed 
 			// again with a FETCH.
 			c.xbwritelinef("* %d EXISTS", c.exists)
 			for _, add := range adds {
-				var modseqStr string
-				if condstore {
-					modseqStr = fmt.Sprintf(" MODSEQ (%d)", add.ModSeq.Client())
-				}
-				// UIDFETCH in case of uidonly. ../rfc/9586:228
-				if c.uidonly {
-					c.xbwritelinef("* %d UIDFETCH (FLAGS %s%s)", add.UID, flaglist(add.Flags, add.Keywords).pack(c), modseqStr)
-				} else {
-					seq := c.xsequence(add.UID)
-					c.xbwritelinef("* %d FETCH (UID %d FLAGS %s%s)", seq, add.UID, flaglist(add.Flags, add.Keywords).pack(c), modseqStr)
-				}
+				c.xwriteFlags(add.UID, add.Flags, add.Keywords, add.ModSeq, condstore)
 			}
 			continue
 		}
@@ -1904,46 +1797,14 @@ func (c *conn) xapplyChanges(overflow bool, changes []store.Change, sendDelayed 
 
 		switch ch := change.(type) {
 		case store.ChangeRemoveUIDs:
-			var vanishedUIDs numSet
-			for _, uid := range ch.UIDs {
-				// With uidonly, we must always return VANISHED. ../rfc/9586:232
-				if c.uidonly {
-					c.exists--
-					vanishedUIDs.append(uint32(uid))
-					continue
-				}
-
-				seq := c.xsequence(uid)
-				c.sequenceRemove(seq, uid)
-				if qresync {
-					vanishedUIDs.append(uint32(uid))
-				} else {
-					c.xbwritelinef("* %d EXPUNGE", seq)
-				}
-			}
-			if !vanishedUIDs.empty() {
-				// VANISHED without EARLIER. ../rfc/7162:2004
-				for _, s := range vanishedUIDs.Strings(4*1024 - 32) {
-					c.xbwritelinef("* VANISHED %s", s)
-				}
-			}
+			c.xremoveUIDs(ch.UIDs)
 
 		case store.ChangeFlags:
-			var modseqStr string
-			if condstore {
-				modseqStr = fmt.Sprintf(" MODSEQ (%d)", ch.ModSeq.Client())
+			// The uid can be unknown if we just expunged it while another session marked it as deleted just before.
+			if !c.uidonly && c.sequence(ch.UID) <= 0 {
+				continue
 			}
-			// UIDFETCH in case of uidonly. ../rfc/9586:228
-			if c.uidonly {
-				c.xbwritelinef("* %d UIDFETCH (FLAGS %s%s)", ch.UID, flaglist(ch.Flags, ch.Keywords).pack(c), modseqStr)
-			} else {
-				// The uid can be unknown if we just expunged it while another session marked it as deleted just before.
-				seq := c.sequence(ch.UID)
-				if seq <= 0 {
-					continue
-				}
-				c.xbwritelinef("* %d FETCH (UID %d FLAGS %s%s)", seq, ch.UID, flaglist(ch.Flags, ch.Keywords).pack(c), modseqStr)
-			}
+			c.xwriteFlags(ch.UID, ch.Flags, ch.Keywords, ch.ModSeq, condstore)
 
 		case store.ChangeRemoveMailbox:
 			// Only announce \NonExistent to modern clients, otherwise they may ignore the
@@ -2098,18 +1959,9 @@ func (c *conn) xapplyChangesNotify(changes []store.Change, sendDelayed bool) {
 
 			// If client did not specify attributes, we'll send the defaults.
 			if len(ev.FetchAtt) == 0 {
-				var modseqStr string
-				if condstore {
-					modseqStr = fmt.Sprintf(" MODSEQ (%d)", ch.ModSeq.Client())
-				}
 				// NOTIFY does not specify the default fetch attributes to return, we send UID and
 				// FLAGS.
-				// UIDFETCH in case of uidonly. ../rfc/9586:228
-				if c.uidonly {
-					c.xbwritelinef("* %d UIDFETCH (FLAGS %s%s)", ch.UID, flaglist(ch.Flags, ch.Keywords).pack(c), modseqStr)
-				} else {
-					c.xbwritelinef("* %d FETCH (UID %d FLAGS %s%s)", c.xsequence(ch.UID), ch.UID, flaglist(ch.Flags, ch.Keywords).pack(c), modseqStr)
-				}
+				c.xwriteFlags(ch.UID, ch.Flags, ch.Keywords, ch.ModSeq, condstore)
 				continue
 			}
 
@@ -2181,29 +2033,7 @@ func (c *conn) xapplyChangesNotify(changes []store.Change, sendDelayed bool) {
 			unhandled = changes[index+1:]
 			c.comm.RemovalSeen(ch)
 
-			var vanishedUIDs numSet
-			for _, uid := range ch.UIDs {
-				// With uidonly, we must always return VANISHED. ../rfc/9586:232
-				if c.uidonly {
-					c.exists--
-					vanishedUIDs.append(uint32(uid))
-					continue
-				}
-
-				seq := c.xsequence(uid)
-				c.sequenceRemove(seq, uid)
-				if qresync {
-					vanishedUIDs.append(uint32(uid))
-				} else {
-					c.xbwritelinef("* %d EXPUNGE", seq)
-				}
-			}
-			if !vanishedUIDs.empty() {
-				// VANISHED without EARLIER. ../rfc/7162:2004
-				for _, s := range vanishedUIDs.Strings(4*1024 - 32) {
-					c.xbwritelinef("* VANISHED %s", s)
-				}
-			}
+			c.xremoveUIDs(ch.UIDs)
 
 		case store.ChangeFlags:
 			// ../rfc/5465:461
@@ -2231,25 +2061,12 @@ func (c *conn) xapplyChangesNotify(changes []store.Change, sendDelayed bool) {
 			}
 
 			// The uid can be unknown if we just expunged it while another session marked it as deleted just before.
-			var seq msgseq
-			if !c.uidonly {
-				seq = c.sequence(ch.UID)
-				if seq <= 0 {
-					continue
-				}
+			if !c.uidonly && c.sequence(ch.UID) <= 0 {
+				continue
 			}
 
-			var modseqStr string
-			if condstore {
-				modseqStr = fmt.Sprintf(" MODSEQ (%d)", ch.ModSeq.Client())
-			}
 			// UID and FLAGS are required. ../rfc/5465:463
-			// UIDFETCH in case of uidonly. ../rfc/9586:228
-			if c.uidonly {
-				c.xbwritelinef("* %d UIDFETCH (FLAGS %s%s)", ch.UID, flaglist(ch.Flags, ch.Keywords).pack(c), modseqStr)
-			} else {
-				c.xbwritelinef("* %d FETCH (UID %d FLAGS %s%s)", seq, ch.UID, flaglist(ch.Flags, ch.Keywords).pack(c), modseqStr)
-			}
+			c.xwriteFlags(ch.UID, ch.Flags, ch.Keywords, ch.ModSeq, condstore)
 
 		case store.ChangeThread:
 			continue
@@ -2484,7 +2301,7 @@ func (c *conn) cmdID(tag, cmd string, p *parser) {
 	}
 	p.xempty()
 
-	c.userAgent = strings.Join(values, " ")
+	c.userAgent = store.CutClientText(strings.Join(values, " "))
 
 	// The ID command is typically sent soon after authentication. So we've prepared
 	// the LoginAttempt and write it now.
@@ -2495,8 +2312,8 @@ func (c *conn) cmdID(tag, cmd string, p *parser) {
 		c.loginAttemptTime = time.Time{}
 	}
 
-	// We just log the client id.
-	c.log.Info("client id", slog.Any("params", params))
+	// We just log the client id, cut: anyone can send up to 1 MB of it.
+	c.log.Info("client id", slog.String("id", c.userAgent))
 
 	// Response syntax: ../rfc/2971:243
 	// We send our name, and only the version for authenticated users. ../rfc/2971:193
@@ -2545,7 +2362,7 @@ func (c *conn) cmdCompress(tag, cmd string, p *parser) {
 	c.xtw = moxio.NewTraceWriter(c.log, "S: ", c.xflateWriter)
 	c.xbw = bufio.NewWriter(c.xtw) // The previous c.xbw will not have buffered data.
 
-	rc := xprefixConn(c.conn, c.br) // c.br may contain buffered data.
+	rc := moxio.PrefixConn(c.conn, c.br) // c.br may contain buffered data.
 	// We use the special partial reader. Some clients write commands and flush the
 	// buffer in "partial flush" mode instead of "sync flush" mode. The "sync flush"
 	// mode emits an explicit zero-length data block that triggers the Go stdlib flate
@@ -2578,7 +2395,7 @@ func (c *conn) cmdStarttls(tag, cmd string, p *parser) {
 		xsyntaxErrorf("starttls not announced")
 	}
 
-	conn := xprefixConn(c.conn, c.br)
+	conn := moxio.PrefixConn(c.conn, c.br)
 	// We add the cid to facilitate debugging in case of TLS connection failure.
 	c.ok(tag, cmd+" ("+mox.ReceivedID(c.cid)+")")
 
@@ -2605,6 +2422,18 @@ func (c *conn) liveLoginSet(checked time.Time, password bool, appPasswordID int6
 	})
 }
 
+// xcheckAuthLimit closes the connection when its address has passed the limit of
+// failed logins. Checked before each attempt, not only when the connection opens:
+// connections opened before the limit was reached kept guessing passwords.
+func (c *conn) xcheckAuthLimit() {
+	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
+		metrics.AuthenticationRatelimitedInc("imap")
+		c.log.Debug("closing connection due to many auth failures", slog.Any("remoteip", c.remoteIP))
+		c.xwritelinef("* BYE too many auth failures")
+		panic(cleanClose)
+	}
+}
+
 // Authenticate using SASL. Supports multiple back and forths between client and
 // server to finish authentication, unlike LOGIN which is just a single
 // username/password.
@@ -2615,6 +2444,8 @@ func (c *conn) liveLoginSet(checked time.Time, password bool, appPasswordID int6
 func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 	// Command: ../rfc/9051:1403 ../rfc/3501:1519
 	// Examples: ../rfc/9051:1520 ../rfc/3501:1631
+
+	c.xcheckAuthLimit()
 
 	// For many failed auth attempts, slow down verification attempts.
 	if c.authFailed > 3 && authFailDelay > 0 {
@@ -2751,6 +2582,11 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 		checked = time.Now()
 		account, c.loginAttempt.AccountName, _, err = store.OpenEmail(c.log, username, false)
 		mainPassword, tlsKey = false, c.tlsKey
+		if errors.Is(err, store.ErrUnknownCredentials) {
+			c.loginAttempt.Result = store.AuthBadCredentials
+			c.log.Info("authentication failed", slog.String("username", username))
+			xusercodeErrorf("AUTHENTICATIONFAILED", "bad credentials")
+		}
 		xcheckf(err, "looking up username from tls client authentication")
 
 	default:
@@ -2767,31 +2603,39 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 		xuserErrorf("%w: %s", store.ErrLoginDisabled, accConf.LoginDisabled)
 	}
 
+	c.xloggedIn(&account, username, checked, mainPassword, appPasswordID, tlsKey)
+	c.xwriteresultf("%s OK [CAPABILITY %s] authenticate done", tag, c.capabilities())
+}
+
+// xloggedIn marks the connection as authenticated for an account, after checking
+// credentials with AUTHENTICATE or LOGIN. If the connection takes over the
+// reference to the account, account is cleared.
+func (c *conn) xloggedIn(account **store.Account, username string, checked time.Time, mainPassword bool, appPasswordID int64, tlsKey string) {
 	// We may already have TLS credentials. They won't have been enabled, or we could
-	// get here due to the state machine that doesn't allow authentication while being
-	// authenticated. But allow another SASL authentication, but it has to be for the
+	// not get here due to the state machine that doesn't allow authentication while
+	// being authenticated. But allow another authentication, but it has to be for the
 	// same account. It can be for a different username (email address) of the account.
 	if c.account != nil {
-		if account != c.account {
-			c.log.Debug("sasl authentication for different account than tls client authentication, aborting connection",
-				slog.String("saslmechanism", c.loginAttempt.AuthMech),
-				slog.String("saslaccount", account.Name),
+		if *account != c.account {
+			c.log.Debug("authentication for different account than tls client authentication",
+				slog.String("mechanism", c.loginAttempt.AuthMech),
+				slog.String("authaccount", (*account).Name),
 				slog.String("tlsaccount", c.account.Name),
-				slog.String("saslusername", username),
+				slog.String("authusername", username),
 				slog.String("tlsusername", c.username),
 			)
 			xusercodeErrorf("AUTHENTICATIONFAILED", "authentication failed, tls client certificate public key belongs to another account")
 		} else if username != c.username {
-			c.log.Debug("sasl authentication for different username than tls client certificate authentication, switching to sasl username",
-				slog.String("saslmechanism", c.loginAttempt.AuthMech),
-				slog.String("saslusername", username),
+			c.log.Debug("authentication for different username than tls client certificate authentication, switching to new username",
+				slog.String("mechanism", c.loginAttempt.AuthMech),
+				slog.String("authusername", username),
 				slog.String("tlsusername", c.username),
 				slog.String("account", c.account.Name),
 			)
 		}
 	} else {
-		c.account = account
-		account = nil // Prevent cleanup.
+		c.account = *account
+		*account = nil // Prevent cleanup.
 	}
 	c.username = username
 	if c.comm == nil {
@@ -2805,7 +2649,6 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 	c.loginAttempt.Result = store.AuthSuccess
 	c.authFailed = 0
 	c.state = stateAuthenticated
-	c.xwriteresultf("%s OK [CAPABILITY %s] authenticate done", tag, c.capabilities())
 }
 
 // Login logs in with username and password.
@@ -2813,6 +2656,8 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 // Status: Not authenticated.
 func (c *conn) cmdLogin(tag, cmd string, p *parser) {
 	// Command: ../rfc/9051:1597 ../rfc/3501:1663
+
+	c.xcheckAuthLimit()
 
 	c.newLoginAttempt(true, "login")
 	defer func() {
@@ -2878,43 +2723,7 @@ func (c *conn) cmdLogin(tag, cmd string, p *parser) {
 		}
 	}()
 
-	// We may already have TLS credentials. They won't have been enabled, or we could
-	// get here due to the state machine that doesn't allow authentication while being
-	// authenticated. But allow another SASL authentication, but it has to be for the
-	// same account. It can be for a different username (email address) of the account.
-	if c.account != nil {
-		if account != c.account {
-			c.log.Debug("sasl authentication for different account than tls client authentication, aborting connection",
-				slog.String("saslmechanism", "login"),
-				slog.String("saslaccount", account.Name),
-				slog.String("tlsaccount", c.account.Name),
-				slog.String("saslusername", username),
-				slog.String("tlsusername", c.username),
-			)
-			xusercodeErrorf("AUTHENTICATIONFAILED", "authentication failed, tls client certificate public key belongs to another account")
-		} else if username != c.username {
-			c.log.Debug("sasl authentication for different username than tls client certificate authentication, switching to sasl username",
-				slog.String("saslmechanism", "login"),
-				slog.String("saslusername", username),
-				slog.String("tlsusername", c.username),
-				slog.String("account", c.account.Name),
-			)
-		}
-	} else {
-		c.account = account
-		account = nil // Prevent cleanup.
-	}
-	c.username = username
-	if c.comm == nil {
-		c.comm = store.RegisterComm(c.account)
-	}
-	c.liveLoginSet(checked, appPasswordID == 0, appPasswordID, "")
-	c.loginAttempt.LoginAddress = c.username
-	c.loginAttempt.AccountName = c.account.Name
-	c.loginAttempt.Result = store.AuthSuccess
-	c.authFailed = 0
-	c.setSlow(false)
-	c.state = stateAuthenticated
+	c.xloggedIn(&account, username, checked, appPasswordID == 0, appPasswordID, "")
 	c.xwriteresultf("%s OK [CAPABILITY %s] login done", tag, c.capabilities())
 }
 
@@ -3069,7 +2878,8 @@ func (c *conn) cmdSelectExamine(isselect bool, tag, cmd string, p *parser) {
 				if p.take(" ") {
 					seqMatchData := p.take("(")
 					if !seqMatchData {
-						ss := p.xnumSet0(false, false) // ../rfc/7162:2608
+						// ../rfc/7162:2608
+						ss := p.xnumSet0(false, false).xinterpretStar(nil) // No stars, but ordered and merged.
 						qrknownUIDs = &ss
 						seqMatchData = p.take(" (")
 					}
@@ -3257,11 +3067,8 @@ func (c *conn) cmdSelectExamine(isselect bool, tag, cmd string, p *parser) {
 						vanishedUIDs[m.UID] = struct{}{}
 						return nil
 					}
-					// UIDFETCH in case of uidonly. ../rfc/9586:228
-					if c.uidonly {
-						c.xbwritelinef("* %d UIDFETCH (FLAGS %s MODSEQ (%d))", m.UID, flaglist(m.Flags, m.Keywords).pack(c), m.ModSeq.Client())
-					} else if msgseq := c.sequence(m.UID); msgseq > 0 {
-						c.xbwritelinef("* %d FETCH (UID %d FLAGS %s MODSEQ (%d))", msgseq, m.UID, flaglist(m.Flags, m.Keywords).pack(c), m.ModSeq.Client())
+					if c.uidonly || c.sequence(m.UID) > 0 {
+						c.xwriteFlags(m.UID, m.Flags, m.Keywords, m.ModSeq, true)
 					}
 					return nil
 				})
@@ -3279,49 +3086,27 @@ func (c *conn) cmdSelectExamine(isselect bool, tag, cmd string, p *parser) {
 						qrknownUIDs = &numSet{ranges: []numRange{{first: setNumber{number: 1}, last: &setNumber{number: uint32(c.uidnext - 1)}}}}
 					}
 
+					uids := c.uids
 					if c.uidonly {
-						// note: qrknownUIDs will not contain "*".
-						for _, r := range qrknownUIDs.xinterpretStar(func() store.UID { return 0 }).ranges {
-							// Gather UIDs for this range.
-							var uids []store.UID
-							q := bstore.QueryTx[store.Message](tx)
-							q.FilterNonzero(store.Message{MailboxID: mb.ID})
-							q.FilterEqual("Expunged", false)
-							if r.last == nil {
-								q.FilterEqual("UID", r.first.number)
-							} else {
-								q.FilterGreaterEqual("UID", r.first.number)
-								q.FilterLessEqual("UID", r.last.number)
-							}
-							q.SortAsc("UID")
-							for m, err := range q.All() {
-								xcheckf(err, "enumerating uids")
-								uids = append(uids, m.UID)
-							}
-
-							// Find UIDs missing from the database.
-							iter := r.newIter()
-							for {
-								uid, ok := iter.Next()
-								if !ok {
-									break
-								}
-								if uidSearch(uids, store.UID(uid)) <= 0 {
-									vanishedUIDs[store.UID(uid)] = struct{}{}
-								}
-							}
+						q := bstore.QueryTx[store.Message](tx)
+						q.FilterNonzero(store.Message{MailboxID: mb.ID})
+						q.FilterEqual("Expunged", false)
+						q.SortAsc("UID")
+						for m, err := range q.All() {
+							xcheckf(err, "enumerating uids")
+							uids = append(uids, m.UID)
 						}
-					} else {
-						// Ensure it is in ascending order, no needless first/last ranges. qrknownUIDs cannot contain a star.
-						iter := qrknownUIDs.newIter()
-						for {
-							v, ok := iter.Next()
-							if !ok {
-								break
-							}
-							if c.sequence(store.UID(v)) <= 0 {
-								vanishedUIDs[store.UID(v)] = struct{}{}
-							}
+					}
+
+					// Only UIDs below uidnext can have existed.
+					iter := qrknownUIDs.newIter()
+					for {
+						v, ok := iter.Next()
+						if !ok || store.UID(v) >= c.uidnext {
+							break
+						}
+						if uidSearch(uids, store.UID(v)) <= 0 {
+							vanishedUIDs[store.UID(v)] = struct{}{}
 						}
 					}
 				}
@@ -3561,12 +3346,12 @@ func (c *conn) cmdRename(tag, cmd string, p *parser) {
 			q := bstore.QueryTx[store.Message](tx)
 			q.FilterNonzero(store.Message{MailboxID: mbSrc.ID})
 			q.FilterEqual("Expunged", false)
-			q.SortAsc("UID")
+			l, err := q.List()
+			xcheckf(err, "listing messages to move")
 
-			newIDs, chl, learns := c.xmoveMessages(tx, q, 0, modseq, &mbSrc, &mbDst)
+			cleanupIDs, chl, rspamdLearns, err = c.account.MessageMove(context.TODO(), c.log, tx, modseq, &mbDst, false, l)
+			xcheckf(err, "moving messages")
 			changes = append(changes, chl...)
-			cleanupIDs = newIDs
-			rspamdLearns = learns
 		})
 
 		cleanupIDs = nil
@@ -3860,7 +3645,10 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 		keywords   []string
 		time       time.Time
 
-		file *os.File // Message file we are appending. Can be nil if we are writing to a nopWriteCloser due to being over quota.
+		// Path of temporary message file. Not kept open until we have all messages: a
+		// client could use all file descriptors of the process. Empty if we are discarding
+		// the data, e.g. due to being over quota.
+		path string
 
 		mw *message.Writer
 		m  store.Message // New message. Delivered file for m.ID is removed on error.
@@ -3870,6 +3658,10 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 	var commit bool
 	defer func() {
 		for _, a := range appends {
+			if a.path != "" {
+				err := os.Remove(a.path)
+				c.log.Check(err, "removing temporary message file", slog.String("path", a.path))
+			}
 			if !commit && a.m.ID != 0 {
 				p := c.account.MessagePath(a.m.ID)
 				err := os.Remove(p)
@@ -3898,6 +3690,13 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 				quotaAvail = quotaMsgMax - du.MessageSize
 			})
 		})
+	}
+
+	xcreateTemp := func(a *appendMsg) *os.File {
+		f, err := store.CreateMessageTemp(c.log, "imap-append")
+		xcheckf(err, "creating temp file for message")
+		a.path = f.Name()
+		return f
 	}
 
 	var overQuota bool // For response code.
@@ -3943,7 +3742,7 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 			cancel = true
 		}
 
-		var f io.Writer
+		var file *os.File
 		if synclit {
 			// Check for mailbox on first iteration.
 			if len(appends) <= 1 {
@@ -3964,31 +3763,28 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 			}
 
 			// Read the message into a temporary file.
-			var err error
-			a.file, err = store.CreateMessageTemp(c.log, "imap-append")
-			xcheckf(err, "creating temp file for message")
-			defer store.CloseRemoveTempFile(c.log, a.file, "temporary message file")
-			f = a.file
-
+			file = xcreateTemp(&a)
 			c.xwritelinef("+ ")
 		} else {
 			// We'll discard the message and return an error as soon as we can (possible
 			// synchronizing literal of next message, or after we've seen all messages).
-			if overQuota || cancel {
-				f = io.Discard
-			} else {
-				var err error
-				a.file, err = store.CreateMessageTemp(c.log, "imap-append")
-				xcheckf(err, "creating temp file for message")
-				defer store.CloseRemoveTempFile(c.log, a.file, "temporary message file")
-				f = a.file
+			if !overQuota && !cancel {
+				file = xcreateTemp(&a)
 			}
 		}
 
-		defer c.xtracewrite(mlog.LevelTracedata)()
+		var f io.Writer = io.Discard
+		if file != nil {
+			f = file
+		}
+		restore := c.xtraceread(mlog.LevelTracedata)
 		a.mw = message.NewWriter(f)
 		msize, err := io.Copy(a.mw, io.LimitReader(c.br, size))
-		c.xtracewrite(mlog.LevelTrace) // Restore.
+		restore()
+		if file != nil {
+			cerr := file.Close()
+			xcheckf(cerr, "closing temporary message file")
+		}
 		if err != nil {
 			// Cannot use xcheckf due to %w handling of errIO.
 			c.xbrokenf("reading literal message: %s (%w)", err, errIO)
@@ -4068,8 +3864,13 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 				}
 
 				// todo: do a single junk training
-				err = c.account.MessageAdd(c.log, tx, &mb, &a.m, a.file, store.AddOpts{SkipDirSync: true})
-				xcheckf(err, "delivering message")
+				func() {
+					file, err := os.Open(a.path)
+					xcheckf(err, "open temporary message file")
+					defer file.Close()
+					err = c.account.MessageAdd(c.log, tx, &mb, &a.m, file, store.AddOpts{SkipDirSync: true})
+					xcheckf(err, "delivering message")
+				}()
 
 				changes = append(changes, a.m.ChangeAddUID(mb))
 
@@ -4099,10 +3900,12 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 		c.broadcast(changes)
 	})
 
+	// The changes are for the selected mailbox too, also when we appended to another.
+	l := pendingChanges
+	pendingChanges = nil
+	c.xapplyChanges(overflow, l, true)
+
 	if c.mailboxID == mb.ID {
-		l := pendingChanges
-		pendingChanges = nil
-		c.xapplyChanges(overflow, l, true)
 		for _, a := range appends {
 			c.uidAppend(a.m.UID)
 		}
@@ -4147,17 +3950,8 @@ Wait:
 		select {
 		case le := <-c.lineChan():
 			c.line = nil
-			if err := le.err; err != nil {
-				if errors.Is(le.err, os.ErrDeadlineExceeded) {
-					err := c.conn.SetDeadline(time.Now().Add(10 * time.Second))
-					c.log.Check(err, "setting deadline")
-					c.xwritelinef("* BYE inactive")
-				}
-				c.connBroken = true
-				if !errors.Is(err, errIO) && !errors.Is(err, errProtocol) {
-					c.xbrokenf("%s (%w)", err, errIO)
-				}
-				panic(err)
+			if le.err != nil {
+				c.xreadlineError(le.err, true)
 			}
 			line = le.line
 			break Wait
@@ -4201,30 +3995,11 @@ func (c *conn) cmdGetquotaroot(tag, cmd string, p *parser) {
 	// ../rfc/9208:295
 	name = xcheckmailboxname(name, true)
 
-	// Get current usage for account.
-	var quota, size int64 // Account only has a quota if > 0.
-	c.account.WithRLock(func() {
-		quota = c.account.QuotaMessageSize()
-		if quota >= 0 {
-			c.xdbread(func(tx *bstore.Tx) {
-				du := store.DiskUsage{ID: 1}
-				err := tx.Get(&du)
-				xcheckf(err, "gather used quota")
-				size = du.MessageSize
-			})
-		}
-	})
-
 	// We only have one per account quota, we name it "" like the examples in the RFC.
 	// Response syntax: ../rfc/9208:668 ../rfc/2087:242
 	c.xbwritelinef(`* QUOTAROOT %s ""`, astring(name).pack(c))
 
-	// We only write the quota response if there is a limit. The syntax doesn't allow
-	// an empty list, so we cannot send the current disk usage if there is no limit.
-	if quota > 0 {
-		// Response syntax: ../rfc/9208:666 ../rfc/2087:239
-		c.xbwritelinef(`* QUOTA "" (STORAGE %d %d)`, (size+1024-1)/1024, (quota+1024-1)/1024)
-	}
+	c.xwriteQuota()
 	c.ok(tag, cmd)
 }
 
@@ -4244,26 +4019,24 @@ func (c *conn) cmdGetquota(tag, cmd string, p *parser) {
 		xuserErrorf("unknown quota root")
 	}
 
-	var quota, size int64
-	c.account.WithRLock(func() {
-		quota = c.account.QuotaMessageSize()
-		if quota > 0 {
-			c.xdbread(func(tx *bstore.Tx) {
-				du := store.DiskUsage{ID: 1}
-				err := tx.Get(&du)
-				xcheckf(err, "gather used quota")
-				size = du.MessageSize
-			})
-		}
-	})
-
-	// We only write the quota response if there is a limit. The syntax doesn't allow
-	// an empty list, so we cannot send the current disk usage if there is no limit.
-	if quota > 0 {
-		// Response syntax: ../rfc/9208:666 ../rfc/2087:239
-		c.xbwritelinef(`* QUOTA "" (STORAGE %d %d)`, (size+1024-1)/1024, (quota+1024-1)/1024)
-	}
+	c.xwriteQuota()
 	c.ok(tag, cmd)
+}
+
+// xwriteQuota writes a quota response if the account has a limit. The syntax doesn't
+// allow an empty list, so we cannot send the current disk usage without limit.
+func (c *conn) xwriteQuota() {
+	quota := c.account.QuotaMessageSize()
+	if quota <= 0 {
+		return
+	}
+	du := store.DiskUsage{ID: 1}
+	c.xdbread(func(tx *bstore.Tx) {
+		err := tx.Get(&du)
+		xcheckf(err, "gather used quota")
+	})
+	// Response syntax: ../rfc/9208:666 ../rfc/2087:239
+	c.xbwritelinef(`* QUOTA "" (STORAGE %d %d)`, (du.MessageSize+1024-1)/1024, (quota+1024-1)/1024)
 }
 
 // Check is an old deprecated command that is supposed to execute some mailbox consistency checks.
@@ -4427,29 +4200,11 @@ func (c *conn) cmdxExpunge(tag, cmd string, uidSet *numSet) {
 	expunged, highestModSeq := c.xexpunge(uidSet, false)
 
 	// Response syntax: ../rfc/9051:6742 ../rfc/3501:4864
-	var vanishedUIDs numSet
-	qresync := c.enabled[capQresync]
-	for _, m := range expunged {
-		// With uidonly, we must always return VANISHED. ../rfc/9586:210
-		if c.uidonly {
-			c.exists--
-			vanishedUIDs.append(uint32(m.UID))
-			continue
-		}
-		seq := c.xsequence(m.UID)
-		c.sequenceRemove(seq, m.UID)
-		if qresync {
-			vanishedUIDs.append(uint32(m.UID))
-		} else {
-			c.xbwritelinef("* %d EXPUNGE", seq)
-		}
+	uids := make([]store.UID, len(expunged))
+	for i, m := range expunged {
+		uids[i] = m.UID
 	}
-	if !vanishedUIDs.empty() {
-		// VANISHED without EARLIER. ../rfc/7162:2004
-		for _, s := range vanishedUIDs.Strings(4*1024 - 32) {
-			c.xbwritelinef("* VANISHED %s", s)
-		}
-	}
+	c.xremoveUIDs(uids)
 
 	if c.enabled[capCondstore] {
 		c.xwriteresultf("%s OK [HIGHESTMODSEQ %d] expunged", tag, highestModSeq.Client())
@@ -4810,12 +4565,14 @@ func (c *conn) cmdxMove(isUID bool, tag, cmd string, p *parser) {
 			q.FilterNonzero(store.Message{MailboxID: mbSrc.ID})
 			q.FilterEqual("UID", slicesAny(uids)...)
 			q.FilterEqual("Expunged", false)
-			q.SortAsc("UID")
+			l, err := q.List()
+			xcheckf(err, "listing messages to move")
+			if len(l) != len(uids) {
+				xserverErrorf("found %d messages to move, expected %d", len(l), len(uids))
+			}
 
-			newIDs, chl, learns := c.xmoveMessages(tx, q, len(uids), modseq, &mbSrc, &mbDst)
-			changes = append(changes, chl...)
-			cleanupIDs = newIDs
-			rspamdLearns = learns
+			cleanupIDs, changes, rspamdLearns, err = c.account.MessageMove(context.TODO(), c.log, tx, modseq, &mbDst, false, l)
+			xcheckf(err, "moving messages")
 		})
 
 		cleanupIDs = nil
@@ -4828,187 +4585,14 @@ func (c *conn) cmdxMove(isUID bool, tag, cmd string, p *parser) {
 	// ../rfc/9051:4713
 	newUIDs := numSet{ranges: []numRange{{setNumber{number: uint32(uidFirst)}, &setNumber{number: uint32(mbDst.UIDNext - 1)}}}}
 	c.xbwritelinef("* OK [COPYUID %d %s %s] moved", mbDst.UIDValidity, compactUIDSet(uids).String(), newUIDs.String())
-	qresync := c.enabled[capQresync]
-	var vanishedUIDs numSet
-	for i := range uids {
-		// With uidonly, we must always return VANISHED. ../rfc/9586:232
-		if c.uidonly {
-			c.exists--
-			vanishedUIDs.append(uint32(uids[i]))
-			continue
-		}
+	c.xremoveUIDs(uids)
 
-		seq := c.xsequence(uids[i])
-		c.sequenceRemove(seq, uids[i])
-		if qresync {
-			vanishedUIDs.append(uint32(uids[i]))
-		} else {
-			c.xbwritelinef("* %d EXPUNGE", seq)
-		}
-	}
-	if !vanishedUIDs.empty() {
-		// VANISHED without EARLIER. ../rfc/7162:2004
-		for _, s := range vanishedUIDs.Strings(4*1024 - 32) {
-			c.xbwritelinef("* VANISHED %s", s)
-		}
-	}
-
-	if qresync {
+	if c.enabled[capQresync] {
 		// ../rfc/9051:6744 ../rfc/7162:1334
 		c.xwriteresultf("%s OK [HIGHESTMODSEQ %d] move", tag, modseq.Client())
 	} else {
 		c.ok(tag, cmd)
 	}
-}
-
-// q must yield messages from a single mailbox. The caller queues rspamdLearns
-// after committing.
-func (c *conn) xmoveMessages(tx *bstore.Tx, q *bstore.Query[store.Message], expectCount int, modseq store.ModSeq, mbSrc, mbDst *store.Mailbox) (newIDs []int64, changes []store.Change, rspamdLearns []store.RspamdLearn) {
-	newIDs = make([]int64, 0, expectCount)
-	var commit bool
-	defer func() {
-		if commit {
-			return
-		}
-		for _, id := range newIDs {
-			p := c.account.MessagePath(id)
-			err := os.Remove(p)
-			c.xsanity(err, "removing added message file %v", p)
-		}
-		newIDs = nil
-	}()
-
-	mbSrc.ModSeq = modseq
-	mbDst.ModSeq = modseq
-
-	var jf *junk.Filter
-	defer func() {
-		if jf != nil {
-			err := jf.CloseDiscard()
-			c.log.Check(err, "closing junk filter after error")
-		}
-	}()
-
-	accConf, _ := c.account.Conf()
-
-	changeRemoveUIDs := store.ChangeRemoveUIDs{
-		MailboxID: mbSrc.ID,
-		ModSeq:    modseq,
-	}
-	changes = make([]store.Change, 0, expectCount+4) // mbsrc removeuids, mbsrc counts, mbdst counts, mbdst keywords
-
-	nkeywords := len(mbDst.Keywords)
-	now := time.Now()
-
-	l, err := q.List()
-	xcheckf(err, "listing messages to move")
-
-	if expectCount > 0 && len(l) != expectCount {
-		xcheckf(fmt.Errorf("moved %d messages, expected %d", len(l), expectCount), "move messages")
-	}
-
-	// For newly created message directories that we sync after hardlinking/copying files.
-	syncDirs := map[string]struct{}{}
-
-	for _, om := range l {
-		nm := om
-		nm.MailboxID = mbDst.ID
-		nm.UID = mbDst.UIDNext
-		err := mbDst.UIDNextAdd(1)
-		xcheckf(err, "adding uid")
-		nm.ModSeq = modseq
-		nm.CreateSeq = modseq
-		nm.SaveDate = &now
-		if nm.IsReject && nm.MailboxDestinedID != 0 {
-			// Incorrectly delivered to Rejects mailbox. Adjust MailboxOrigID so this message
-			// is used for reputation calculation during future deliveries.
-			nm.MailboxOrigID = nm.MailboxDestinedID
-			nm.IsReject = false
-			nm.Seen = false
-		}
-
-		oflags := nm.Flags
-		nm.RspamdJunkFlagsForMailboxMove(*mbSrc, *mbDst, accConf)
-
-		err = tx.Update(&nm)
-		xcheckf(err, "updating message with new mailbox")
-		if l, ok := store.RspamdLearnFlags(nm, oflags, nm.Flags); ok {
-			rspamdLearns = append(rspamdLearns, l)
-		}
-
-		mbDst.Add(nm.MailboxCounts())
-
-		mbSrc.Sub(om.MailboxCounts())
-		om.ID = 0
-		om.Expunged = true
-		om.ModSeq = modseq
-		om.TrainedJunk = nil
-		err = tx.Insert(&om)
-		xcheckf(err, "inserting expunged message in old mailbox")
-
-		dstPath := c.account.MessagePath(om.ID)
-		dstDir := filepath.Dir(dstPath)
-		if _, ok := syncDirs[dstDir]; !ok {
-			os.MkdirAll(dstDir, 0770)
-			syncDirs[dstDir] = struct{}{}
-		}
-
-		err = moxio.LinkOrCopy(c.log, dstPath, c.account.MessagePath(nm.ID), nil, false)
-		xcheckf(err, "duplicating message in old mailbox for current sessions")
-		newIDs = append(newIDs, nm.ID)
-		// We don't sync the directory. In case of a crash and files disappearing, the
-		// eraser will simply not find the file at next startup.
-
-		err = tx.Insert(&store.MessageErase{ID: om.ID, SkipUpdateDiskUsage: true})
-		xcheckf(err, "insert message erase")
-
-		mbDst.Keywords, _ = store.MergeKeywords(mbDst.Keywords, nm.Keywords)
-
-		if accConf.JunkFilter != nil && nm.NeedsTraining() {
-			// Lazily open junk filter.
-			if jf == nil {
-				jf, _, err = c.account.OpenJunkFilter(context.TODO(), c.log)
-				xcheckf(err, "open junk filter")
-			}
-			err := c.account.RetrainMessage(context.TODO(), c.log, tx, jf, &nm)
-			xcheckf(err, "retrain message after moving")
-		}
-
-		changeRemoveUIDs.UIDs = append(changeRemoveUIDs.UIDs, om.UID)
-		changeRemoveUIDs.MsgIDs = append(changeRemoveUIDs.MsgIDs, om.ID)
-		changes = append(changes, nm.ChangeAddUID(*mbDst))
-	}
-	xcheckf(err, "move messages")
-
-	for dir := range syncDirs {
-		err := moxio.SyncDir(c.log, dir)
-		xcheckf(err, "sync directory")
-	}
-
-	changeRemoveUIDs.UIDNext = mbDst.UIDNext
-	changeRemoveUIDs.MessageCountIMAP = mbDst.MessageCountIMAP()
-	changeRemoveUIDs.Unseen = uint32(mbDst.MailboxCounts.Unseen)
-	changes = append(changes, changeRemoveUIDs, mbSrc.ChangeCounts())
-
-	err = tx.Update(mbSrc)
-	xcheckf(err, "updating counts for inbox")
-
-	changes = append(changes, mbDst.ChangeCounts())
-	if len(mbDst.Keywords) > nkeywords {
-		changes = append(changes, mbDst.ChangeKeywords())
-	}
-
-	err = tx.Update(mbDst)
-	xcheckf(err, "updating uidnext and counts in destination mailbox")
-
-	if jf != nil {
-		err := jf.Close()
-		jf = nil
-		xcheckf(err, "saving junk filter")
-	}
-
-	commit = true
-	return
 }
 
 // Store sets a full set of flags, or adds/removes specific flags.
@@ -5110,6 +4694,18 @@ func (c *conn) cmdxStore(isUID bool, tag, cmd string, p *parser) {
 					return nil
 				}
 
+				// If the message has a more recent modseq than the check requires, we won't modify
+				// it and report in the final command response.
+				// ../rfc/7162:555
+				//
+				// unchangedSince 0 always fails the check, we don't turn it into 1 like with our
+				// internal modseqs. RFC implies that is not required for non-system flags, but we
+				// don't have per-flag modseq and this seems reasonable. ../rfc/7162:640
+				if unchangedSince != nil && m.ModSeq.Client() > *unchangedSince {
+					changed = append(changed, m)
+					return nil
+				}
+
 				mc := m.MailboxCounts()
 
 				origFlags := m.Flags
@@ -5128,18 +4724,6 @@ func (c *conn) cmdxStore(isUID bool, tag, cmd string, p *parser) {
 					n := slices.Clone(m.Keywords)
 					sort.Strings(n)
 					return !slices.Equal(oldKeywords, n)
-				}
-
-				// If the message has a more recent modseq than the check requires, we won't modify
-				// it and report in the final command response.
-				// ../rfc/7162:555
-				//
-				// unchangedSince 0 always fails the check, we don't turn it into 1 like with our
-				// internal modseqs. RFC implies that is not required for non-system flags, but we
-				// don't have per-flag modseq and this seems reasonable. ../rfc/7162:640
-				if unchangedSince != nil && m.ModSeq.Client() > *unchangedSince {
-					changed = append(changed, m)
-					return nil
 				}
 
 				// Note: we don't perform the optimization described in ../rfc/7162:1258
@@ -5248,12 +4832,7 @@ func (c *conn) cmdxStore(isUID bool, tag, cmd string, p *parser) {
 	// Also gather UIDs or sequences for the MODIFIED response below. ../rfc/7162:571
 	var mnums []store.UID
 	for _, m := range changed {
-		// UIDFETCH in case of uidonly. ../rfc/9586:228
-		if c.uidonly {
-			c.xbwritelinef("* %d UIDFETCH (FLAGS %s MODSEQ (%d))", m.UID, flaglist(m.Flags, m.Keywords).pack(c), m.ModSeq.Client())
-		} else {
-			c.xbwritelinef("* %d FETCH (UID %d FLAGS %s MODSEQ (%d))", c.xsequence(m.UID), m.UID, flaglist(m.Flags, m.Keywords).pack(c), m.ModSeq.Client())
-		}
+		c.xwriteFlags(m.UID, m.Flags, m.Keywords, m.ModSeq, true)
 		if isUID {
 			mnums = append(mnums, m.UID)
 		} else {

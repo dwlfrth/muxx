@@ -104,6 +104,8 @@ func isListDomain(d delivery, ld dns.Domain) bool {
 	return false
 }
 
+// analyze decides whether to accept a message for a delivered address, and to which
+// mailbox it goes. If not accepted, the response for the sender is set.
 func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d delivery) analysis {
 	var headers string
 
@@ -113,79 +115,7 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 		reasonText = append(reasonText, s)
 	}
 
-	// We don't want to let a single IP or network deliver too many messages to an
-	// account. They may fill up the mailbox, either with messages that have to be
-	// purged, or by filling the disk. We check both cases for IP's and networks.
-	var rateError bool // Whether returned error represents a rate error.
-	err := d.acc.DB.Read(ctx, func(tx *bstore.Tx) (retErr error) {
-		now := time.Now()
-		defer func() {
-			log.Debugx("checking message and size delivery rates", retErr, slog.Duration("duration", time.Since(now)))
-		}()
-
-		checkCount := func(msg store.Message, window time.Duration, limit int) {
-			if retErr != nil {
-				return
-			}
-			q := bstore.QueryTx[store.Message](tx)
-			q.FilterNonzero(msg)
-			q.FilterGreater("Received", now.Add(-window))
-			q.FilterEqual("Expunged", false)
-			n, err := q.Count()
-			if err != nil {
-				retErr = err
-				return
-			}
-			if n >= limit {
-				rateError = true
-				retErr = fmt.Errorf("more than %d messages in past %s from your ip/network", limit, window)
-			}
-		}
-
-		checkSize := func(msg store.Message, window time.Duration, limit int64) {
-			if retErr != nil {
-				return
-			}
-			q := bstore.QueryTx[store.Message](tx)
-			q.FilterNonzero(msg)
-			q.FilterGreater("Received", now.Add(-window))
-			q.FilterEqual("Expunged", false)
-			size := d.m.Size
-			err := q.ForEach(func(v store.Message) error {
-				size += v.Size
-				return nil
-			})
-			if err != nil {
-				retErr = err
-				return
-			}
-			if size > limit {
-				rateError = true
-				retErr = fmt.Errorf("more than %d bytes in past %s from your ip/network", limit, window)
-			}
-		}
-
-		// todo future: make these configurable
-		// todo: should we have a limit for forwarded messages? they are stored with empty RemoteIPMasked*
-
-		const day = 24 * time.Hour
-		checkCount(store.Message{RemoteIPMasked1: d.m.RemoteIPMasked1}, time.Minute, limitIPMasked1MessagesPerMinute)
-		checkCount(store.Message{RemoteIPMasked1: d.m.RemoteIPMasked1}, day, 20*500)
-		checkCount(store.Message{RemoteIPMasked2: d.m.RemoteIPMasked2}, time.Minute, 1500)
-		checkCount(store.Message{RemoteIPMasked2: d.m.RemoteIPMasked2}, day, 20*1500)
-		checkCount(store.Message{RemoteIPMasked3: d.m.RemoteIPMasked3}, time.Minute, 4500)
-		checkCount(store.Message{RemoteIPMasked3: d.m.RemoteIPMasked3}, day, 20*4500)
-
-		const MB = 1024 * 1024
-		checkSize(store.Message{RemoteIPMasked1: d.m.RemoteIPMasked1}, time.Minute, limitIPMasked1SizePerMinute)
-		checkSize(store.Message{RemoteIPMasked1: d.m.RemoteIPMasked1}, day, 3*1000*MB)
-		checkSize(store.Message{RemoteIPMasked2: d.m.RemoteIPMasked2}, time.Minute, 3000*MB)
-		checkSize(store.Message{RemoteIPMasked2: d.m.RemoteIPMasked2}, day, 3*3000*MB)
-		checkSize(store.Message{RemoteIPMasked3: d.m.RemoteIPMasked3}, time.Minute, 9000*MB)
-		checkSize(store.Message{RemoteIPMasked3: d.m.RemoteIPMasked3}, day, 3*9000*MB)
-
-		return retErr
-	})
+	rateError, err := checkDeliveryRates(ctx, log, d)
 	if err != nil && !rateError {
 		log.Errorx("checking delivery rates", err)
 		metricDelivery.WithLabelValues("checkrates", "").Inc()
@@ -290,24 +220,9 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 	// track of the report. We'll check reputation, defaulting to accept.
 	var dmarcReport *dmarcrpt.Feedback
 	if d.destination.DMARCReports {
-		// Messages with DMARC aggregate reports must have a DMARC pass. ../rfc/7489:1866
-		if d.dmarcResult.Status != dmarc.StatusPass {
-			log.Info("received dmarc aggregate report without dmarc pass, not processing as dmarc report")
-			headers += moxvar.HeaderPrefix() + "DMARCReport-Error: no DMARC pass\r\n"
-		} else if report, err := dmarcrpt.ParseMessageReport(log.Logger, store.FileMsgReader(d.m.MsgPrefix, d.dataFile)); err != nil {
-			log.Infox("parsing dmarc aggregate report", err)
-			headers += moxvar.HeaderPrefix() + "DMARCReport-Error: could not parse report\r\n"
-		} else if d, err := dns.ParseDomain(report.PolicyPublished.Domain); err != nil {
-			log.Infox("parsing domain in dmarc aggregate report", err)
-			headers += moxvar.HeaderPrefix() + "DMARCReport-Error: could not parse domain in published policy\r\n"
-		} else if _, ok := mox.Conf.Domain(d); !ok {
-			log.Info("dmarc aggregate report for domain not configured, ignoring", slog.Any("domain", d))
-			headers += moxvar.HeaderPrefix() + "DMARCReport-Error: published policy domain unrecognized\r\n"
-		} else if report.ReportMetadata.DateRange.End > time.Now().Unix()+60 {
-			log.Info("dmarc aggregate report with end date in the future, ignoring", slog.Any("domain", d), slog.Time("end", time.Unix(report.ReportMetadata.DateRange.End, 0)))
-			headers += moxvar.HeaderPrefix() + "DMARCReport-Error: report has end date in the future\r\n"
-		} else {
-			dmarcReport = report
+		var errmsg string
+		if dmarcReport, errmsg = parseDMARCReport(log, d); errmsg != "" {
+			headers += moxvar.HeaderPrefix() + "DMARCReport-Error: " + errmsg + "\r\n"
 		}
 	}
 
@@ -315,55 +230,9 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 	// reputation, defaulting to accept.
 	var tlsReport *tlsrpt.Report
 	if d.destination.HostTLSReports || d.destination.DomainTLSReports {
-		matchesDomain := func(sigDomain dns.Domain) bool {
-			// RFC seems to require exact DKIM domain match with submitt and message From, we
-			// also allow msgFrom to be subdomain. ../rfc/8460:322
-			return sigDomain == d.msgFrom.Domain || strings.HasSuffix(d.msgFrom.Domain.ASCII, "."+sigDomain.ASCII) && publicsuffix.Lookup(ctx, log.Logger, d.msgFrom.Domain) == publicsuffix.Lookup(ctx, log.Logger, sigDomain)
-		}
-		// Valid DKIM signature for domain must be present. We take "valid" to assume
-		// "passing", not "syntactically valid". We also check for "tlsrpt" as service.
-		// This check is optional, but if anyone goes through the trouble to explicitly
-		// list allowed services, they would be surprised to see them ignored.
-		// ../rfc/8460:320
-		ok := false
-		for _, r := range d.dkimResults {
-			// The record should have an allowed service "tlsrpt". The RFC mentions it as if
-			// the service must be specified explicitly, but the default allowed services for a
-			// DKIM record are "*", which includes "tlsrpt". Unless a DKIM record explicitly
-			// specifies services (e.g. s=email), a record will work for TLS reports. The DKIM
-			// records seen used for TLS reporting in the wild don't explicitly set "s" for
-			// services.
-			// ../rfc/8460:326
-			if r.Status == dkim.StatusPass && matchesDomain(r.Sig.Domain) && r.Sig.Length < 0 && r.Record.ServiceAllowed("tlsrpt") {
-				ok = true
-				break
-			}
-		}
-
-		if !ok {
-			log.Info("received mail to tlsrpt without acceptable DKIM signature, not processing as tls report")
-			headers += moxvar.HeaderPrefix() + "TLSReport-Error: no acceptable DKIM signature\r\n"
-		} else if reportJSON, err := tlsrpt.ParseMessage(log.Logger, store.FileMsgReader(d.m.MsgPrefix, d.dataFile)); err != nil {
-			log.Infox("parsing tls report", err)
-			headers += moxvar.HeaderPrefix() + "TLSReport-Error: could not parse TLS report\r\n"
-		} else {
-			var known bool
-			for _, p := range reportJSON.Policies {
-				log.Info("tlsrpt policy domain", slog.String("domain", p.Policy.Domain))
-				if d, err := dns.ParseDomain(p.Policy.Domain); err != nil {
-					log.Infox("parsing domain in tls report", err)
-				} else if _, ok := mox.Conf.Domain(d); ok || d == mox.Conf.Static.HostnameDomain {
-					known = true
-					break
-				}
-			}
-			if !known {
-				log.Info("tls report without one of configured domains, ignoring")
-				headers += moxvar.HeaderPrefix() + "TLSReport-Error: report for unknown domain\r\n"
-			} else {
-				report := reportJSON.Convert()
-				tlsReport = &report
-			}
+		var errmsg string
+		if tlsReport, errmsg = parseTLSReport(ctx, log, d); errmsg != "" {
+			headers += moxvar.HeaderPrefix() + "TLSReport-Error: " + errmsg + "\r\n"
 		}
 	}
 
@@ -519,169 +388,22 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 		}
 	}
 
-	reason = reasonNoBadSignals
-	accept := true
-	var junkSubjectpass bool
-	// The words are read before opening the filter: other deliveries to the account
-	// wait for its database, and reading a large message takes a while.
-	words, err := d.acc.JunkFilterWords(log, store.FileMsgReader(d.m.MsgPrefix, d.dataFile), d.m.Size)
-	badContentType := errors.Is(err, message.ErrBadContentType)
-	classifyError := func(err error) analysis {
-		log.Errorx("testing for spam", err)
-		addReasonText("classify message error: %v", err)
-		return reject(smtp.C451LocalErr, smtp.SeSys3Other0, "error processing", err, reasonJunkClassifyError)
+	content, err := analyzeContent(ctx, log, d, rs, suspiciousIPrevFail)
+	addReasonText("%s", content.text)
+	if err != nil {
+		return reject(smtp.C451LocalErr, smtp.SeSys3Other0, "error processing", err, content.reason)
 	}
-	if err != nil && !badContentType && err != store.ErrNoJunkFilter {
-		return classifyError(err)
-	}
-	var f *junk.Filter
-	var jf *config.JunkFilter
-	if err != store.ErrNoJunkFilter {
-		f, jf, err = d.acc.OpenJunkFilter(ctx, log)
-	}
-	if err == nil {
-		defer func() {
-			err := f.Close()
-			log.Check(err, "closing junkfilter")
-		}()
-		result := junk.SureSpam
-		if !badContentType {
-			result, err = f.ClassifyWords(ctx, words)
-		}
-		if err != nil {
-			return classifyError(err)
-		}
-		// todo: if isjunk is not nil (i.e. there was inconclusive reputation), use it in the probability calculation. give reputation a score of 0.25 or .75 perhaps?
-		// todo: if there aren't enough historic messages, we should just let messages in.
-		// todo: we could require nham and nspam to be above a certain number when there were plenty of words in the message, and in the database. can indicate a spammer is misspelling words. however, it can also mean a message in a different language/script...
-
-		// If we don't accept, we may still respond with a "subjectpass" hint below.
-		// We add some jitter to the threshold we use. So we don't act as too easy an
-		// oracle for words that are a strong indicator of haminess.
-		// todo: we should rate-limit uses of the junkfilter.
-		jitter := (jitterRand.Float64() - 0.5) / 10
-		threshold := jf.Threshold + jitter
-
-		rcptToMatch := func(l []message.Address) bool {
-			// todo: we use Go's net/mail to parse message header addresses. it does not allow empty quoted strings (contrary to spec), leaving To empty. so we don't verify To address for that unusual case for now. ../rfc/5322:961 ../rfc/5322:743
-			if d.smtpRcptTo.Localpart == "" {
-				return true
-			}
-			for _, a := range l {
-				dom, err := dns.ParseDomain(a.Host)
-				if err != nil {
-					continue
-				}
-				lp, err := smtp.ParseLocalpart(a.User)
-				if err == nil && dom == d.smtpRcptTo.IPDomain.Domain && lp == d.smtpRcptTo.Localpart {
-					return true
-				}
-			}
-			return false
-		}
-
-		// todo: some of these checks should also apply for reputation-based analysis with a weak signal, e.g. verified dkim/spf signal from new domain.
-		// With an iprev fail, non-TLS connection or our address not in To/Cc header, we set a higher bar for content.
-		reason = reasonJunkContent
-		var thresholdRemark string
-		if suspiciousIPrevFail && threshold > 0.25 {
-			threshold = 0.25
-			log.Info("setting junk threshold due to iprev fail", slog.Float64("threshold", threshold))
-			reason = reasonJunkContentStrict
-			thresholdRemark = " (stricter due to reverse ip mismatch)"
-		} else if !d.tls && threshold > 0.25 {
-			threshold = 0.25
-			log.Info("setting junk threshold due to plaintext smtp", slog.Float64("threshold", threshold))
-			reason = reasonJunkContentStrict
-			thresholdRemark = " (stricter due to missing tls)"
-		} else if (rs == nil || !rs.IsForward) && threshold > 0.25 && !rcptToMatch(d.msgTo) && !rcptToMatch(d.msgCc) {
-			// A common theme in junk messages is your recipient address not being in the To/Cc
-			// headers. We may be in Bcc, but that's unusual for first-time senders. Some
-			// providers (e.g. gmail) does not DKIM-sign Bcc headers, so junk messages can be
-			// sent with matching Bcc headers. We don't get here for known senders.
-			threshold = 0.25
-			log.Info("setting junk threshold due to smtp rcpt to and message to/cc address mismatch", slog.Float64("threshold", threshold))
-			reason = reasonJunkContentStrict
-			thresholdRemark = " (stricter due to recipient address not in to/cc header)"
-		}
-		accept = result.Probability <= threshold || (!result.Significant && !suspiciousIPrevFail)
-		junkSubjectpass = result.Probability < threshold-0.2
-		log.Info("content analyzed",
-			slog.Bool("accept", accept),
-			slog.Float64("contentprob", result.Probability),
-			slog.Bool("contentsignificant", result.Significant),
-			slog.Bool("subjectpass", junkSubjectpass))
-
-		var s strings.Builder
-		s.WriteString("content: ")
-		if accept {
-			s.WriteString("not junk")
-		} else {
-			s.WriteString("junk")
-		}
-		if !result.Significant {
-			s.WriteString(" (not significant)")
-		}
-		s.WriteString(fmt.Sprintf(", spamscore %.2f, threshold %.2f%s", result.Probability, threshold, thresholdRemark))
-		s.WriteString(" (ham words: ")
-		for i, w := range result.Hams {
-			if i > 0 {
-				s.WriteString(", ")
-			}
-			word := w.Word
-			if !d.smtputf8 && !isASCII(word) {
-				word = "(non-ascii)"
-			}
-			s.WriteString(fmt.Sprintf("%s %.3f", word, w.Score))
-		}
-		s.WriteString("), (spam words: ")
-		for i, w := range result.Spams {
-			if i > 0 {
-				s.WriteString(", ")
-			}
-			word := w.Word
-			if !d.smtputf8 && !isASCII(word) {
-				word = "(non-ascii)"
-			}
-			s.WriteString(fmt.Sprintf("%s %.3f", word, w.Score))
-		}
-		s.WriteString(")")
-		addReasonText("%s", s.String())
-	} else if err != store.ErrNoJunkFilter {
-		log.Errorx("open junkfilter", err)
-		addReasonText("open junkfilter: %v", err)
-		return reject(smtp.C451LocalErr, smtp.SeSys3Other0, "error processing", err, reasonJunkFilterError)
-	} else {
-		addReasonText("no junk filter configured")
-	}
+	reason = content.reason
+	accept := content.accept
 
 	// If content looks good, we'll still look at DNS block lists for a reason to
 	// reject. We normally won't get here if we've communicated with this sender
 	// before.
 	var dnsblocklisted bool
 	if accept {
-		blocked := func(zone dns.Domain) bool {
-			dnsblctx, dnsblcancel := context.WithTimeout(ctx, 30*time.Second)
-			defer dnsblcancel()
-			if !checkDNSBLHealth(dnsblctx, log, resolver, zone) {
-				log.Info("dnsbl not healthy, skipping", slog.Any("zone", zone))
-				return false
-			}
-
-			status, expl, err := dnsbl.Lookup(dnsblctx, log.Logger, resolver, zone, net.ParseIP(d.m.RemoteIP))
-			dnsblcancel()
-			if status == dnsbl.StatusFail {
-				log.Info("rejecting due to listing in dnsbl", slog.Any("zone", zone), slog.String("explanation", expl))
-				return true
-			} else if err != nil {
-				log.Infox("dnsbl lookup", err, slog.Any("zone", zone), slog.Any("status", status))
-			}
-			return false
-		}
-
 		// Note: We don't check in parallel, we are in no hurry to accept possible spam.
 		for _, zone := range d.dnsBLs {
-			if blocked(zone) {
+			if dnsblListed(ctx, log, resolver, zone, d) {
 				accept = false
 				dnsblocklisted = true
 				reason = reasonDNSBlocklisted
@@ -699,7 +421,7 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 		return accepted(reasonNoBadSignals)
 	}
 
-	if subjectpassKey != "" && d.dmarcResult.Status == dmarc.StatusPass && method == methodNone && (dnsblocklisted || junkSubjectpass) {
+	if subjectpassKey != "" && d.dmarcResult.Status == dmarc.StatusPass && method == methodNone && (dnsblocklisted || content.subjectpass) {
 		log.Info("permanent reject with subjectpass hint of moderately spammy email without reputation")
 		pass := subjectpass.Generate(log.Logger, d.msgFrom, []byte(subjectpassKey), time.Now())
 		addReasonText("reject with request to try again with subjectpass token in subject")
@@ -707,6 +429,315 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 	}
 
 	return reject(smtp.C451LocalErr, smtp.SeSys3Other0, "error processing", nil, reason)
+}
+
+// checkDeliveryRates returns an error if a single IP or network delivered too many
+// messages to the account, with rateError set. They may fill up the mailbox, either
+// with messages that have to be purged, or by filling the disk. We check both cases
+// for IP's and networks.
+func checkDeliveryRates(ctx context.Context, log mlog.Log, d delivery) (rateError bool, rerr error) {
+	rerr = d.acc.DB.Read(ctx, func(tx *bstore.Tx) (retErr error) {
+		now := time.Now()
+		defer func() {
+			log.Debugx("checking message and size delivery rates", retErr, slog.Duration("duration", time.Since(now)))
+		}()
+
+		checkCount := func(msg store.Message, window time.Duration, limit int) {
+			if retErr != nil {
+				return
+			}
+			q := bstore.QueryTx[store.Message](tx)
+			q.FilterNonzero(msg)
+			q.FilterGreater("Received", now.Add(-window))
+			q.FilterEqual("Expunged", false)
+			n, err := q.Count()
+			if err != nil {
+				retErr = err
+				return
+			}
+			if n >= limit {
+				rateError = true
+				retErr = fmt.Errorf("more than %d messages in past %s from your ip/network", limit, window)
+			}
+		}
+
+		checkSize := func(msg store.Message, window time.Duration, limit int64) {
+			if retErr != nil {
+				return
+			}
+			q := bstore.QueryTx[store.Message](tx)
+			q.FilterNonzero(msg)
+			q.FilterGreater("Received", now.Add(-window))
+			q.FilterEqual("Expunged", false)
+			size := d.m.Size
+			err := q.ForEach(func(v store.Message) error {
+				size += v.Size
+				return nil
+			})
+			if err != nil {
+				retErr = err
+				return
+			}
+			if size > limit {
+				rateError = true
+				retErr = fmt.Errorf("more than %d bytes in past %s from your ip/network", limit, window)
+			}
+		}
+
+		// todo future: make these configurable
+		// todo: should we have a limit for forwarded messages? they are stored with empty RemoteIPMasked*
+
+		const day = 24 * time.Hour
+		checkCount(store.Message{RemoteIPMasked1: d.m.RemoteIPMasked1}, time.Minute, limitIPMasked1MessagesPerMinute)
+		checkCount(store.Message{RemoteIPMasked1: d.m.RemoteIPMasked1}, day, 20*500)
+		checkCount(store.Message{RemoteIPMasked2: d.m.RemoteIPMasked2}, time.Minute, 1500)
+		checkCount(store.Message{RemoteIPMasked2: d.m.RemoteIPMasked2}, day, 20*1500)
+		checkCount(store.Message{RemoteIPMasked3: d.m.RemoteIPMasked3}, time.Minute, 4500)
+		checkCount(store.Message{RemoteIPMasked3: d.m.RemoteIPMasked3}, day, 20*4500)
+
+		const MB = 1024 * 1024
+		checkSize(store.Message{RemoteIPMasked1: d.m.RemoteIPMasked1}, time.Minute, limitIPMasked1SizePerMinute)
+		checkSize(store.Message{RemoteIPMasked1: d.m.RemoteIPMasked1}, day, 3*1000*MB)
+		checkSize(store.Message{RemoteIPMasked2: d.m.RemoteIPMasked2}, time.Minute, 3000*MB)
+		checkSize(store.Message{RemoteIPMasked2: d.m.RemoteIPMasked2}, day, 3*3000*MB)
+		checkSize(store.Message{RemoteIPMasked3: d.m.RemoteIPMasked3}, time.Minute, 9000*MB)
+		checkSize(store.Message{RemoteIPMasked3: d.m.RemoteIPMasked3}, day, 3*9000*MB)
+
+		return retErr
+	})
+	return rateError, rerr
+}
+
+// parseDMARCReport returns the DMARC aggregate report in the message, or the reason
+// for not processing it as one.
+func parseDMARCReport(log mlog.Log, d delivery) (report *dmarcrpt.Feedback, errmsg string) {
+	// Messages with DMARC aggregate reports must have a DMARC pass. ../rfc/7489:1866
+	if d.dmarcResult.Status != dmarc.StatusPass {
+		log.Info("received dmarc aggregate report without dmarc pass, not processing as dmarc report")
+		return nil, "no DMARC pass"
+	} else if report, err := dmarcrpt.ParseMessageReport(log.Logger, store.FileMsgReader(d.m.MsgPrefix, d.dataFile)); err != nil {
+		log.Infox("parsing dmarc aggregate report", err)
+		return nil, "could not parse report"
+	} else if d, err := dns.ParseDomain(report.PolicyPublished.Domain); err != nil {
+		log.Infox("parsing domain in dmarc aggregate report", err)
+		return nil, "could not parse domain in published policy"
+	} else if _, ok := mox.Conf.Domain(d); !ok {
+		log.Info("dmarc aggregate report for domain not configured, ignoring", slog.Any("domain", d))
+		return nil, "published policy domain unrecognized"
+	} else if report.ReportMetadata.DateRange.End > time.Now().Unix()+60 {
+		log.Info("dmarc aggregate report with end date in the future, ignoring", slog.Any("domain", d), slog.Time("end", time.Unix(report.ReportMetadata.DateRange.End, 0)))
+		return nil, "report has end date in the future"
+	} else {
+		return report, ""
+	}
+}
+
+// parseTLSReport returns the TLS report in the message, or the reason for not
+// processing it as one.
+func parseTLSReport(ctx context.Context, log mlog.Log, d delivery) (report *tlsrpt.Report, errmsg string) {
+	matchesDomain := func(sigDomain dns.Domain) bool {
+		// RFC seems to require exact DKIM domain match with submitt and message From, we
+		// also allow msgFrom to be subdomain. ../rfc/8460:322
+		return sigDomain == d.msgFrom.Domain || strings.HasSuffix(d.msgFrom.Domain.ASCII, "."+sigDomain.ASCII) && publicsuffix.Lookup(ctx, log.Logger, d.msgFrom.Domain) == publicsuffix.Lookup(ctx, log.Logger, sigDomain)
+	}
+	// Valid DKIM signature for domain must be present. We take "valid" to assume
+	// "passing", not "syntactically valid". We also check for "tlsrpt" as service.
+	// This check is optional, but if anyone goes through the trouble to explicitly
+	// list allowed services, they would be surprised to see them ignored.
+	// ../rfc/8460:320
+	ok := false
+	for _, r := range d.dkimResults {
+		// The record should have an allowed service "tlsrpt". The RFC mentions it as if
+		// the service must be specified explicitly, but the default allowed services for a
+		// DKIM record are "*", which includes "tlsrpt". Unless a DKIM record explicitly
+		// specifies services (e.g. s=email), a record will work for TLS reports. The DKIM
+		// records seen used for TLS reporting in the wild don't explicitly set "s" for
+		// services.
+		// ../rfc/8460:326
+		if r.Status == dkim.StatusPass && matchesDomain(r.Sig.Domain) && r.Sig.Length < 0 && r.Record.ServiceAllowed("tlsrpt") {
+			ok = true
+			break
+		}
+	}
+
+	if !ok {
+		log.Info("received mail to tlsrpt without acceptable DKIM signature, not processing as tls report")
+		return nil, "no acceptable DKIM signature"
+	} else if reportJSON, err := tlsrpt.ParseMessage(log.Logger, store.FileMsgReader(d.m.MsgPrefix, d.dataFile)); err != nil {
+		log.Infox("parsing tls report", err)
+		return nil, "could not parse TLS report"
+	} else {
+		var known bool
+		for _, p := range reportJSON.Policies {
+			// Not logged: the sender chooses how many there are.
+			if d, err := dns.ParseDomain(p.Policy.Domain); err != nil {
+				continue
+			} else if _, ok := mox.Conf.Domain(d); ok || d == mox.Conf.Static.HostnameDomain {
+				known = true
+				break
+			}
+		}
+		if !known {
+			log.Info("tls report without one of configured domains, ignoring")
+			return nil, "report for unknown domain"
+		} else {
+			report := reportJSON.Convert()
+			return &report, ""
+		}
+	}
+}
+
+// contentAnalysis is the verdict of the account's junk filter about a message.
+type contentAnalysis struct {
+	accept      bool
+	subjectpass bool   // Not accepted, but not that spammy: may be told about a subjectpass token.
+	reason      string // One of the reason constants.
+	text        string // For the reason header.
+}
+
+// analyzeContent classifies the message with the account's junk filter, if any. The
+// filter is closed on return: other deliveries to the account wait for its database.
+func analyzeContent(ctx context.Context, log mlog.Log, d delivery, rs *config.Ruleset, suspiciousIPrevFail bool) (r contentAnalysis, rerr error) {
+	classifyError := func(err error) (contentAnalysis, error) {
+		log.Errorx("testing for spam", err)
+		return contentAnalysis{reason: reasonJunkClassifyError, text: fmt.Sprintf("classify message error: %v", err)}, err
+	}
+
+	// The words are read before opening the filter, as reading a large message takes a
+	// while.
+	words, err := d.acc.JunkFilterWords(log, store.FileMsgReader(d.m.MsgPrefix, d.dataFile), d.m.Size)
+	badContentType := errors.Is(err, message.ErrBadContentType)
+	if err == store.ErrNoJunkFilter {
+		return contentAnalysis{accept: true, reason: reasonNoBadSignals, text: "no junk filter configured"}, nil
+	} else if err != nil && !badContentType {
+		return classifyError(err)
+	}
+	f, jf, err := d.acc.OpenJunkFilter(ctx, log)
+	if err != nil {
+		log.Errorx("open junkfilter", err)
+		return contentAnalysis{reason: reasonJunkFilterError, text: fmt.Sprintf("open junkfilter: %v", err)}, err
+	}
+	defer func() {
+		err := f.Close()
+		log.Check(err, "closing junkfilter")
+	}()
+	result := junk.SureSpam
+	if !badContentType {
+		result, err = f.ClassifyWords(ctx, words)
+		if err != nil {
+			return classifyError(err)
+		}
+	}
+
+	// todo: if isjunk is not nil (i.e. there was inconclusive reputation), use it in the probability calculation. give reputation a score of 0.25 or .75 perhaps?
+	// todo: if there aren't enough historic messages, we should just let messages in.
+	// todo: we could require nham and nspam to be above a certain number when there were plenty of words in the message, and in the database. can indicate a spammer is misspelling words. however, it can also mean a message in a different language/script...
+
+	// If we don't accept, we may still respond with a "subjectpass" hint below.
+	// We add some jitter to the threshold we use. So we don't act as too easy an
+	// oracle for words that are a strong indicator of haminess.
+	// todo: we should rate-limit uses of the junkfilter.
+	jitter := (jitterRand.Float64() - 0.5) / 10
+	threshold := jf.Threshold + jitter
+
+	rcptToMatch := func(l []message.Address) bool {
+		// todo: we use Go's net/mail to parse message header addresses. it does not allow empty quoted strings (contrary to spec), leaving To empty. so we don't verify To address for that unusual case for now. ../rfc/5322:961 ../rfc/5322:743
+		if d.smtpRcptTo.Localpart == "" {
+			return true
+		}
+		for _, a := range l {
+			dom, err := dns.ParseDomain(a.Host)
+			if err != nil {
+				continue
+			}
+			lp, err := smtp.ParseLocalpart(a.User)
+			if err == nil && dom == d.smtpRcptTo.IPDomain.Domain && lp == d.smtpRcptTo.Localpart {
+				return true
+			}
+		}
+		return false
+	}
+
+	// todo: some of these checks should also apply for reputation-based analysis with a weak signal, e.g. verified dkim/spf signal from new domain.
+	// With an iprev fail, non-TLS connection or our address not in To/Cc header, we set a higher bar for content.
+	r.reason = reasonJunkContent
+	var thresholdRemark string
+	if suspiciousIPrevFail && threshold > 0.25 {
+		threshold = 0.25
+		log.Info("setting junk threshold due to iprev fail", slog.Float64("threshold", threshold))
+		r.reason = reasonJunkContentStrict
+		thresholdRemark = " (stricter due to reverse ip mismatch)"
+	} else if !d.tls && threshold > 0.25 {
+		threshold = 0.25
+		log.Info("setting junk threshold due to plaintext smtp", slog.Float64("threshold", threshold))
+		r.reason = reasonJunkContentStrict
+		thresholdRemark = " (stricter due to missing tls)"
+	} else if (rs == nil || !rs.IsForward) && threshold > 0.25 && !rcptToMatch(d.msgTo) && !rcptToMatch(d.msgCc) {
+		// A common theme in junk messages is your recipient address not being in the To/Cc
+		// headers. We may be in Bcc, but that's unusual for first-time senders. Some
+		// providers (e.g. gmail) does not DKIM-sign Bcc headers, so junk messages can be
+		// sent with matching Bcc headers. We don't get here for known senders.
+		threshold = 0.25
+		log.Info("setting junk threshold due to smtp rcpt to and message to/cc address mismatch", slog.Float64("threshold", threshold))
+		r.reason = reasonJunkContentStrict
+		thresholdRemark = " (stricter due to recipient address not in to/cc header)"
+	}
+	r.accept = result.Probability <= threshold || (!result.Significant && !suspiciousIPrevFail)
+	r.subjectpass = result.Probability < threshold-0.2
+	log.Info("content analyzed",
+		slog.Bool("accept", r.accept),
+		slog.Float64("contentprob", result.Probability),
+		slog.Bool("contentsignificant", result.Significant),
+		slog.Bool("subjectpass", r.subjectpass))
+
+	verdict := "junk"
+	if r.accept {
+		verdict = "not junk"
+	}
+	if !result.Significant {
+		verdict += " (not significant)"
+	}
+	r.text = fmt.Sprintf("content: %s, spamscore %.2f, threshold %.2f%s (ham words: %s), (spam words: %s)", verdict, result.Probability, threshold, thresholdRemark, wordScores(result.Hams, d.smtputf8), wordScores(result.Spams, d.smtputf8))
+	return r, nil
+}
+
+// wordScores formats words with their score for the reason header. Words are cut:
+// the sender chooses them, and they can be 32 KB each.
+func wordScores(l []junk.WordScore, smtputf8 bool) string {
+	var b strings.Builder
+	for i, w := range l {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		word := w.Word
+		if !smtputf8 && !isASCII(word) {
+			word = "(non-ascii)"
+		} else if len(word) > 100 {
+			word = strings.ToValidUTF8(word[:100], "") + "..."
+		}
+		fmt.Fprintf(&b, "%s %.3f", word, w.Score)
+	}
+	return b.String()
+}
+
+// dnsblListed returns whether the remote IP is in the DNS block list.
+func dnsblListed(ctx context.Context, log mlog.Log, resolver dns.Resolver, zone dns.Domain, d delivery) bool {
+	dnsblctx, dnsblcancel := context.WithTimeout(ctx, 30*time.Second)
+	defer dnsblcancel()
+	if !checkDNSBLHealth(dnsblctx, log, resolver, zone) {
+		log.Info("dnsbl not healthy, skipping", slog.Any("zone", zone))
+		return false
+	}
+
+	status, expl, err := dnsbl.Lookup(dnsblctx, log.Logger, resolver, zone, net.ParseIP(d.m.RemoteIP))
+	dnsblcancel()
+	if status == dnsbl.StatusFail {
+		log.Info("rejecting due to listing in dnsbl", slog.Any("zone", zone), slog.String("explanation", expl))
+		return true
+	} else if err != nil {
+		log.Infox("dnsbl lookup", err, slog.Any("zone", zone), slog.Any("status", status))
+	}
+	return false
 }
 
 func isASCII(s string) bool {

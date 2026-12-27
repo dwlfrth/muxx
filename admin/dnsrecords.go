@@ -1,13 +1,16 @@
 package admin
 
 import (
+	"context"
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/mjl-/adns"
@@ -16,11 +19,11 @@ import (
 	"github.com/dwlfrth/muxx/dkim"
 	"github.com/dwlfrth/muxx/dmarc"
 	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/spf"
 	"github.com/dwlfrth/muxx/tlsrpt"
-	"slices"
 )
 
 // todo: find a way to automatically create the dns records as it would greatly simplify setting up email for a domain. we could also dynamically make changes, e.g. providing grace periods after disabling a dkim key, only automatically removing the dkim dns key after a few days. but this requires some kind of api and authentication to the dns server. there doesn't appear to be a single commonly used api for dns management. each of the numerous cloud providers have their own APIs and rather large SKDs to use them. we don't want to link all of them in.
@@ -69,22 +72,15 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 			)
 		}
 		addTLSA := func(privKey crypto.Signer) error {
-			spkiBuf, err := x509.MarshalPKIXPublicKey(privKey.Public())
+			record, err := TLSARecord(privKey)
 			if err != nil {
-				return fmt.Errorf("marshal SubjectPublicKeyInfo for DANE record: %v", err)
-			}
-			sum := sha256.Sum256(spkiBuf)
-			tlsaRecord := adns.TLSA{
-				Usage:     adns.TLSAUsageDANEEE,
-				Selector:  adns.TLSASelectorSPKI,
-				MatchType: adns.TLSAMatchTypeSHA256,
-				CertAssoc: sum[:],
+				return err
 			}
 			var s string
 			if hasDNSSEC {
-				s = fmt.Sprintf("_25._tcp.%-*s TLSA %s", 20+len(d)-len("_25._tcp."), h+".", tlsaRecord.Record())
+				s = fmt.Sprintf("_25._tcp.%-*s TLSA %s", 20+len(d)-len("_25._tcp."), h+".", record)
 			} else {
-				s = fmt.Sprintf(";; _25._tcp.%-*s TLSA %s", 20+len(d)-len(";; _25._tcp."), h+".", tlsaRecord.Record())
+				s = fmt.Sprintf(";; _25._tcp.%-*s TLSA %s", 20+len(d)-len(";; _25._tcp."), h+".", record)
 			}
 			records = append(records, s)
 			return nil
@@ -113,11 +109,7 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 		)
 	}
 	if d != h && mox.Conf.Static.HostTLSRPT.ParsedLocalpart != "" {
-		uri := url.URL{
-			Scheme: "mailto",
-			Opaque: smtp.NewAddress(mox.Conf.Static.HostTLSRPT.ParsedLocalpart, mox.Conf.Static.HostnameDomain).Pack(false),
-		}
-		tlsrptr := tlsrpt.Record{Version: "TLSRPTv1", RUAs: [][]tlsrpt.RUA{{tlsrpt.RUA(uri.String())}}}
+		tlsrptr := TLSRPTRecord(smtp.NewAddress(mox.Conf.Static.HostTLSRPT.ParsedLocalpart, mox.Conf.Static.HostnameDomain))
 		records = append(records,
 			"; For the machine, only needs to be created once, for the first domain added:",
 			"; ",
@@ -143,29 +135,13 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 	}
 
 	records = append(records,
-		"; Outgoing messages will be signed with the first two DKIM keys. The other two",
-		"; configured for backup, switching to them is just a config change.",
+		"; Outgoing messages are signed with the DKIM keys enabled for signing in the",
+		"; configuration. Others are a backup, switching to them is just a config change.",
 	)
-	var selectors []string
-	for name := range domConf.DKIM.Selectors {
-		selectors = append(selectors, name)
-	}
-	slices.Sort(selectors)
-	for _, name := range selectors {
-		sel := domConf.DKIM.Selectors[name]
-		dkimr := dkim.Record{
-			Version:   "DKIM1",
-			Hashes:    []string{"sha256"},
-			PublicKey: sel.Key.Public(),
-		}
-		if _, ok := sel.Key.(ed25519.PrivateKey); ok {
-			dkimr.Key = "ed25519"
-		} else if _, ok := sel.Key.(*rsa.PrivateKey); !ok {
-			return nil, fmt.Errorf("unrecognized private key for DKIM selector %q: %T", name, sel.Key)
-		}
-		txt, err := dkimr.Record()
+	for _, name := range slices.Sorted(maps.Keys(domConf.DKIM.Selectors)) {
+		txt, err := DKIMRecord(domConf.DKIM.Selectors[name])
 		if err != nil {
-			return nil, fmt.Errorf("making DKIM DNS TXT record: %v", err)
+			return nil, fmt.Errorf("dkim selector %q: %v", name, err)
 		}
 
 		if len(txt) > 100 {
@@ -177,19 +153,8 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 		}
 		s := fmt.Sprintf("%s._domainkey.%s.   TXT %s", name, d, mox.TXTStrings(txt))
 		records = append(records, s)
-
 	}
-	dmarcr := dmarc.DefaultRecord
-	dmarcr.Policy = "reject"
-	if domConf.DMARC != nil {
-		uri := url.URL{
-			Scheme: "mailto",
-			Opaque: smtp.NewAddress(domConf.DMARC.ParsedLocalpart, domConf.DMARC.DNSDomain).Pack(false),
-		}
-		dmarcr.AggregateReportAddresses = []dmarc.URI{
-			{Address: uri.String(), MaxSize: 10, Unit: "m"},
-		}
-	}
+	dmarcr := DMARCRecord(domConf)
 	dspfr := spf.Record{Version: "spf1"}
 	for _, ip := range mox.DomainSPFIPs() {
 		mech := "ip4"
@@ -217,7 +182,7 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 		spfComment,
 		"; ~all means softfail for anything else, which is done instead of -all to prevent older",
 		"; mail servers from rejecting the message because they never get to looking for a dkim/dmarc pass.",
-		fmt.Sprintf(`%s.                    TXT "%s"`, d, dspftxt),
+		fmt.Sprintf(`%s.                    TXT %s`, d, mox.TXTStrings(dspftxt)),
 		"",
 
 		"; Emails that fail the DMARC check (without aligned DKIM and without aligned SPF)",
@@ -246,11 +211,7 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 	}
 
 	if domConf.TLSRPT != nil {
-		uri := url.URL{
-			Scheme: "mailto",
-			Opaque: smtp.NewAddress(domConf.TLSRPT.ParsedLocalpart, domConf.TLSRPT.DNSDomain).Pack(false),
-		}
-		tlsrptr := tlsrpt.Record{Version: "TLSRPTv1", RUAs: [][]tlsrpt.RUA{{tlsrpt.RUA(uri.String())}}}
+		tlsrptr := TLSRPTRecord(smtp.NewAddress(domConf.TLSRPT.ParsedLocalpart, domConf.TLSRPT.DNSDomain))
 		records = append(records,
 			"; Request reporting about TLS failures.",
 			fmt.Sprintf(`_smtp._tls.%s.         TXT "%s"`, d, tlsrptr.String()),
@@ -344,4 +305,88 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 		}
 	}
 	return records, nil
+}
+
+// TLSARecord returns the value of the DANE TLSA record for a TLS host key.
+func TLSARecord(privKey crypto.Signer) (string, error) {
+	spkiBuf, err := x509.MarshalPKIXPublicKey(privKey.Public())
+	if err != nil {
+		return "", fmt.Errorf("marshal SubjectPublicKeyInfo for DANE record: %v", err)
+	}
+	sum := sha256.Sum256(spkiBuf)
+	r := adns.TLSA{
+		Usage:     adns.TLSAUsageDANEEE,
+		Selector:  adns.TLSASelectorSPKI,
+		MatchType: adns.TLSAMatchTypeSHA256,
+		CertAssoc: sum[:],
+	}
+	return r.Record(), nil
+}
+
+// DKIMRecord returns the value of the DNS TXT record for a DKIM selector.
+func DKIMRecord(sel config.Selector) (string, error) {
+	r := dkim.Record{
+		Version:   "DKIM1",
+		Hashes:    []string{sel.HashEffective},
+		PublicKey: sel.Key.Public(),
+	}
+	switch sel.Key.(type) {
+	case ed25519.PrivateKey:
+		r.Key = "ed25519"
+	case *rsa.PrivateKey:
+	default:
+		return "", fmt.Errorf("unrecognized private key %T", sel.Key)
+	}
+	txt, err := r.Record()
+	if err != nil {
+		return "", fmt.Errorf("making dkim record: %v", err)
+	}
+	return txt, nil
+}
+
+// DMARCRecord returns the DMARC record for a domain, with its reporting address if
+// it has one.
+func DMARCRecord(domConf config.Domain) dmarc.Record {
+	r := dmarc.DefaultRecord
+	r.Policy = "reject"
+	if domConf.DMARC != nil {
+		addr := smtp.NewAddress(domConf.DMARC.ParsedLocalpart, domConf.DMARC.DNSDomain)
+		r.AggregateReportAddresses = []dmarc.URI{{Address: mailtoURI(addr), MaxSize: 10, Unit: "m"}}
+	}
+	return r
+}
+
+// TLSRPTRecord returns the TLSRPT record that requests reports to be sent to addr.
+func TLSRPTRecord(addr smtp.Address) tlsrpt.Record {
+	return tlsrpt.Record{Version: "TLSRPTv1", RUAs: [][]tlsrpt.RUA{{tlsrpt.RUA(mailtoURI(addr))}}}
+}
+
+func mailtoURI(addr smtp.Address) string {
+	uri := url.URL{Scheme: "mailto", Opaque: addr.Pack(false)}
+	return uri.String()
+}
+
+// DomainRecordsLookup returns DomainRecords for a domain, with whether it has
+// DNSSEC looked up in DNS, and the ACME account of the public listener from the
+// configuration.
+func DomainRecordsLookup(ctx context.Context, log mlog.Log, resolver dns.Resolver, domConf config.Domain, domain dns.Domain) ([]string, error) {
+	_, result, err := resolver.LookupTXT(ctx, domain.ASCII+".")
+	if err != nil && !dns.IsNotFound(err) {
+		return nil, fmt.Errorf("looking up record to determine if dnssec is implemented: %w", err)
+	}
+
+	var certIssuerDomainName, acmeAccountURI string
+	public := mox.Conf.Static.Listeners["public"]
+	if public.TLS != nil && public.TLS.ACME != "" {
+		acme, ok := mox.Conf.Static.ACME[public.TLS.ACME]
+		if ok && acme.Manager.Manager.Client != nil {
+			certIssuerDomainName = acme.IssuerDomainName
+			acc, err := acme.Manager.Manager.Client.GetReg(ctx, "")
+			log.Check(err, "get public acme account")
+			if err == nil {
+				acmeAccountURI = acc.URI
+			}
+		}
+	}
+	return DomainRecords(domConf, domain, result.Authentic, certIssuerDomainName, acmeAccountURI)
 }

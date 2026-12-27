@@ -18,6 +18,7 @@ type MockResolver struct {
 	TXT          map[string][]string
 	MX           map[string][]*net.MX
 	TLSA         map[string][]adns.TLSA // Keys are e.g. _25._tcp.<host>.
+	SRV          map[string][]*net.SRV  // Keys are e.g. _imaps._tcp.<name>.
 	CNAME        map[string]string
 	Fail         []string // Records of the form "type name", e.g. "cname localhost." that will return a servfail.
 	AllAuthentic bool     // Default value for authentic in responses. Overridden with Authentic and Inauthentic
@@ -139,7 +140,11 @@ func (r MockResolver) LookupSRV(ctx context.Context, service, proto, name string
 	if err != nil {
 		return name, nil, result, err
 	}
-	return name, nil, result, r.servfail("srv not implemented")
+	l, ok := r.SRV[name]
+	if !ok {
+		return name, nil, result, r.nxdomain(name)
+	}
+	return name, l, result, nil
 }
 
 func (r MockResolver) LookupIPAddr(ctx context.Context, host string) ([]net.IPAddr, adns.Result, error) {

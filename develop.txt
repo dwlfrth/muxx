@@ -9,17 +9,59 @@ test suite. With docker installed, you can run "make test-integration" to start
 up a few mox instances, a dns server, a postfix instance, and send email
 between them.
 
+"make test" includes browser tests of the web interfaces (TestBrowser in webmail,
+webaccount and webadmin), which run browser_test.js in a headless Chrome or
+Chromium. They are skipped if none is found; set MUXX_BROWSERTEST=required to
+fail instead, and CHROME to use another binary. See package browsertest for the
+functions the scripts can use.
+
 The mox localserve command is a convenient way to test locally. Most of the
 code paths are reachable/testable with mox localserve, but some use cases will
 require a full setup.
 
 Before committing, run at least "make fmt" and "make check" (which requires
-staticcheck and ineffassign, run "make install-staticcheck install-ineffassign"
-once). Also run "make check-shadow" and fix any shadowed variables other than
-"err" (which are filtered out, but causes the command to always exit with an
-error code; run "make install-shadow" once to install the shadow command). If
-you've updated RFC references, run "make" in rfc/, it verifies the referenced
+staticcheck, ineffassign and xshadow, for shadowed variables: run "make
+install-staticcheck install-ineffassign install-xshadow" once). If you've updated RFC references, run "make" in rfc/, it verifies the referenced
 files exist.
+
+
+# Which tests cover what
+
+Every feature has a test, and every fixed bug one that fails without the fix. To
+find the tests of a feature:
+
+- Receiving mail, limits, DMARC, junk filter, rejects: smtpserver TestDelivery,
+  TestSpam, TestDMARCSent, TestCatchall, TestDeliverStoreError
+- Spam filtering with rspamd: smtpserver, rspamd and store TestRspamd*
+- DKIM, SPF, DMARC, MTA-STS, DANE, TLSRPT, DNSBL: TestVerify*, TestLookup* and
+  TestParse* in the package of that name
+- Message parsing and previews: message TestNest*, TestHeader*, TestPreview*
+- Submission, aliases, external MX domains: smtpserver, webmail and webapisrv
+  TestSubmission, TestAlias*, TestExternalMX*
+- Queue, webhooks, suppression list: queue TestQueue, TestDeliver*, TestHook*,
+  TestSuppression*
+- IMAP: imapserver, a test file for most commands
+- Storage, threads, import, export: store and webaccount TestMailbox,
+  TestAssignThreads*, TestExport*, TestImport*
+- Passwords, app passwords, two-factor codes, sessions: store, webauth and
+  webaccount TestAppPassword*, TestTOTP*, TestSession*, TestAccount
+- Single sign-on, admins, OpenFGA: webauth, authz and webadmin TestOIDC*,
+  TestAdmin*, TestCheck*
+- Webmail, account and admin pages, in a browser: TestBrowser in webmail,
+  webaccount and webadmin
+- Web API: webapisrv TestServer, TestSend*
+- Web server, reverse proxy, static files, ACME: http and autotls TestServer,
+  TestWebserver, TestForward*, TestStatic*, TestAutotls
+- DMARC and TLS reports, received and sent: dmarcdb, dmarcrpt, tlsrptdb and
+  tlsrptsend TestEvaluations, TestSendReports, TestReport*, TestParse*
+- Configuration: mox- TestDynamic*, TestWriteDynamic, TestConfig*
+- Commands, control socket, backup, starting as root: root package TestCtl,
+  TestLocal*, TestFixperms*, TestSendmail*
+- Delivery between real servers, with TLS and Postfix: make test-integration
+- Data of older releases: test-upgrade.sh
+
+Without a test of their own: the thin functions that read a command's parameters
+(cmd* in the root package) and real DNS lookups (dns.StrictResolver).
 
 
 # Code style, guidelines, notes
@@ -173,7 +215,7 @@ The JavaScript that is generated from the TypeScript is included in the
 repository. This makes it available for inclusion in the binary, which is
 practical for users, and desirable given Go's reproducible builds. When
 developing, run "make" to also build the frontend code. Run "make
-install-frontend" once to install the TypeScript compiler into ./node_modules/.
+install-js" once to install the TypeScript compiler into ./node_modules/.
 
 There are no other external (runtime or devtime) frontend dependencies. A
 light-weight abstraction over the DOM is provided by ./lib.ts. A bit more

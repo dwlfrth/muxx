@@ -110,27 +110,11 @@ var (
 )
 
 func xcheckf(ctx context.Context, err error, format string, args ...any) {
-	if err == nil {
-		return
-	}
-	msg := fmt.Sprintf(format, args...)
-	errmsg := fmt.Sprintf("%s: %s", msg, err)
-	pkglog.WithContext(ctx).Errorx(msg, err)
-	code := "server:error"
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		code = "user:error"
-	}
-	panic(&sherpa.Error{Code: code, Message: errmsg})
+	webauth.Checkf(ctx, pkglog, err, format, args...)
 }
 
 func xcheckuserf(ctx context.Context, err error, format string, args ...any) {
-	if err == nil {
-		return
-	}
-	msg := fmt.Sprintf(format, args...)
-	errmsg := fmt.Sprintf("%s: %s", msg, err)
-	pkglog.WithContext(ctx).Errorx(msg, err)
-	panic(&sherpa.Error{Code: "user:error", Message: errmsg})
+	webauth.Checkuserf(ctx, pkglog, err, format, args...)
 }
 
 func xdbwrite(ctx context.Context, acc *store.Account, fn func(tx *bstore.Tx)) {
@@ -388,7 +372,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 	// (valid HTTP route and method).
 	xprepare := func() (acc *store.Account, moreHeaders []string, m store.Message, msgr *store.MsgReader, p message.Part, cleanup func(), ok bool) {
 		if r.Method != "GET" {
-			http.Error(w, "405 - method not allowed - post required", http.StatusMethodNotAllowed)
+			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
 			return
 		}
 
@@ -418,7 +402,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			if err := tx.Get(&m); err != nil {
 				return err
 			} else if m.Expunged {
-				return fmt.Errorf("message was removed")
+				return bstore.ErrAbsent
 			}
 			s := store.Settings{ID: 1}
 			if err := tx.Get(&s); err != nil {
@@ -427,7 +411,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			moreHeaders = s.ShowHeaders
 			return nil
 		})
-		if err == bstore.ErrAbsent || err == nil && m.Expunged {
+		if err == bstore.ErrAbsent {
 			http.NotFound(w, r)
 			return
 		}
@@ -482,7 +466,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 		// allow-popups is needed to make opening links in new tabs work.
 		sb := "sandbox allow-popups allow-popups-to-escape-sandbox; "
 		if sameOrigin && allowSelfScript {
-			// Sandbox with both allow-same-origin and allow-script would not provide security,
+			// Sandbox with both allow-same-origin and allow-scripts would not provide security,
 			// and would give warning in console about that.
 			sb = ""
 		} else if sameOrigin {
@@ -513,7 +497,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			return
 		}
 		defer cleanup()
-		state := msgState{acc: acc, m: m, msgr: msgr, part: &p}
+		state := msgState{acc: acc, m: m, msgr: msgr, part: &p, log: log}
 		// note: state is cleared by cleanup
 
 		mi, err := messageItem(log, m, &state, nil)
@@ -524,16 +508,11 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 		h.Set("Cache-Control", "no-store, max-age=0")
 		var subjectSlug string
 		if p.Envelope != nil {
-			s := p.Envelope.Subject
-			s = strings.ToLower(s)
-			s = regexp.MustCompile("[^a-z0-9_.-]").ReplaceAllString(s, "-")
-			s = regexp.MustCompile("--*").ReplaceAllString(s, "-")
-			s = strings.TrimLeft(s, "-")
-			s = strings.TrimRight(s, "-")
+			s := nonslug.ReplaceAllString(strings.ToLower(p.Envelope.Subject), "-")
+			s = strings.Trim(s[:min(len(s), 100)], "-")
 			if s != "" {
-				s = "-" + s
+				subjectSlug = "-" + s
 			}
-			subjectSlug = s
 		}
 		filename := fmt.Sprintf("email-%d-attachments-%s%s.zip", m.ID, m.Received.Format("20060102-150405"), subjectSlug)
 		cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
@@ -543,29 +522,12 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 		names := map[string]bool{}
 		for _, a := range mi.Attachments {
 			ap := a.Part
-			_, name, err := ap.DispositionFilename()
-			if err != nil && errors.Is(err, message.ErrParamEncoding) {
-				log.Debugx("parsing disposition header for filename", err)
-			} else {
-				xcheckf(ctx, err, "reading disposition header")
-			}
-			if name != "" {
-				name = downloadName(filepath.Base(name))
-			}
+			name := zipName(a.Filename)
 			mt := strings.ToLower(ap.MediaType + "/" + ap.MediaSubType)
 			if name == "" || names[name] {
 				ext := filepath.Ext(name)
 				if ext == "" {
-					// Handle just a few basic types.
-					extensions := map[string]string{
-						"text/plain":      ".txt",
-						"text/html":       ".html",
-						"image/jpeg":      ".jpg",
-						"image/png":       ".png",
-						"image/gif":       ".gif",
-						"application/zip": ".zip",
-					}
-					ext = extensions[mt]
+					ext = zipExtensions[mt]
 					if ext == "" {
 						ext = ".bin"
 					}
@@ -592,16 +554,6 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 				Name:     name,
 				Modified: m.Received,
 			}
-			nodeflate := map[string]bool{
-				"application/x-bzip2":          true,
-				"application/zip":              true,
-				"application/x-zip-compressed": true,
-				"application/gzip":             true,
-				"application/x-gzip":           true,
-				"application/vnd.rar":          true,
-				"application/x-rar-compressed": true,
-				"application/x-7z-compressed":  true,
-			}
 			// Sniff content-type as well for compressed data.
 			buf := make([]byte, 512)
 			n, _ := io.ReadFull(ap.Reader(), buf)
@@ -609,7 +561,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			if n > 0 {
 				sniffmt = strings.ToLower(http.DetectContentType(buf[:n]))
 			}
-			deflate := ap.MediaType != "VIDEO" && ap.MediaType != "AUDIO" && (ap.MediaType != "IMAGE" || ap.MediaSubType == "BMP") && !nodeflate[mt] && !nodeflate[sniffmt]
+			deflate := ap.MediaType != "VIDEO" && ap.MediaType != "AUDIO" && (ap.MediaType != "IMAGE" || ap.MediaSubType == "BMP") && !zipNoDeflate[mt] && !zipNoDeflate[sniffmt]
 			if deflate {
 				fh.Method = zip.Deflate
 			}
@@ -635,7 +587,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 
 		headers(false, false, false, false)
 
-		// We intentially use text/plain. We certainly don't want to return a format that
+		// We intentionally use text/plain. We certainly don't want to return a format that
 		// browsers or users would think of executing. We do set the charset if available
 		// on the outer part. If present, we assume it may be relevant for other parts. If
 		// not, there is not much we could do better...
@@ -676,7 +628,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 		}
 		defer cleanup()
 
-		state := msgState{acc: acc, m: m, msgr: msgr, part: &p}
+		state := msgState{acc: acc, m: m, msgr: msgr, part: &p, log: log}
 		// note: state is cleared by cleanup
 
 		pm, err := parsedMessage(log, &m, &state, true, true, true)
@@ -708,7 +660,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			return
 		}
 		defer cleanup()
-		state := msgState{acc: acc, m: m, msgr: msgr, part: &p}
+		state := msgState{acc: acc, m: m, msgr: msgr, part: &p, log: log}
 		// note: state is cleared by cleanup
 
 		pm, err := parsedMessage(log, &m, &state, true, true, true)
@@ -731,7 +683,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 		log.Check(err, "writing parsedmessage.js")
 
 	case len(t) == 2 && t[1] == "text":
-		// Returns text.html whichs loads the message data with a javascript tag and
+		// Returns text.html which loads the message data with a javascript tag and
 		// renders just the text content with the same code as webmail.html. Used by the
 		// iframe in the msgtext endpoint. Not used by the regular webmail viewer, it
 		// renders the text itself, with the same shared js code.
@@ -741,7 +693,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 		}
 		defer cleanup()
 
-		state := msgState{acc: acc, m: m, msgr: msgr, part: &p}
+		state := msgState{acc: acc, m: m, msgr: msgr, part: &p, log: log}
 		// note: state is cleared by cleanup
 
 		pm, err := parsedMessage(log, &m, &state, true, true, true)
@@ -788,7 +740,6 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			h.Set("Cache-Control", "no-store, max-age=0")
 		}
 
-		// todo: skip certain html parts? e.g. with content-disposition: attachment?
 		var done bool
 		var usePart func(p *message.Part, parents []*message.Part)
 		usePart = func(p *message.Part, parents []*message.Part) {
@@ -796,8 +747,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 				return
 			}
 			mt := p.MediaType + "/" + p.MediaSubType
-			switch mt {
-			case "TEXT/HTML":
+			if attached, _ := attachment(log, *p); mt == "TEXT/HTML" && !attached {
 				done = true
 				err := inlineSanitizeHTML(log, setHeaders, w, p, parents)
 				if err != nil {
@@ -850,16 +800,14 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			ct = "text/plain"
 		} else {
 			ct = strings.ToLower(ap.MediaType + "/" + ap.MediaSubType)
+			if ct == "/" {
+				ct = "text/plain" // Default for part without content-type.
+			}
 		}
 		h.Set("Content-Type", ct)
 		h.Set("Cache-Control", "no-store, max-age=0")
 		if t[1] == "download" {
-			_, name, err := ap.DispositionFilename()
-			if err != nil && errors.Is(err, message.ErrParamEncoding) {
-				log.Debugx("parsing disposition/filename", err)
-			} else {
-				xcheckf(ctx, err, "reading disposition/filename")
-			}
+			_, name := attachment(log, ap)
 			if name == "" {
 				name = "attachment.bin"
 			}
@@ -872,6 +820,47 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+var nonslug = regexp.MustCompile("[^a-z0-9_.]+")
+
+// zipExtensions are for attachments without filename, just a few basic types.
+var zipExtensions = map[string]string{
+	"text/plain":      ".txt",
+	"text/html":       ".html",
+	"image/jpeg":      ".jpg",
+	"image/png":       ".png",
+	"image/gif":       ".gif",
+	"application/zip": ".zip",
+}
+
+// zipNoDeflate has types that are compressed already.
+var zipNoDeflate = map[string]bool{
+	"application/x-bzip2":          true,
+	"application/zip":              true,
+	"application/x-zip-compressed": true,
+	"application/gzip":             true,
+	"application/x-gzip":           true,
+	"application/vnd.rar":          true,
+	"application/x-rar-compressed": true,
+	"application/x-7z-compressed":  true,
+}
+
+// zipName returns filename for use in a zip file: without directories, also not
+// with the backslashes Windows programs may treat as such, or control characters.
+// Empty if there is no usable name.
+func zipName(filename string) string {
+	name := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '\\' {
+			return '_'
+		}
+		return r
+	}, downloadName(filename))
+	name = name[strings.LastIndex(name, "/")+1:]
+	if name == "." || name == ".." {
+		return ""
+	}
+	return name
 }
 
 // downloadName returns filename for saving, with the bidi overrides, embeddings and
@@ -1001,7 +990,28 @@ var targetable = map[string]bool{
 	"base": true,
 }
 
-// sanitizeNode removes script elements, on* attributes, javascript: href
+// removeElements are the elements not shown. Browsers connect to the host of a frame
+// before CSP blocks loading it, which tells the sender the message is opened. The
+// contents of srcdoc and noscript are only text to us, but elements to a browser
+// with scripts disabled, as messages are shown.
+var removeElements = map[string]bool{
+	"script":   true,
+	"noscript": true,
+	"iframe":   true,
+	"frame":    true,
+}
+
+// isStylesheet returns whether a link element is only for a stylesheet.
+func isStylesheet(node *html.Node) bool {
+	for _, a := range node.Attr {
+		if a.Key == "rel" {
+			return strings.EqualFold(strings.TrimSpace(a.Val), "stylesheet")
+		}
+	}
+	return false
+}
+
+// sanitizeNode removes the elements in removeElements, links other than stylesheets, on* attributes, javascript: href
 // attributes, adds target="_blank" to all links and to a base tag.
 func sanitizeNode(node *html.Node) {
 	i := 0
@@ -1035,20 +1045,20 @@ func sanitizeNode(node *html.Node) {
 
 	parent := node
 	node = node.FirstChild
-	var haveBase bool
 	for node != nil {
 		// Set next now, we may remove cur, which clears its NextSibling.
 		cur := node
 		node = node.NextSibling
 
-		// Remove script elements.
-		if cur.Type == html.ElementNode && cur.Data == "script" {
+		// Links other than stylesheets are removed too: dns-prefetch and preconnect are not
+		// blocked by CSP, and tell the sender the message is opened.
+		if cur.Type == html.ElementNode && (removeElements[cur.Data] || cur.Data == "link" && !isStylesheet(cur)) {
 			parent.RemoveChild(cur)
 			continue
 		}
 		sanitizeNode(cur)
 	}
-	if parent.Type == html.ElementNode && parent.Data == "head" && !haveBase {
+	if parent.Type == html.ElementNode && parent.Data == "head" {
 		n := html.Node{Type: html.ElementNode, Data: "base", Attr: []html.Attribute{{Key: "target", Val: "_blank"}, {Key: "rel", Val: "noopener noreferrer"}}}
 		parent.AppendChild(&n)
 	}

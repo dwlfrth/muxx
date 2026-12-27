@@ -6,13 +6,10 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/xml"
-	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"mime"
-	"mime/multipart"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -35,10 +32,9 @@ import (
 	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxio"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/publicsuffix"
 	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/reportmsg"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
 )
@@ -326,21 +322,14 @@ func nextWholeHour(now time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, t.Location())
 }
 
+// Sleep in between sending two reports.
+//
 // We don't send reports at full speed. In the future, we could try to stretch out
 // reports a bit smarter. E.g. over 5 minutes with some minimum interval, and
 // perhaps faster and in parallel when there are lots of reports. Perhaps also
 // depending on reporting interval (faster for 1h, slower for 24h).
 // Replaced by tests.
-var sleepBetween = func(ctx context.Context, between time.Duration) (ok bool) {
-	t := time.NewTimer(between)
-	select {
-	case <-ctx.Done():
-		t.Stop()
-		return false
-	case <-t.C:
-		return true
-	}
-}
+var sleepBetween = mox.Sleep
 
 // sendReports gathers all policy domains that have evaluations that should
 // receive a DMARC report and sends a report to each.
@@ -390,7 +379,7 @@ func sendReports(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *b
 		}
 
 		if n > 0 {
-			if ok := sleepBetween(ctx, between); !ok {
+			if ctxDone := sleepBetween(ctx, between); ctxDone {
 				return nil
 			}
 		}
@@ -479,6 +468,11 @@ func removeEvaluations(ctx context.Context, log mlog.Log, db *bstore.DB, endTime
 // replaceable for testing.
 var queueAdd = queue.Add
 
+// maxReportAddresses is the number of reporting addresses we send a report to, and
+// follow in DNS. Anyone sending us a message chooses them, and a DNS record can list
+// thousands. RFC 7489 section 6.2 requires at least two.
+const maxReportAddresses = 10
+
 func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, db *bstore.DB, endTime time.Time, domain string) (cleanup bool, rerr error) {
 	dom, err := dns.ParseDomain(domain)
 	if err != nil {
@@ -531,7 +525,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 	// Gather all aggregate reporting addresses to try to send to. We'll start with
 	// those in the initial DMARC record, but will follow external reporting addresses
 	// and possibly update the list.
-	for _, uri := range record.AggregateReportAddresses {
+	for _, uri := range record.AggregateReportAddresses[:min(len(record.AggregateReportAddresses), maxReportAddresses)] {
 		r, ok := parseRecipient(log, uri)
 		if !ok {
 			continue
@@ -550,9 +544,9 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 		// Verify and follow addresses in other organizational domain through
 		// <policydomain>._report._dmarc.<host> lookup.
 		// ../rfc/7489:1556
-		accepts, status, records, _, _, err := dmarc.LookupExternalReportsAccepted(ctx, log.Logger, resolver, evalOrgDom, r.address.Domain)
+		accepts, status, records, _, _, err := dmarc.LookupExternalReportsAccepted(ctx, log.Logger, resolver, dom, r.address.Domain)
 		log.Debugx("checking if rua address with different organization domain has opted into receiving dmarc reports", err,
-			slog.Any("policydomain", evalOrgDom),
+			slog.Any("policydomain", dom),
 			slog.Any("destinationdomain", r.address.Domain),
 			slog.Bool("accepts", accepts),
 			slog.Any("status", status))
@@ -599,13 +593,14 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 		}
 	}
 
+	recipients = recipients[:min(len(recipients), maxReportAddresses)]
 	if len(recipients) == 0 {
 		// No reports requested, perfectly fine, no work to do for us.
 		log.Debug("no aggregate reporting addresses configured")
 		return true, nil
 	}
 
-	// We count idential records. Can be common with a domain sending quite some email.
+	// We count identical records. Can be common with a domain sending quite some email.
 	// Though less if the sending domain has many IPs. In the future, we may want to
 	// remove some details from records so we can aggregate them into fewer rows.
 	type recordCount struct {
@@ -681,7 +676,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 	// lookup errors during incoming deliveries.
 	report.ReportMetadata.Errors = errors
 
-	// We'll fill this with the last-used record, not the one we fetch fresh from DSN.
+	// We'll fill this with the last-used record, not the one we fetch fresh from DNS.
 	// They will almost always be the same, but if not, the fresh record was never
 	// actually used for evaluations, so no point in reporting it.
 	report.PolicyPublished = last.PolicyPublished
@@ -716,12 +711,6 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 		return true, fmt.Errorf("writing dmarc aggregate report as xml with gzip: %v", err)
 	}
 
-	msgf, err := store.CreateMessageTemp(log, "dmarcreportmsgout")
-	if err != nil {
-		return false, fmt.Errorf("creating temporary message file with outgoing dmarc aggregate report: %v", err)
-	}
-	defer store.CloseRemoveTempFile(log, msgf, "message with generated dmarc aggregate report")
-
 	// We are sending reports from our host's postmaster address. In a
 	// typical setup the host is a subdomain of a configured domain with
 	// DKIM keys, so we can DKIM-sign our reports. SPF should pass anyway.
@@ -752,64 +741,28 @@ Period: %s - %s UTC
 		addrs = append(addrs, message.NameAddress{Address: rcpt.address})
 	}
 
-	// Compose the message.
-	msgPrefix, has8bit, smtputf8, messageID, err := composeAggregateReport(ctx, log, msgf, from, addrs, subject, text, reportFilename, reportFile)
+	msg := reportmsg.Message{
+		From:             from,
+		Recipients:       addrs,
+		Subject:          subject,
+		Text:             text,
+		Attachment:       reportFile,
+		AttachmentHeader: textproto.MIMEHeader{},
+		MultipartType:    "multipart/mixed",
+	}
+	msg.AttachmentHeader.Set("Content-Type", "application/gzip")
+	msg.AttachmentHeader.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": reportFilename}))
+	nqueued, ntooLarge, msgSize, err := queueReport(ctx, log, db, msg, recipients)
+	if nqueued > 0 {
+		// Trying again would send the report to these recipients again.
+		tempError = false
+	}
 	if err != nil {
-		return false, fmt.Errorf("composing message with outgoing dmarc aggregate report: %v", err)
+		// Without a queued report, we'll try again next round.
+		return nqueued > 0, fmt.Errorf("queueing dmarc aggregate report: %v", err)
 	}
-
-	// Get size of message after all compression and encodings (base64 makes it big
-	// again), and go through potentials recipients (rua). If they are willing to
-	// accept the report, queue it.
-	msgInfo, err := msgf.Stat()
-	if err != nil {
-		return false, fmt.Errorf("stat message with outgoing dmarc aggregate report: %v", err)
-	}
-	msgSize := int64(len(msgPrefix)) + msgInfo.Size()
-	var queued bool
-	for _, rcpt := range recipients {
-		// If recipient is on suppression list, we won't queue the reporting message.
-		q := bstore.QueryDB[SuppressAddress](ctx, db)
-		q.FilterNonzero(SuppressAddress{ReportingAddress: rcpt.address.Path().String()})
-		q.FilterGreater("Until", time.Now())
-		exists, err := q.Exists()
-		if err != nil {
-			return false, fmt.Errorf("querying suppress list: %v", err)
-		}
-		if exists {
-			log.Info("suppressing outgoing dmarc aggregate report", slog.Any("reportingaddress", rcpt.address))
-			continue
-		}
-
-		// Only send to addresses where we don't exceed their size limit. The RFC mentions
-		// the size of the report, but then continues about the size after compression and
-		// transport encodings (i.e. gzip and the mime base64 attachment, so the intention
-		// is probably to compare against the size of the message that contains the report.
-		// ../rfc/7489:1773
-		if rcpt.maxSize > 0 && msgSize > int64(rcpt.maxSize) {
-			continue
-		}
-
-		qm := queue.MakeMsg(from.Path(), rcpt.address.Path(), has8bit, smtputf8, msgSize, messageID, []byte(msgPrefix), nil, time.Now(), subject)
-		// Don't try as long as regular deliveries, and stop before we would send the
-		// delayed DSN. Though we also won't send that due to IsDMARCReport.
-		qm.MaxAttempts = 5
-		qm.IsDMARCReport = true
-
-		err = queueAdd(ctx, log, mox.Conf.Static.Postmaster.Account, msgf, qm)
-		if err != nil {
-			tempError = true
-			log.Errorx("queueing message with dmarc aggregate report", err)
-			metricReportError.Inc()
-		} else {
-			log.Debug("dmarc aggregate report queued", slog.Any("recipient", rcpt.address))
-			queued = true
-			metricReport.Inc()
-		}
-	}
-
-	if !queued {
-		if err := sendErrorReport(ctx, log, db, from, addrs, dom, report.ReportMetadata.ReportID, msgSize); err != nil {
+	if nqueued == 0 && ntooLarge > 0 {
+		if err := sendErrorReport(ctx, log, db, from, recipients, dom, report.ReportMetadata.ReportID, msgSize); err != nil {
 			log.Errorx("sending dmarc error reports", err)
 			metricReportError.Inc()
 		}
@@ -822,189 +775,100 @@ Period: %s - %s UTC
 	return true, nil
 }
 
-func composeAggregateReport(ctx context.Context, log mlog.Log, mf *os.File, fromAddr smtp.Address, recipients []message.NameAddress, subject, text, filename string, reportXMLGzipFile *os.File) (msgPrefix string, has8bit, smtputf8 bool, messageID string, rerr error) {
-	// We only use smtputf8 if we have to, with a utf-8 localpart. For IDNA, we use ASCII domains.
-	smtputf8 = fromAddr.Localpart.IsInternational()
-	for _, r := range recipients {
-		if smtputf8 {
-			smtputf8 = r.Address.Localpart.IsInternational()
-			break
-		}
-	}
-	xc := message.NewComposer(mf, 100*1024*1024, smtputf8)
-	defer func() {
-		x := recover()
-		if x == nil {
-			return
-		}
-		if err, ok := x.(error); ok && errors.Is(err, message.ErrCompose) {
-			rerr = err
-			return
-		}
-		panic(x)
-	}()
-
-	xc.HeaderAddrs("From", []message.NameAddress{{Address: fromAddr}})
-	xc.HeaderAddrs("To", recipients)
-	xc.Subject(subject)
-	messageID = fmt.Sprintf("<%s>", mox.MessageIDGen(xc.SMTPUTF8))
-	xc.Header("Message-Id", messageID)
-	xc.Header("Date", time.Now().Format(message.RFC5322Z))
-	xc.Header("User-Agent", moxvar.UserAgent())
-	xc.Header("MIME-Version", "1.0")
-
-	// Multipart message, with a text/plain and the report attached.
-	mp := multipart.NewWriter(xc)
-	xc.Header("Content-Type", fmt.Sprintf(`multipart/mixed; boundary="%s"`, mp.Boundary()))
-	xc.Line()
-
-	// Textual part, just mentioning this is a DMARC report.
-	textBody, ct, cte := xc.TextPart("plain", text)
-	textHdr := textproto.MIMEHeader{}
-	textHdr.Set("Content-Type", ct)
-	textHdr.Set("Content-Transfer-Encoding", cte)
-	textp, err := mp.CreatePart(textHdr)
-	xc.Checkf(err, "adding text part to message")
-	_, err = textp.Write(textBody)
-	xc.Checkf(err, "writing text part")
-
-	// DMARC report as attachment.
-	ahdr := textproto.MIMEHeader{}
-	ahdr.Set("Content-Type", "application/gzip")
-	ahdr.Set("Content-Transfer-Encoding", "base64")
-	cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
-	ahdr.Set("Content-Disposition", cd)
-	ap, err := mp.CreatePart(ahdr)
-	xc.Checkf(err, "adding dmarc aggregate report to message")
-	wc := moxio.Base64Writer(ap)
-	_, err = io.Copy(wc, &moxio.AtReader{R: reportXMLGzipFile})
-	xc.Checkf(err, "adding attachment")
-	err = wc.Close()
-	xc.Checkf(err, "flushing attachment")
-
-	err = mp.Close()
-	xc.Checkf(err, "closing multipart")
-
-	xc.Flush()
-
-	msgPrefix = dkimSign(ctx, log, fromAddr, xc.SMTPUTF8, mf)
-
-	return msgPrefix, xc.Has8bit, xc.SMTPUTF8, messageID, nil
-}
-
-// Though this functionality is quite underspecified, we'll do our best to send our
-// an error report in case our report is too large for all recipients.
-// ../rfc/7489:1918
-func sendErrorReport(ctx context.Context, log mlog.Log, db *bstore.DB, fromAddr smtp.Address, recipients []message.NameAddress, reportDomain dns.Domain, reportID string, reportMsgSize int64) error {
-	log.Debug("no reporting addresses willing to accept report given size, queuing short error message")
-
-	msgf, err := store.CreateMessageTemp(log, "dmarcreportmsg-out")
+// queueReport composes and signs msg and queues it for each recipient, except those
+// on the suppression list and those whose maximum size is smaller than the message.
+// The error is the last one, other recipients were still tried.
+func queueReport(ctx context.Context, log mlog.Log, db *bstore.DB, msg reportmsg.Message, recipients []recipient) (nqueued, ntooLarge int, msgSize int64, rerr error) {
+	msgf, err := store.CreateMessageTemp(log, "dmarcreportmsgout")
 	if err != nil {
-		return fmt.Errorf("creating temporary message file for outgoing dmarc error report: %v", err)
+		return 0, 0, 0, fmt.Errorf("creating temporary message file: %v", err)
 	}
-	defer store.CloseRemoveTempFile(log, msgf, "outgoing dmarc error report message")
+	defer store.CloseRemoveTempFile(log, msgf, "message with generated dmarc report")
 
-	var recipientStrs []string
-	for _, rcpt := range recipients {
-		recipientStrs = append(recipientStrs, rcpt.Address.String())
-	}
-
-	subject := fmt.Sprintf("DMARC aggregate reporting error report for %s", reportDomain.ASCII)
-	// ../rfc/7489:1926
-	text := fmt.Sprintf(`Report-Date: %s
-Report-Domain: %s
-Report-ID: %s
-Report-Size: %d
-Submitter: %s
-Submitting-URI: %s
-`, time.Now().Format(message.RFC5322Z), reportDomain.ASCII, reportID, reportMsgSize, mox.Conf.Static.HostnameDomain.ASCII, strings.Join(recipientStrs, ","))
-	text = strings.ReplaceAll(text, "\n", "\r\n")
-
-	msgPrefix, has8bit, smtputf8, messageID, err := composeErrorReport(ctx, log, msgf, fromAddr, recipients, subject, text)
+	composed, err := reportmsg.Compose(msgf, msg)
 	if err != nil {
-		return err
+		return 0, 0, 0, fmt.Errorf("composing message: %v", err)
 	}
+	msgPrefix := dkimSign(ctx, log, msg.From, composed.SMTPUTF8, msgf)
 
+	// Size of message after all compression and encodings (base64 makes it big again).
 	msgInfo, err := msgf.Stat()
 	if err != nil {
-		return fmt.Errorf("stat message with outgoing dmarc error report: %v", err)
+		return 0, 0, 0, fmt.Errorf("stat message: %v", err)
 	}
-	msgSize := int64(len(msgPrefix)) + msgInfo.Size()
+	msgSize = int64(len(msgPrefix)) + msgInfo.Size()
 
 	for _, rcpt := range recipients {
 		// If recipient is on suppression list, we won't queue the reporting message.
 		q := bstore.QueryDB[SuppressAddress](ctx, db)
-		q.FilterNonzero(SuppressAddress{ReportingAddress: rcpt.Address.Path().String()})
+		q.FilterNonzero(SuppressAddress{ReportingAddress: rcpt.address.Path().String()})
 		q.FilterGreater("Until", time.Now())
 		exists, err := q.Exists()
 		if err != nil {
-			return fmt.Errorf("querying suppress list: %v", err)
+			rerr = fmt.Errorf("querying suppress list: %v", err)
+			continue
 		}
 		if exists {
-			log.Info("suppressing outgoing dmarc error report", slog.Any("reportingaddress", rcpt.Address))
+			log.Info("suppressing outgoing dmarc report", slog.Any("reportingaddress", rcpt.address))
 			continue
 		}
 
-		qm := queue.MakeMsg(fromAddr.Path(), rcpt.Address.Path(), has8bit, smtputf8, msgSize, messageID, []byte(msgPrefix), nil, time.Now(), subject)
+		// Only send to addresses where we don't exceed their size limit. The RFC mentions
+		// the size of the report, but then continues about the size after compression and
+		// transport encodings (i.e. gzip and the mime base64 attachment, so the intention
+		// is probably to compare against the size of the message that contains the report.
+		// ../rfc/7489:1773
+		if rcpt.maxSize > 0 && uint64(msgSize) > rcpt.maxSize {
+			ntooLarge++
+			continue
+		}
+
+		qm := queue.MakeMsg(msg.From.Path(), rcpt.address.Path(), composed.Has8bit, composed.SMTPUTF8, msgSize, composed.MessageID, []byte(msgPrefix), nil, time.Now(), msg.Subject)
 		// Don't try as long as regular deliveries, and stop before we would send the
 		// delayed DSN. Though we also won't send that due to IsDMARCReport.
 		qm.MaxAttempts = 5
 		qm.IsDMARCReport = true
 
 		if err := queueAdd(ctx, log, mox.Conf.Static.Postmaster.Account, msgf, qm); err != nil {
-			log.Errorx("queueing message with dmarc error report", err)
-			metricReportError.Inc()
-		} else {
-			log.Debug("dmarc error report queued", slog.Any("recipient", rcpt))
-			metricReport.Inc()
+			rerr = fmt.Errorf("adding message to queue: %v", err)
+			continue
 		}
+		log.Debug("dmarc report queued", slog.Any("recipient", rcpt.address))
+		nqueued++
+		metricReport.Inc()
 	}
-	return nil
+	return nqueued, ntooLarge, msgSize, rerr
 }
 
-func composeErrorReport(ctx context.Context, log mlog.Log, mf *os.File, fromAddr smtp.Address, recipients []message.NameAddress, subject, text string) (msgPrefix string, has8bit, smtputf8 bool, messageID string, rerr error) {
-	// We only use smtputf8 if we have to, with a utf-8 localpart. For IDNA, we use ASCII domains.
-	smtputf8 = fromAddr.Localpart.IsInternational()
-	for _, r := range recipients {
-		if smtputf8 {
-			smtputf8 = r.Address.Localpart.IsInternational()
-			break
-		}
+// Though this functionality is quite underspecified, we'll do our best to send our
+// an error report in case our report is too large for all recipients.
+// ../rfc/7489:1918
+func sendErrorReport(ctx context.Context, log mlog.Log, db *bstore.DB, fromAddr smtp.Address, recipients []recipient, reportDomain dns.Domain, reportID string, reportMsgSize int64) error {
+	log.Debug("no reporting addresses willing to accept report given size, queuing short error message")
+
+	msg := reportmsg.Message{
+		From:    fromAddr,
+		Subject: fmt.Sprintf("DMARC aggregate reporting error report for %s", reportDomain.ASCII),
 	}
-	xc := message.NewComposer(mf, 100*1024*1024, smtputf8)
-	defer func() {
-		x := recover()
-		if x == nil {
-			return
-		}
-		if err, ok := x.(error); ok && errors.Is(err, message.ErrCompose) {
-			rerr = err
-			return
-		}
-		panic(x)
-	}()
+	var recipientStrs []string
+	rcpts := slices.Clone(recipients)
+	for i, rcpt := range rcpts {
+		msg.Recipients = append(msg.Recipients, message.NameAddress{Address: rcpt.address})
+		recipientStrs = append(recipientStrs, rcpt.address.String())
+		rcpts[i].maxSize = 0 // This message is short.
+	}
 
-	xc.HeaderAddrs("From", []message.NameAddress{{Address: fromAddr}})
-	xc.HeaderAddrs("To", recipients)
-	xc.Header("Subject", subject)
-	messageID = fmt.Sprintf("<%s>", mox.MessageIDGen(xc.SMTPUTF8))
-	xc.Header("Message-Id", messageID)
-	xc.Header("Date", time.Now().Format(message.RFC5322Z))
-	xc.Header("User-Agent", moxvar.UserAgent())
-	xc.Header("MIME-Version", "1.0")
+	// ../rfc/7489:1926
+	msg.Text = fmt.Sprintf(`Report-Date: %s
+Report-Domain: %s
+Report-ID: %s
+Report-Size: %d
+Submitter: %s
+Submitting-URI: %s
+`, time.Now().Format(message.RFC5322Z), reportDomain.ASCII, reportID, reportMsgSize, mox.Conf.Static.HostnameDomain.ASCII, strings.Join(recipientStrs, ","))
 
-	textBody, ct, cte := xc.TextPart("plain", text)
-	xc.Header("Content-Type", ct)
-	xc.Header("Content-Transfer-Encoding", cte)
-	xc.Line()
-	_, err := xc.Write(textBody)
-	xc.Checkf(err, "writing text")
-
-	xc.Flush()
-
-	msgPrefix = dkimSign(ctx, log, fromAddr, smtputf8, mf)
-
-	return msgPrefix, xc.Has8bit, xc.SMTPUTF8, messageID, nil
+	_, _, _, err := queueReport(ctx, log, db, msg, rcpts)
+	return err
 }
 
 func dkimSign(ctx context.Context, log mlog.Log, fromAddr smtp.Address, smtputf8 bool, mf *os.File) string {

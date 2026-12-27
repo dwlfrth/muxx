@@ -26,7 +26,7 @@ func (a *Account) HasJunkFilter() bool {
 }
 
 // OpenJunkFilter returns an opened junk filter for the account.
-// If the account does not have a junk filter enabled, ErrNotConfigured is returned.
+// If the account does not have a junk filter enabled, ErrNoJunkFilter is returned.
 // Do not forget to save the filter after modifying, and to always close the filter when done.
 // An empty filter is initialized on first access of the filter.
 func (a *Account) OpenJunkFilter(ctx context.Context, log mlog.Log) (*junk.Filter, *config.JunkFilter, error) {

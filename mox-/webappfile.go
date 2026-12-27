@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"log/slog"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,17 +20,18 @@ import (
 )
 
 // WebappFile serves a merged HTML and JS webapp as a single compressed, cacheable
-// file. It merges the JS into the HTML at first load, caches a gzipped version
-// that is generated on first need, and responds with a Last-Modified header.
+// file. It merges the JS, and the CSS and JS customizations of the admin, into the
+// HTML when first needed and when one of the files changes.
 type WebappFile struct {
 	HTML, JS         []byte // Embedded html/js data.
 	HTMLPath, JSPath string // Paths to load html/js from during development.
 	CustomStem       string // For trying to read css/js customizations from $configdir/$stem.{css,js}.
 
 	sync.Mutex
+	version      string // Of the files that combined was made from.
 	combined     []byte
 	combinedGzip []byte
-	mtime        time.Time // For Last-Modified and conditional request.
+	etag         string // Hash of combined.
 }
 
 // FallbackMtime returns a time to use for the Last-Modified header in case we
@@ -49,183 +50,135 @@ func FallbackMtime(log mlog.Log) time.Time {
 	return time.Now()
 }
 
-func (a *WebappFile) serverError(log mlog.Log, w http.ResponseWriter, err error, action string) {
-	log.Errorx("serve webappfile", err, slog.String("msg", action))
-	http.Error(w, "500 - internal server error", http.StatusInternalServerError)
+// fileVersion returns a string that changes when the file at path does. It is
+// empty if the file does not exist.
+func fileVersion(path string) (string, error) {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d-%d", fi.ModTime().UnixNano(), fi.Size()), nil
+}
+
+// update makes the combined file again if one of its files changed. Must be called
+// with lock held.
+func (a *WebappFile) update() error {
+	customCSSPath := ConfigDirPath(a.CustomStem + ".css")
+	customJSPath := ConfigDirPath(a.CustomStem + ".js")
+	var versions [4]string
+	for i, p := range []string{a.HTMLPath, a.JSPath, customCSSPath, customJSPath} {
+		var err error
+		if versions[i], err = fileVersion(p); err != nil {
+			return fmt.Errorf("checking for changed file: %v", err)
+		}
+	}
+	version := strings.Join(versions[:], ",")
+	if a.combined != nil && version == a.version {
+		return nil
+	}
+
+	// We typically return the embedded file, but during development it's handy
+	// to load from disk.
+	html, js := a.HTML, a.JS
+	var customCSS, customJS []byte
+	var err error
+	if versions[0] != "" && versions[1] != "" {
+		if html, err = os.ReadFile(a.HTMLPath); err != nil {
+			return fmt.Errorf("reading html: %v", err)
+		}
+		if js, err = os.ReadFile(a.JSPath); err != nil {
+			return fmt.Errorf("reading js: %v", err)
+		}
+	}
+	if versions[2] != "" {
+		if customCSS, err = os.ReadFile(customCSSPath); err != nil {
+			return fmt.Errorf("reading custom css: %v", err)
+		}
+	}
+	if versions[3] != "" {
+		if customJS, err = os.ReadFile(customJSPath); err != nil {
+			return fmt.Errorf("reading custom js: %v", err)
+		}
+	}
+
+	// For builds as a distribution, the page title uses its name.
+	html = moxvar.RenameTitle(html)
+
+	beforeCSS, rest, ok := bytes.Cut(html, []byte(`/* css placeholder */`))
+	if !ok {
+		return errors.New("css placeholder not found")
+	}
+	beforeJS, afterJS, ok := bytes.Cut(rest, []byte(`/* js placeholder */`))
+	if !ok {
+		return errors.New("js placeholder not found")
+	}
+	var b bytes.Buffer
+	b.Write(beforeCSS)
+	fmt.Fprintf(&b, "/* Custom CSS by admin from $configdir/%s.css: */\n", a.CustomStem)
+	b.Write(customCSS)
+	b.Write(beforeJS)
+	fmt.Fprintf(&b, "// Custom JS by admin from $configdir/%s.js:\n", a.CustomStem)
+	b.Write(customJS)
+	fmt.Fprintf(&b, "\n// Javascript is generated from typescript, don't modify the javascript because changes will be lost.\n")
+	b.Write(js)
+	b.Write(afterJS)
+
+	a.version = version
+	a.combined = b.Bytes()
+	a.combinedGzip = nil
+	// Weak, as it is the same for the gzipped file.
+	a.etag = fmt.Sprintf(`W/"%x"`, sha256.Sum256(a.combined))
+	return nil
+}
+
+// content returns the combined file, gzipped if gz is set.
+func (a *WebappFile) content(gz bool) (out []byte, etag string, origSize int64, rerr error) {
+	a.Lock()
+	defer a.Unlock()
+
+	if err := a.update(); err != nil {
+		return nil, "", 0, err
+	}
+	if !gz {
+		return a.combined, a.etag, 0, nil
+	}
+	if a.combinedGzip == nil {
+		var b bytes.Buffer
+		gzw, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
+		if err == nil {
+			_, err = gzw.Write(a.combined)
+		}
+		if err == nil {
+			err = gzw.Close()
+		}
+		if err != nil {
+			return nil, "", 0, fmt.Errorf("gzipping combined html: %v", err)
+		}
+		a.combinedGzip = b.Bytes()
+	}
+	return a.combinedGzip, a.etag, int64(len(a.combined)), nil
 }
 
 // Serve serves a combined file, with headers for caching and possibly gzipped.
 func (a *WebappFile) Serve(ctx context.Context, log mlog.Log, w http.ResponseWriter, r *http.Request) {
-	// We typically return the embedded file, but during development it's handy
-	// to load from disk.
-	fhtml, _ := os.Open(a.HTMLPath)
-	if fhtml != nil {
-		defer fhtml.Close()
-	}
-	fjs, _ := os.Open(a.JSPath)
-	if fjs != nil {
-		defer fjs.Close()
-	}
-
-	html := a.HTML
-	js := a.JS
-
-	var diskmtime time.Time
-	var refreshdisk bool
-	if fhtml != nil && fjs != nil {
-		sth, err := fhtml.Stat()
-		if err != nil {
-			a.serverError(log, w, err, "stat html")
-			return
-		}
-		stj, err := fjs.Stat()
-		if err != nil {
-			a.serverError(log, w, err, "stat js")
-			return
-		}
-
-		maxmtime := sth.ModTime()
-		if stj.ModTime().After(maxmtime) {
-			maxmtime = stj.ModTime()
-		}
-
-		a.Lock()
-		refreshdisk = maxmtime.After(a.mtime) || a.combined == nil
-		a.Unlock()
-
-		if refreshdisk {
-			html, err = io.ReadAll(fhtml)
-			if err != nil {
-				a.serverError(log, w, err, "reading html")
-				return
-			}
-			js, err = io.ReadAll(fjs)
-			if err != nil {
-				a.serverError(log, w, err, "reading js")
-				return
-			}
-			diskmtime = maxmtime
-		}
-	}
-
-	// Check mtime of css/js files.
-	var haveCustomCSS, haveCustomJS bool
-	checkCustomMtime := func(ext string, have *bool) bool {
-		path := ConfigDirPath(a.CustomStem + "." + ext)
-		if fi, err := os.Stat(path); err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				a.serverError(log, w, err, "stat customization file")
-				return false
-			}
-		} else if mtm := fi.ModTime(); mtm.After(diskmtime) {
-			diskmtime = mtm
-			*have = true
-		}
-		return true
-	}
-	if !checkCustomMtime("css", &haveCustomCSS) || !checkCustomMtime("js", &haveCustomJS) {
-		return
-	}
-	// Detect removal of custom files.
-	if fi, err := os.Stat(ConfigDirPath(".")); err == nil && fi.ModTime().After(diskmtime) {
-		diskmtime = fi.ModTime()
-	}
-
-	a.Lock()
-	refreshdisk = refreshdisk || diskmtime.After(a.mtime)
-	a.Unlock()
-
 	gz := AcceptsGzip(r)
-	var out []byte
-	var mtime time.Time
-	var origSize int64
-
-	ok := func() bool {
-		a.Lock()
-		defer a.Unlock()
-
-		if refreshdisk || a.combined == nil {
-			var customCSS, customJS []byte
-			var err error
-			if haveCustomCSS {
-				customCSS, err = os.ReadFile(ConfigDirPath(a.CustomStem + ".css"))
-				if err != nil {
-					a.serverError(log, w, err, "read custom css file")
-					return false
-				}
-			}
-			if haveCustomJS {
-				customJS, err = os.ReadFile(ConfigDirPath(a.CustomStem + ".js"))
-				if err != nil {
-					a.serverError(log, w, err, "read custom js file")
-					return false
-				}
-			}
-
-			// For builds as a distribution, the page title uses its name.
-			html := moxvar.RenameTitle(html)
-
-			cssp := []byte(`/* css placeholder */`)
-			cssi := bytes.Index(html, cssp)
-			if cssi < 0 {
-				a.serverError(log, w, errors.New("css placeholder not found"), "generating combined html")
-				return false
-			}
-			jsp := []byte(`/* js placeholder */`)
-			jsi := bytes.Index(html, jsp)
-			if jsi < 0 {
-				a.serverError(log, w, errors.New("js placeholder not found"), "generating combined html")
-				return false
-			}
-			var b bytes.Buffer
-			b.Write(html[:cssi])
-			fmt.Fprintf(&b, "/* Custom CSS by admin from $configdir/%s.css: */\n", a.CustomStem)
-			b.Write(customCSS)
-			b.Write(html[cssi+len(cssp) : jsi])
-			fmt.Fprintf(&b, "// Custom JS by admin from $configdir/%s.js:\n", a.CustomStem)
-			b.Write(customJS)
-			fmt.Fprintf(&b, "\n// Javascript is generated from typescript, don't modify the javascript because changes will be lost.\n")
-			b.Write(js)
-			b.Write(html[jsi+len(jsp):])
-			out = b.Bytes()
-			a.combined = out
-			if refreshdisk {
-				a.mtime = diskmtime
-			} else {
-				a.mtime = FallbackMtime(log)
-			}
-			a.combinedGzip = nil
-		} else {
-			out = a.combined
-		}
-		if gz {
-			if a.combinedGzip == nil {
-				var b bytes.Buffer
-				gzw, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
-				if err == nil {
-					_, err = gzw.Write(out)
-				}
-				if err == nil {
-					err = gzw.Close()
-				}
-				if err != nil {
-					a.serverError(log, w, err, "gzipping combined html")
-					return false
-				}
-				a.combinedGzip = b.Bytes()
-			}
-			origSize = int64(len(out))
-			out = a.combinedGzip
-		}
-		mtime = a.mtime
-		return true
-	}()
-	if !ok {
+	out, etag, origSize, err := a.content(gz)
+	if err != nil {
+		log.Errorx("serve webappfile", err)
+		http.Error(w, "500 - internal server error", http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	http.ServeContent(gzipInjector{w, gz, origSize}, r, "", mtime, bytes.NewReader(out))
+	h := w.Header()
+	h.Set("Content-Type", "text/html; charset=utf-8")
+	h.Set("Vary", "Accept-Encoding")
+	// By content only, without modification time: the files changing with an upgrade
+	// are not newer than a page cached before it.
+	h.Set("ETag", etag)
+	h.Set("Cache-Control", "no-cache") // Cache, but check for a new version on each use.
+	http.ServeContent(gzipInjector{w, gz, origSize}, r, "", time.Time{}, bytes.NewReader(out))
 }
 
 // gzipInjector is a http.ResponseWriter that optionally injects a
@@ -252,19 +205,22 @@ func (w gzipInjector) WriteHeader(statusCode int) {
 	w.ResponseWriter.WriteHeader(statusCode)
 }
 
-// AcceptsGzip returns whether the client accepts gzipped responses.
+// AcceptsGzip returns whether the request accepts a gzip-encoded response: it
+// lists gzip, without q=0 (RFC 9110, section 12.5.3).
 func AcceptsGzip(r *http.Request) bool {
-	s := r.Header.Get("Accept-Encoding")
-	t := strings.Split(s, ",")
-	for _, e := range t {
-		e = strings.TrimSpace(e)
-		tt := strings.Split(e, ";")
-		if len(tt) > 1 && t[1] == "q=0" {
+	for e := range strings.SplitSeq(r.Header.Get("Accept-Encoding"), ",") {
+		coding, params, _ := strings.Cut(e, ";")
+		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
 			continue
 		}
-		if tt[0] == "gzip" {
-			return true
+		for p := range strings.SplitSeq(params, ";") {
+			if q, ok := strings.CutPrefix(strings.TrimSpace(p), "q="); ok {
+				if v, err := strconv.ParseFloat(q, 64); err == nil && v == 0 {
+					return false
+				}
+			}
 		}
+		return true
 	}
 	return false
 }

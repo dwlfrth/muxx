@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"strings"
 	"time"
 
 	"github.com/mjl-/bstore"
@@ -46,7 +47,7 @@ type LoginAttempt struct {
 	TLSPubKeyFingerprint string
 	Protocol             string // "submission", "imap", "webmail", "webaccount", "webadmin"
 	UserAgent            string // From HTTP header, or IMAP ID command.
-	AuthMech             string // "plain", "login", "cram-md5", "scram-sha-256-plus", "(unrecognized)", etc
+	AuthMech             string // "plain", "login", "external", "websession", "weblogin", "oidc", "(unrecognized)", etc
 	Result               AuthResult
 
 	log mlog.Log // For passing the logger to the goroutine that writes and logs.
@@ -107,6 +108,18 @@ func startLoginAttemptWriter() {
 	writeLoginAttemptStop = make(chan chan struct{})
 
 	process := func(la *LoginAttempt) {
+		// Keep going after a panic: without this writer, logins block once the channel is
+		// full.
+		defer func() {
+			x := recover()
+			if x == nil {
+				return
+			}
+			mlog.New("store", nil).Error("unhandled panic writing login attempts", slog.Any("err", x))
+			debug.PrintStack()
+			metrics.PanicInc(metrics.Store)
+		}()
+
 		var l []LoginAttempt
 		if la != nil {
 			l = []LoginAttempt{*la}
@@ -128,17 +141,6 @@ func startLoginAttemptWriter() {
 	}
 
 	go func() {
-		defer func() {
-			x := recover()
-			if x == nil {
-				return
-			}
-
-			mlog.New("store", nil).Error("unhandled panic in LoginAttemptAdd", slog.Any("err", x))
-			debug.PrintStack()
-			metrics.PanicInc(metrics.Store)
-		}()
-
 		for {
 			select {
 			case stopc := <-writeLoginAttemptStop:
@@ -163,9 +165,26 @@ func startLoginAttemptWriter() {
 func LoginAttemptAdd(ctx context.Context, log mlog.Log, a LoginAttempt) {
 	metrics.AuthenticationInc(a.Protocol, a.AuthMech, string(a.Result))
 
+	a.UserAgent = CutClientText(a.UserAgent)
+	a.LoginAddress = CutClientText(a.LoginAddress)
+
 	a.log = log
 	// Send login attempt to writer. Only blocks if there are lots of login attempts.
 	writeLoginAttempt <- a
+}
+
+// maxClientText is the length CutClientText keeps.
+const maxClientText = 256
+
+// CutClientText returns s cut to maxClientText bytes, for text a client sends
+// before logging in that is logged or stored: user agents and login addresses.
+// Uncut, one failed login attempt stored 900 KB of IMAP ID values, and up to
+// 10000 such records are kept per account.
+func CutClientText(s string) string {
+	if len(s) <= maxClientText {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxClientText], "") + "..."
 }
 
 func loginAttemptWrite(l ...LoginAttempt) {

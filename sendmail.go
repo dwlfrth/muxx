@@ -43,10 +43,10 @@ var submitconf struct {
 	Password                        string           `sconf:"optional" sconf-doc:"For password-based SMTP authentication, e.g. SCRAM-SHA-256-PLUS, CRAM-MD5, PLAIN, LOGIN."`
 	ClientAuthEd25519PrivateKey     string           `sconf:"optional" sconf-doc:"If set, used for TLS client authentication with a certificate. The private key must be a raw-url-base64-encoded ed25519 key. A basic certificate is composed automatically. The server must use the public key of a certificate to identify/verify users."`
 	ClientAuthCertPrivateKeyPEMFile string           `sconf:"optional" sconf-doc:"If set, an absolute path to a PEM file containing both a PKCS#8 unencrypted private key and a certificate. Used for TLS client authentication."`
-	AuthMethod                      string           `sconf-doc:"If set, only attempt this authentication mechanism. E.g. EXTERNAL (for TLS client authentication), SCRAM-SHA-256-PLUS, SCRAM-SHA-256, SCRAM-SHA-1-PLUS, SCRAM-SHA-1, CRAM-MD5, PLAIN, LOGIN. If not set, any mutually supported algorithm can be used, in order listed, from most to least secure. It is recommended to specify the strongest authentication mechanism known to be implemented by the server, to prevent mechanism downgrade attacks. Exactly one of Password, ClientAuthEd25519PrivateKey and ClientAuthCertPrivateKeyPEMFile must be set."`
+	AuthMethod                      string           `sconf:"optional" sconf-doc:"If set, only attempt this authentication mechanism. E.g. EXTERNAL (for TLS client authentication), SCRAM-SHA-256-PLUS, SCRAM-SHA-256, SCRAM-SHA-1-PLUS, SCRAM-SHA-1, CRAM-MD5, PLAIN, LOGIN. If not set, any mutually supported algorithm can be used, in order listed, from most to least secure. It is recommended to specify the strongest authentication mechanism known to be implemented by the server, to prevent mechanism downgrade attacks. Exactly one of Password, ClientAuthEd25519PrivateKey and ClientAuthCertPrivateKeyPEMFile must be set."`
 	From                            string           `sconf-doc:"Address for MAIL FROM in SMTP and From-header in message."`
 	DefaultDestination              string           `sconf:"optional" sconf-doc:"Used when specified address does not contain an @ and may be a local user (eg root)."`
-	RequireTLS                      RequireTLSOption `sconf:"optional" sconf-doc:"If yes, submission server must implement SMTP REQUIRETLS extension, and connection to submission server must use verified TLS. If no, a TLS-Required header with value no is added to the message, allowing fallback to unverified TLS or plain text delivery despite recpient domain policies. By default, the submission server will follow the policies of the recipient domain (MTA-STS and/or DANE), and apply unverified opportunistic TLS with STARTTLS."`
+	RequireTLS                      RequireTLSOption `sconf:"optional" sconf-doc:"If yes, submission server must implement SMTP REQUIRETLS extension, and connection to submission server must use verified TLS. If no, a TLS-Required header with value no is added to the message, allowing fallback to unverified TLS or plain text delivery despite recipient domain policies. By default, the submission server will follow the policies of the recipient domain (MTA-STS and/or DANE), and apply unverified opportunistic TLS with STARTTLS."`
 
 	// For TLS client authentication with a certificate. Either from
 	// ClientAuthEd25519PrivateKey or ClientAuthCertPrivateKeyPEMFile.
@@ -142,14 +142,15 @@ binary should be setgid that group:
 	err := sconf.ParseFile(confPath, &submitconf)
 	xcheckf(err, "parsing config")
 
-	var secrets []string
+	var nsecrets int
 	for _, s := range []string{submitconf.Password, submitconf.ClientAuthEd25519PrivateKey, submitconf.ClientAuthCertPrivateKeyPEMFile} {
 		if s != "" {
-			secrets = append(secrets, s)
+			nsecrets++
 		}
 	}
-	if len(secrets) != 1 {
-		xcheckf(fmt.Errorf("got passwords/keys %s, need exactly one", strings.Join(secrets, ", ")), "checking passwords/keys")
+	if nsecrets != 1 {
+		// Without the values: we may run setgid, for users who cannot read the config.
+		log.Fatalf("checking passwords/keys: need exactly one of Password, ClientAuthEd25519PrivateKey and ClientAuthCertPrivateKeyPEMFile, got %d", nsecrets)
 	}
 	if submitconf.ClientAuthEd25519PrivateKey != "" {
 		seed, err := base64.RawURLEncoding.DecodeString(submitconf.ClientAuthEd25519PrivateKey)
@@ -208,98 +209,14 @@ binary should be setgid that group:
 
 	var recipient string
 	if len(args) == 1 && !tflag {
-		recipient = args[0]
-		if !strings.Contains(recipient, "@") {
-			if submitconf.DefaultDestination == "" {
-				log.Fatalf("recipient %q has no @ and no default destination configured", recipient)
-			}
-			recipient = submitconf.DefaultDestination
-		} else {
-			_, err := smtp.ParseAddress(args[0])
-			xcheckf(err, "parsing recipient address")
-		}
+		recipient, err = sendmailRecipient(args[0])
+		xcheckf(err, "parsing recipient address")
 	} else if !tflag || len(args) != 0 {
 		log.Fatalln("need either exactly 1 recipient, or -t")
 	}
 
-	// Read message and build message we are going to send. We replace \n
-	// with \r\n, and we replace the From header.
-	// todo: should we also wrap lines that are too long? perhaps only if this is just text, no multipart?
-	var sb strings.Builder
-	r := bufio.NewReader(os.Stdin)
-	header := true // Whether we are in the header.
-	fmt.Fprintf(&sb, "From: <%s>\r\n", submitconf.From)
-	var haveTo bool
-	for {
-		line, err := r.ReadString('\n')
-		if err != nil && err != io.EOF {
-			xcheckf(err, "reading message")
-		}
-		if line != "" {
-			if !strings.HasSuffix(line, "\n") {
-				line += "\n"
-			}
-			if !strings.HasSuffix(line, "\r\n") {
-				line = line[:len(line)-1] + "\r\n"
-			}
-			if header && line == "\r\n" {
-				// Bare \r\n marks end of header.
-				if !haveTo {
-					line = fmt.Sprintf("To: <%s>\r\n", recipient) + line
-				}
-				if submitconf.RequireTLS == RequireTLSNo {
-					line = "TLS-Required: No\r\n" + line
-				}
-				header = false
-			} else if header {
-				t := strings.SplitN(line, ":", 2)
-				if len(t) != 2 {
-					log.Fatalf("invalid message, missing colon in header")
-				}
-				k := strings.ToLower(t[0])
-				if k == "from" {
-					// We already added a From header.
-					if err == io.EOF {
-						break
-					}
-					continue
-				} else if tflag && k == "to" {
-					if recipient != "" {
-						log.Fatalf("only single To header allowed")
-					}
-					s := strings.TrimSpace(t[1])
-					if !strings.Contains(s, "@") {
-						if submitconf.DefaultDestination == "" {
-							log.Fatalf("recipient %q has no @ and no default destination is configured", s)
-						}
-						recipient = submitconf.DefaultDestination
-					} else {
-						addrs, err := message.ParseAddressList(s)
-						xcheckf(err, "parsing To address list")
-						if len(addrs) != 1 {
-							log.Fatalf("only single address allowed in To header")
-						}
-						recipient = addrs[0].User + "@" + addrs[0].Host
-					}
-				}
-				if k == "to" {
-					haveTo = true
-				}
-			}
-			sb.WriteString(line)
-		}
-		if err == io.EOF {
-			break
-		}
-	}
-	if header && submitconf.RequireTLS == RequireTLSNo {
-		sb.WriteString("TLS-Required: No\r\n")
-	}
-	msg := sb.String()
-
-	if recipient == "" {
-		log.Fatalf("no recipient")
-	}
+	msg, recipient, err := sendmailMessage(os.Stdin, recipient)
+	xcheckf(err, "reading message")
 
 	// Message seems acceptable. We'll try to deliver it from here. If that fails, we
 	// store the message in the users home directory.
@@ -421,6 +338,112 @@ binary should be setgid that group:
 
 	if err := client.Close(); err != nil {
 		log.Printf("closing smtp session after message was sent: %v", err)
+	}
+}
+
+// sendmailRecipient returns the address to send to: the default destination for a
+// name without @, which may be a local user.
+func sendmailRecipient(s string) (string, error) {
+	if !strings.Contains(s, "@") {
+		if submitconf.DefaultDestination == "" {
+			return "", fmt.Errorf("recipient %q has no @ and no default destination configured", s)
+		}
+		return submitconf.DefaultDestination, nil
+	}
+	addrs, err := message.ParseAddressList(s)
+	if err != nil {
+		return "", err
+	} else if len(addrs) != 1 {
+		return "", fmt.Errorf("need exactly one address, got %d", len(addrs))
+	}
+	addr, err := smtp.ParseAddress(addrs[0].User + "@" + addrs[0].Host)
+	if err != nil {
+		return "", err
+	}
+	return addr.Pack(false), nil
+}
+
+// sendmailMessage reads the message to send. It replaces \n with \r\n, and the From
+// header with the configured address. If recipient is empty, the recipient is taken
+// from the To header. The recipient is returned.
+//
+// todo: should we also wrap lines that are too long? perhaps only if this is just text, no multipart?
+func sendmailMessage(input io.Reader, recipient string) (string, string, error) {
+	r := bufio.NewReader(input)
+	readLine := func() (string, error) {
+		line, err := r.ReadString('\n')
+		if err != nil && err != io.EOF || line == "" {
+			return "", err
+		}
+		return strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r") + "\r\n", nil
+	}
+
+	// Header fields, each with its continuation lines, until an empty line or EOF.
+	var fields []string
+	for {
+		line, err := readLine()
+		if err != nil && err != io.EOF {
+			return "", "", err
+		} else if err == io.EOF || line == "\r\n" {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			if len(fields) == 0 {
+				return "", "", errors.New("message starts with a continuation line")
+			}
+			fields[len(fields)-1] += line
+			continue
+		}
+		if !strings.Contains(line, ":") {
+			return "", "", errors.New("invalid message, missing colon in header")
+		}
+		fields = append(fields, line)
+	}
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "From: <%s>\r\n", submitconf.From)
+	tflag := recipient == ""
+	haveTo := false
+	for _, field := range fields {
+		name, value, _ := strings.Cut(field, ":")
+		switch strings.ToLower(strings.TrimRight(name, " \t")) {
+		case "from":
+			continue // We already added a From header.
+		case "to":
+			haveTo = true
+			if !tflag {
+				break
+			}
+			if recipient != "" {
+				return "", "", errors.New("only single To header allowed")
+			}
+			var err error
+			recipient, err = sendmailRecipient(strings.TrimSpace(strings.ReplaceAll(value, "\r\n", "")))
+			if err != nil {
+				return "", "", fmt.Errorf("parsing To header: %v", err)
+			}
+		}
+		sb.WriteString(field)
+	}
+	if recipient == "" {
+		return "", "", errors.New("no recipient")
+	}
+	if !haveTo {
+		fmt.Fprintf(&sb, "To: <%s>\r\n", recipient)
+	}
+	if submitconf.RequireTLS == RequireTLSNo {
+		sb.WriteString("TLS-Required: No\r\n")
+	}
+	sb.WriteString("\r\n")
+
+	for {
+		line, err := readLine()
+		if err == io.EOF {
+			return sb.String(), recipient, nil
+		} else if err != nil {
+			return "", "", err
+		}
+		sb.WriteString(line)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"hash"
 	"math/big"
 	"net"
@@ -329,4 +330,16 @@ func fakeCert(t *testing.T, name string, expired bool) tls.Certificate {
 		Leaf:        cert,
 	}
 	return c
+}
+
+// TestScramClientIterationsMax checks that a server cannot make the client compute
+// for minutes with a high iteration count.
+func TestScramClientIterationsMax(t *testing.T) {
+	c := NewClient(sha256.New, "user", "", false, nil)
+	_, err := c.ClientFirst()
+	tcheck(t, err, "client first")
+	_, err = c.ServerFirst(fmt.Appendf(nil, "r=%sservernonce,s=%s,i=%d", c.clientNonce, base64.StdEncoding.EncodeToString(MakeRandom()), 1000*1000+1), "pencil")
+	if !errors.Is(err, ErrUnsafe) {
+		t.Fatalf("got err %v, expected ErrUnsafe", err)
+	}
 }

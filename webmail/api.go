@@ -152,8 +152,8 @@ func (Webmail) Token(ctx context.Context) string {
 	return sseTokens.xgenerate(ctx, reqInfo.Account.Name, reqInfo.LoginAddress, reqInfo.SessionToken)
 }
 
-// Requests sends a new request for an open SSE connection. Any currently active
-// request for the connection will be canceled, but this is done asynchrously, so
+// Request sends a new request for an open SSE connection. Any currently active
+// request for the connection will be canceled, but this is done asynchronously, so
 // the SSE connection may still send results for the previous request. Callers
 // should take care to ignore such results. If req.Cancel is set, no new request is
 // started.
@@ -168,7 +168,12 @@ func (Webmail) Request(ctx context.Context, req Request) {
 	if !ok {
 		xcheckuserf(ctx, errors.New("unknown sseid"), "looking up connection")
 	}
-	sse.Request <- req
+	select {
+	case sse.Request <- req:
+	case <-ctx.Done():
+		// The connection may have ended, nothing reads its requests anymore.
+		xcheckf(ctx, ctx.Err(), "sending request to connection")
+	}
 }
 
 // MessageItem returns a MessageItem for a message.
@@ -178,9 +183,9 @@ func (Webmail) MessageItem(ctx context.Context, msgID int64) (mi MessageItem) {
 	acc := reqInfo.Account
 
 	xdbread(ctx, acc, func(tx *bstore.Tx) {
-		m := xmessageID(ctx, tx, msgID)
+		m := xops.MessageID(ctx, tx, msgID)
 
-		state := msgState{acc: acc}
+		state := msgState{acc: acc, log: log}
 		defer state.clear()
 		var err error
 		mi, err = messageItem(log, m, &state, nil)
@@ -197,9 +202,9 @@ func (Webmail) ParsedMessage(ctx context.Context, msgID int64) (pm ParsedMessage
 	acc := reqInfo.Account
 
 	xdbread(ctx, acc, func(tx *bstore.Tx) {
-		m := xmessageID(ctx, tx, msgID)
+		m := xops.MessageID(ctx, tx, msgID)
 
-		state := msgState{acc: acc}
+		state := msgState{acc: acc, log: log}
 		defer state.clear()
 		var err error
 		pm, err = parsedMessage(log, &m, &state, true, false, false)
@@ -264,7 +269,7 @@ func (Webmail) FromAddressSettingsSave(ctx context.Context, fas store.FromAddres
 // MessageFindMessageID looks up a message by Message-Id header, and returns the ID
 // of the message in storage. Used when opening a previously saved draft message
 // for editing again.
-// If no message is find, zero is returned, not an error.
+// If no message is found, zero is returned, not an error.
 func (Webmail) MessageFindMessageID(ctx context.Context, messageID string) (id int64) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	acc := reqInfo.Account
@@ -310,69 +315,7 @@ func (w Webmail) MessageCompose(ctx context.Context, m ComposeMessage, mailboxID
 
 	log.Debug("message compose")
 
-	// Prevent any accidental control characters, or attempts at getting bare \r or \n
-	// into messages.
-	for _, l := range [][]string{m.To, m.Cc, m.Bcc, {m.From, m.Subject, m.ReplyTo}} {
-		for _, s := range l {
-			for _, c := range s {
-				if c < 0x20 {
-					xcheckuserf(ctx, errors.New("control characters not allowed"), "checking header values")
-				}
-			}
-		}
-	}
-
-	fromAddr, err := parseAddress(m.From)
-	xcheckuserf(ctx, err, "parsing From address")
-
-	var replyTo *message.NameAddress
-	if m.ReplyTo != "" {
-		addr, err := parseAddress(m.ReplyTo)
-		xcheckuserf(ctx, err, "parsing Reply-To address")
-		replyTo = &addr
-	}
-
-	var recipients []smtp.Address
-
-	var toAddrs []message.NameAddress
-	for _, s := range m.To {
-		addr, err := parseAddress(s)
-		xcheckuserf(ctx, err, "parsing To address")
-		toAddrs = append(toAddrs, addr)
-		recipients = append(recipients, addr.Address)
-	}
-
-	var ccAddrs []message.NameAddress
-	for _, s := range m.Cc {
-		addr, err := parseAddress(s)
-		xcheckuserf(ctx, err, "parsing Cc address")
-		ccAddrs = append(ccAddrs, addr)
-		recipients = append(recipients, addr.Address)
-	}
-
-	var bccAddrs []message.NameAddress
-	for _, s := range m.Bcc {
-		addr, err := parseAddress(s)
-		xcheckuserf(ctx, err, "parsing Bcc address")
-		bccAddrs = append(bccAddrs, addr)
-		recipients = append(recipients, addr.Address)
-	}
-
-	// We only use smtputf8 if we have to, with a utf-8 localpart. For IDNA, we use ASCII domains.
-	smtputf8 := false
-	for _, a := range recipients {
-		if a.Localpart.IsInternational() {
-			smtputf8 = true
-			break
-		}
-	}
-	if !smtputf8 && fromAddr.Address.Localpart.IsInternational() {
-		// todo: may want to warn user that they should consider sending with a ascii-only localpart, in case receiver doesn't support smtputf8.
-		smtputf8 = true
-	}
-	if !smtputf8 && replyTo != nil && replyTo.Address.Localpart.IsInternational() {
-		smtputf8 = true
-	}
+	addrs := xcomposeAddrs(ctx, m.From, m.ReplyTo, m.To, m.Cc, m.Bcc, m.Subject)
 
 	// Create file to compose message into.
 	dataFile, err := store.CreateMessageTemp(log, "webmail-compose")
@@ -380,65 +323,21 @@ func (w Webmail) MessageCompose(ctx context.Context, m ComposeMessage, mailboxID
 	defer store.CloseRemoveTempFile(log, dataFile, "compose message")
 
 	// If writing to the message file fails, we abort immediately.
-	xc := message.NewComposer(dataFile, w.maxMessageSize, smtputf8)
-	defer func() {
-		x := recover()
-		if x == nil {
-			return
-		}
-		if err, ok := x.(error); ok && errors.Is(err, message.ErrMessageSize) {
-			xcheckuserf(ctx, err, "making message")
-		} else if ok && errors.Is(err, message.ErrCompose) {
-			xcheckf(ctx, err, "making message")
-		}
-		panic(x)
-	}()
+	xc := message.NewComposer(dataFile, w.maxMessageSize, addrs.smtputf8)
+	defer xcomposePanic(ctx)
 
 	// Outer message headers.
-	xc.HeaderAddrs("From", []message.NameAddress{fromAddr})
-	if replyTo != nil {
-		xc.HeaderAddrs("Reply-To", []message.NameAddress{*replyTo})
-	}
-	xc.HeaderAddrs("To", toAddrs)
-	xc.HeaderAddrs("Cc", ccAddrs)
-	xc.HeaderAddrs("Bcc", bccAddrs)
+	xc.HeaderAddrs("From", []message.NameAddress{addrs.from})
+	xc.HeaderAddrs("Reply-To", addrs.replyTo)
+	xc.HeaderAddrs("To", addrs.to)
+	xc.HeaderAddrs("Cc", addrs.cc)
+	xc.HeaderAddrs("Bcc", addrs.bcc)
 	if m.Subject != "" {
 		xc.Subject(m.Subject)
 	}
 
-	// Add In-Reply-To and References headers.
-	if m.ResponseMessageID > 0 {
-		xdbread(ctx, acc, func(tx *bstore.Tx) {
-			rm := xmessageID(ctx, tx, m.ResponseMessageID)
-			msgr := acc.MessageReader(rm)
-			defer func() {
-				err := msgr.Close()
-				log.Check(err, "closing message reader")
-			}()
-			rp, err := rm.LoadPart(msgr)
-			xcheckf(ctx, err, "load parsed message")
-			h, err := rp.Header()
-			xcheckf(ctx, err, "parsing header")
+	xresponseHeaders(ctx, log, acc, xc, m.ResponseMessageID)
 
-			if rp.Envelope == nil {
-				return
-			}
-
-			if rp.Envelope.MessageID != "" {
-				xc.Header("In-Reply-To", rp.Envelope.MessageID)
-			}
-			refs := h.Values("References")
-			if len(refs) == 0 && rp.Envelope.InReplyTo != "" {
-				refs = []string{rp.Envelope.InReplyTo}
-			}
-			if rp.Envelope.MessageID != "" {
-				refs = append(refs, rp.Envelope.MessageID)
-			}
-			if len(refs) > 0 {
-				xc.Header("References", strings.Join(refs, "\r\n\t"))
-			}
-		})
-	}
 	xc.Header("MIME-Version", "1.0")
 	textBody, ct, cte := xc.TextPart("plain", m.TextBody)
 	xc.Header("Content-Type", ct)
@@ -458,7 +357,7 @@ func (w Webmail) MessageCompose(ctx context.Context, m ComposeMessage, mailboxID
 			for _, id := range newIDs {
 				p := acc.MessagePath(id)
 				err := os.Remove(p)
-				log.Check(err, "removing added message aftr error", slog.String("path", p))
+				log.Check(err, "removing added message after error", slog.String("path", p))
 			}
 		}()
 
@@ -470,9 +369,9 @@ func (w Webmail) MessageCompose(ctx context.Context, m ComposeMessage, mailboxID
 				changes = append(changes, nchanges...)
 			}
 
-			mb, err := store.MailboxID(tx, mailboxID)
-			xcheckf(ctx, err, "looking up mailbox")
+			mb := xops.MailboxID(ctx, tx, mailboxID)
 
+			var err error
 			if modseq == 0 {
 				modseq, err = acc.NextModSeq(tx)
 				xcheckf(ctx, err, "next modseq")
@@ -495,7 +394,7 @@ func (w Webmail) MessageCompose(ctx context.Context, m ComposeMessage, mailboxID
 			newIDs = append(newIDs, nm.ID)
 
 			err = tx.Update(&mb)
-			xcheckf(ctx, err, "updating sent mailbox for counts")
+			xcheckf(ctx, err, "updating mailbox for counts")
 
 			changes = append(changes, nm.ChangeAddUID(mb), mb.ChangeCounts())
 		})
@@ -507,7 +406,7 @@ func (w Webmail) MessageCompose(ctx context.Context, m ComposeMessage, mailboxID
 	return nm.ID
 }
 
-// Attachment is a MIME part is an existing message that is not intended as
+// Attachment is a MIME part in an existing message that is not intended as
 // viewable text or HTML part.
 type Attachment struct {
 	Path []int // Indices into top-level message.Part.Parts.
@@ -572,45 +471,139 @@ func parseAddress(msghdr string) (message.NameAddress, error) {
 	return message.NameAddress{DisplayName: a.Name, Address: path}, nil
 }
 
-func xmailboxID(ctx context.Context, tx *bstore.Tx, mailboxID int64) store.Mailbox {
-	if mailboxID == 0 {
-		xcheckuserf(ctx, errors.New("invalid zero mailbox ID"), "getting mailbox")
+// composeAddresses has the parsed addresses for composing a message.
+type composeAddresses struct {
+	from       message.NameAddress
+	replyTo    []message.NameAddress // Zero or one.
+	to, cc     []message.NameAddress
+	bcc        []message.NameAddress
+	recipients []smtp.Address // To, Cc and Bcc.
+	smtputf8   bool           // Only if we have to, with a utf-8 localpart. For IDNA, we use ASCII domains.
+}
+
+// xcomposeAddrs parses the addresses of a message to compose. It checks them, and
+// other, also for use in headers, for control characters.
+func xcomposeAddrs(ctx context.Context, from, replyTo string, to, cc, bcc []string, other ...string) (r composeAddresses) {
+	// Prevent any accidental control characters, or attempts at getting bare \r or \n
+	// into messages.
+	for _, s := range slices.Concat(to, cc, bcc, []string{from, replyTo}, other) {
+		if strings.ContainsFunc(s, isControl) {
+			xcheckuserf(ctx, errors.New("control characters not allowed"), "checking header values")
+		}
 	}
-	mb, err := store.MailboxID(tx, mailboxID)
-	if err == bstore.ErrAbsent || err == store.ErrMailboxExpunged {
-		xcheckuserf(ctx, err, "getting mailbox")
+
+	xparse := func(name string, l []string) (addrs []message.NameAddress) {
+		for _, s := range l {
+			addr, err := parseAddress(s)
+			xcheckuserf(ctx, err, "parsing %s address", name)
+			addrs = append(addrs, addr)
+			// todo: may want to warn user that they should consider sending with a ascii-only localpart, in case receiver doesn't support smtputf8.
+			r.smtputf8 = r.smtputf8 || addr.Address.Localpart.IsInternational()
+		}
+		return addrs
 	}
-	xcheckf(ctx, err, "getting mailbox")
+	r.from = xparse("From", []string{from})[0]
+	if replyTo != "" {
+		r.replyTo = xparse("Reply-To", []string{replyTo})
+	}
+	r.to = xparse("To", to)
+	r.cc = xparse("Cc", cc)
+	r.bcc = xparse("Bcc", bcc)
+	for _, a := range slices.Concat(r.to, r.cc, r.bcc) {
+		r.recipients = append(r.recipients, a.Address)
+	}
+	return r
+}
+
+func isControl(c rune) bool {
+	return c < 0x20 || c == 0x7f
+}
+
+// xcomposePanic must be deferred, it turns the panics of a message.Composer into
+// API errors.
+func xcomposePanic(ctx context.Context) {
+	x := recover()
+	if x == nil {
+		return
+	}
+	if err, ok := x.(error); ok && errors.Is(err, message.ErrMessageSize) {
+		xcheckuserf(ctx, err, "making message")
+	} else if ok && errors.Is(err, message.ErrCompose) {
+		xcheckf(ctx, err, "making message")
+	}
+	panic(x)
+}
+
+// maxReferences is the number of message-ids in the References header of a reply.
+const maxReferences = 100
+
+// xresponseHeaders adds In-Reply-To and References headers for a reply to, or
+// forward of, a message. If messageID is 0, nothing is added.
+func xresponseHeaders(ctx context.Context, log mlog.Log, acc *store.Account, xc *message.Composer, messageID int64) {
+	if messageID <= 0 {
+		return
+	}
+	xdbread(ctx, acc, func(tx *bstore.Tx) {
+		rm := xops.MessageID(ctx, tx, messageID)
+		msgr := acc.MessageReader(rm)
+		defer func() {
+			err := msgr.Close()
+			log.Check(err, "closing message reader")
+		}()
+		rp, err := rm.LoadPart(msgr)
+		xcheckf(ctx, err, "load parsed message")
+		h, err := rp.Header()
+		xcheckf(ctx, err, "parsing header")
+
+		if rp.Envelope == nil {
+			return
+		}
+
+		msgID := messageIDs(rp.Envelope.MessageID)
+		if len(msgID) > 0 {
+			xc.Header("In-Reply-To", msgID[0])
+		}
+		refs := messageIDs(h.Values("References")...)
+		if len(refs) == 0 {
+			refs = messageIDs(rp.Envelope.InReplyTo)
+		}
+		refs = append(refs, msgID[:min(len(msgID), 1)]...)
+		refs = refs[max(0, len(refs)-maxReferences):]
+		if len(refs) > 0 {
+			xc.Header("References", strings.Join(refs, "\r\n\t"))
+		}
+	})
+}
+
+// messageIDs returns the message-ids in the header values of a received message, for
+// use in the headers of a reply: only those that fit on a line and without
+// control characters, as the sender chose them.
+func messageIDs(values ...string) (l []string) {
+	for _, v := range values {
+		for _, s := range strings.Fields(strings.ReplaceAll(v, "><", "> <")) {
+			// Lines have at most 998 bytes, including the header name.
+			if len(s) <= 900 && strings.HasPrefix(s, "<") && strings.HasSuffix(s, ">") && !strings.ContainsFunc(s, isControl) {
+				l = append(l, s)
+			}
+		}
+	}
+	return l
+}
+
+// xspecialUse returns the mailbox with the special use, "Archive" or "Sent". If there
+// is none, the zero mailbox is returned, or if required, an error raised.
+func xspecialUse(ctx context.Context, tx *bstore.Tx, use string, required bool) store.Mailbox {
+	mb, err := bstore.QueryTx[store.Mailbox](tx).FilterEqual("Expunged", false).FilterEqual(use, true).Get()
+	if err == bstore.ErrAbsent && !required {
+		return store.Mailbox{}
+	} else if err == bstore.ErrAbsent {
+		xcheckuserf(ctx, errors.New("not configured"), "looking up designated %s mailbox", strings.ToLower(use))
+	}
+	xcheckf(ctx, err, "looking up designated %s mailbox", strings.ToLower(use))
 	return mb
 }
 
-// xmessageID returns a non-expunged message or panics with a sherpa error.
-func xmessageID(ctx context.Context, tx *bstore.Tx, messageID int64) store.Message {
-	if messageID == 0 {
-		xcheckuserf(ctx, errors.New("invalid zero message id"), "getting message")
-	}
-	m := store.Message{ID: messageID}
-	err := tx.Get(&m)
-	if err == bstore.ErrAbsent {
-		xcheckuserf(ctx, errors.New("message does not exist"), "getting message")
-	} else if err == nil && m.Expunged {
-		xcheckuserf(ctx, errors.New("message was removed"), "getting message")
-	}
-	xcheckf(ctx, err, "getting message")
-	return m
-}
-
-func xrandomID(ctx context.Context, n int) string {
-	return base64.RawURLEncoding.EncodeToString(xrandom(ctx, n))
-}
-
-func xrandom(ctx context.Context, n int) []byte {
-	buf := make([]byte, n)
-	cryptorand.Read(buf)
-	return buf
-}
-
-// MessageSubmit sends a message by submitting it the outgoing email queue. The
+// MessageSubmit sends a message by submitting it to the outgoing email queue. The
 // message is sent to all addresses listed in the To, Cc and Bcc addresses, without
 // Bcc message header.
 //
@@ -628,53 +621,8 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 
 	// todo: consider making this an HTTP POST, so we can upload as regular form, which is probably more efficient for encoding for the client and we can stream the data in. also not unlike the webapi Submit method.
 
-	// Prevent any accidental control characters, or attempts at getting bare \r or \n
-	// into messages.
-	for _, l := range [][]string{m.To, m.Cc, m.Bcc, {m.From, m.Subject, m.ReplyTo, m.UserAgent}} {
-		for _, s := range l {
-			for _, c := range s {
-				if c < 0x20 {
-					xcheckuserf(ctx, errors.New("control characters not allowed"), "checking header values")
-				}
-			}
-		}
-	}
-
-	fromAddr, err := parseAddress(m.From)
-	xcheckuserf(ctx, err, "parsing From address")
-
-	var replyTo *message.NameAddress
-	if m.ReplyTo != "" {
-		a, err := parseAddress(m.ReplyTo)
-		xcheckuserf(ctx, err, "parsing Reply-To address")
-		replyTo = &a
-	}
-
-	var recipients []smtp.Address
-
-	var toAddrs []message.NameAddress
-	for _, s := range m.To {
-		addr, err := parseAddress(s)
-		xcheckuserf(ctx, err, "parsing To address")
-		toAddrs = append(toAddrs, addr)
-		recipients = append(recipients, addr.Address)
-	}
-
-	var ccAddrs []message.NameAddress
-	for _, s := range m.Cc {
-		addr, err := parseAddress(s)
-		xcheckuserf(ctx, err, "parsing Cc address")
-		ccAddrs = append(ccAddrs, addr)
-		recipients = append(recipients, addr.Address)
-	}
-
-	var bccAddrs []message.NameAddress
-	for _, s := range m.Bcc {
-		addr, err := parseAddress(s)
-		xcheckuserf(ctx, err, "parsing Bcc address")
-		bccAddrs = append(bccAddrs, addr)
-		recipients = append(recipients, addr.Address)
-	}
+	addrs := xcomposeAddrs(ctx, m.From, m.ReplyTo, m.To, m.Cc, m.Bcc, m.Subject, m.UserAgent)
+	fromAddr, recipients, smtputf8 := addrs.from, addrs.recipients, addrs.smtputf8
 
 	// Check if from address is allowed for account.
 	if ok, disabled := mox.AllowMsgFrom(reqInfo.Account.Name, fromAddr.Address); disabled {
@@ -689,58 +637,14 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 		xcheckuserf(ctx, errors.New("no recipients"), "composing message")
 	}
 
-	// Check outgoing message rate limit.
-	xdbread(ctx, acc, func(tx *bstore.Tx) {
-		rcpts := make([]smtp.Path, len(recipients))
-		for i, r := range recipients {
-			rcpts[i] = smtp.Path{Localpart: r.Localpart, IPDomain: dns.IPDomain{Domain: r.Domain}}
-		}
-		msglimit, rcptlimit, err := acc.SendLimitReached(tx, rcpts)
-		if msglimit >= 0 {
-			metricSubmission.WithLabelValues("messagelimiterror").Inc()
-			xcheckuserf(ctx, errors.New("message limit reached"), "checking outgoing rate")
-		} else if rcptlimit >= 0 {
-			metricSubmission.WithLabelValues("recipientlimiterror").Inc()
-			xcheckuserf(ctx, errors.New("recipient limit reached"), "checking outgoing rate")
-		}
-		xcheckf(ctx, err, "checking send limit")
-	})
-
-	// We only use smtputf8 if we have to, with a utf-8 localpart. For IDNA, we use ASCII domains.
-	smtputf8 := false
-	for _, a := range recipients {
-		if a.Localpart.IsInternational() {
-			smtputf8 = true
-			break
-		}
-	}
-	if !smtputf8 && fromAddr.Address.Localpart.IsInternational() {
-		// todo: may want to warn user that they should consider sending with a ascii-only localpart, in case receiver doesn't support smtputf8.
-		smtputf8 = true
-	}
-	if !smtputf8 && replyTo != nil && replyTo.Address.Localpart.IsInternational() {
-		smtputf8 = true
-	}
-
 	// Create file to compose message into.
 	dataFile, err := store.CreateMessageTemp(log, "webmail-submit")
 	xcheckf(ctx, err, "creating temporary file for message")
 	defer store.CloseRemoveTempFile(log, dataFile, "message to submit")
 
 	// If writing to the message file fails, we abort immediately.
-	xc := message.NewComposer(dataFile, w.maxMessageSize, smtputf8)
-	defer func() {
-		x := recover()
-		if x == nil {
-			return
-		}
-		if err, ok := x.(error); ok && errors.Is(err, message.ErrMessageSize) {
-			xcheckuserf(ctx, err, "making message")
-		} else if ok && errors.Is(err, message.ErrCompose) {
-			xcheckf(ctx, err, "making message")
-		}
-		panic(x)
-	}()
+	xc := message.NewComposer(dataFile, w.maxMessageSize, addrs.smtputf8)
+	defer xcomposePanic(ctx)
 
 	// todo spec: can we add an Authentication-Results header that indicates this is an authenticated message? the "auth" method is for SMTP AUTH, which this isn't. ../rfc/8601 https://www.iana.org/assignments/email-auth/email-auth.xhtml
 
@@ -765,12 +669,10 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 	}
 
 	// Outer message headers.
-	xc.HeaderAddrs("From", []message.NameAddress{fromAddr})
-	if replyTo != nil {
-		xc.HeaderAddrs("Reply-To", []message.NameAddress{*replyTo})
-	}
-	xc.HeaderAddrs("To", toAddrs)
-	xc.HeaderAddrs("Cc", ccAddrs)
+	xc.HeaderAddrs("From", []message.NameAddress{addrs.from})
+	xc.HeaderAddrs("Reply-To", addrs.replyTo)
+	xc.HeaderAddrs("To", addrs.to)
+	xc.HeaderAddrs("Cc", addrs.cc)
 	// We prepend Bcc headers to the message when adding to the Sent mailbox.
 	if m.Subject != "" {
 		xc.Subject(m.Subject)
@@ -779,39 +681,8 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 	messageID := fmt.Sprintf("<%s>", mox.MessageIDGen(smtputf8))
 	xc.Header("Message-Id", messageID)
 	xc.Header("Date", time.Now().Format(message.RFC5322Z))
-	// Add In-Reply-To and References headers.
-	if m.ResponseMessageID > 0 {
-		xdbread(ctx, acc, func(tx *bstore.Tx) {
-			rm := xmessageID(ctx, tx, m.ResponseMessageID)
-			msgr := acc.MessageReader(rm)
-			defer func() {
-				err := msgr.Close()
-				log.Check(err, "closing message reader")
-			}()
-			rp, err := rm.LoadPart(msgr)
-			xcheckf(ctx, err, "load parsed message")
-			h, err := rp.Header()
-			xcheckf(ctx, err, "parsing header")
+	xresponseHeaders(ctx, log, acc, xc, m.ResponseMessageID)
 
-			if rp.Envelope == nil {
-				return
-			}
-
-			if rp.Envelope.MessageID != "" {
-				xc.Header("In-Reply-To", rp.Envelope.MessageID)
-			}
-			refs := h.Values("References")
-			if len(refs) == 0 && rp.Envelope.InReplyTo != "" {
-				refs = []string{rp.Envelope.InReplyTo}
-			}
-			if rp.Envelope.MessageID != "" {
-				refs = append(refs, rp.Envelope.MessageID)
-			}
-			if len(refs) > 0 {
-				xc.Header("References", strings.Join(refs, "\r\n\t"))
-			}
-		})
-	}
 	if m.UserAgent != "" {
 		xc.Header("User-Agent", m.UserAgent)
 	}
@@ -835,7 +706,13 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 		_, err = textp.Write(textBody)
 		xcheckf(ctx, err, "writing text part")
 
-		xaddPart := func(ct, filename string) io.Writer {
+		// An invalid content-type, from the browser or forwarded message, would make for an
+		// empty header.
+		xaddPart := func(ct string, params map[string]string, filename string) io.Writer {
+			params["name"] = filename
+			if ct = mime.FormatMediaType(ct, params); ct == "" {
+				ct = mime.FormatMediaType("application/octet-stream", map[string]string{"name": filename})
+			}
 			ahdr := textproto.MIMEHeader{}
 			cd := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
 
@@ -847,8 +724,8 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 			return ap
 		}
 
-		xaddAttachmentBase64 := func(ct, filename string, base64Data []byte) {
-			ap := xaddPart(ct, filename)
+		xaddAttachmentBase64 := func(ct string, params map[string]string, filename string, base64Data []byte) {
+			ap := xaddPart(ct, params, filename)
 
 			for len(base64Data) > 0 {
 				line := base64Data
@@ -861,8 +738,8 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 			}
 		}
 
-		xaddAttachment := func(ct, filename string, r io.Reader) {
-			ap := xaddPart(ct, filename)
+		xaddAttachment := func(ct string, params map[string]string, filename string, r io.Reader) {
+			ap := xaddPart(ct, params, filename)
 			wc := moxio.Base64Writer(ap)
 			_, err := io.Copy(wc, r)
 			xcheckf(ctx, err, "adding attachment")
@@ -885,27 +762,25 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 			}
 			ct := strings.TrimSuffix(t[0], "base64")
 			ct = strings.TrimSuffix(ct, ";")
-			if ct == "" {
-				ct = "application/octet-stream"
+			ct, params, err := mime.ParseMediaType(ct)
+			if err != nil {
+				ct, params = "application/octet-stream", map[string]string{}
 			}
 			filename := a.Filename
 			if filename == "" {
 				filename = "unnamed.bin"
 			}
-			params := map[string]string{"name": filename}
-			ct = mime.FormatMediaType(ct, params)
-
 			// Ensure base64 is valid, then we'll write the original string.
-			_, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(t[1])))
+			_, err = io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(t[1])))
 			xcheckuserf(ctx, err, "parsing attachment as base64")
 
-			xaddAttachmentBase64(ct, filename, []byte(t[1]))
+			xaddAttachmentBase64(ct, params, filename, []byte(t[1]))
 		}
 
 		if len(m.ForwardAttachments.Paths) > 0 {
 			acc.WithRLock(func() {
 				xdbread(ctx, acc, func(tx *bstore.Tx) {
-					fm := xmessageID(ctx, tx, m.ForwardAttachments.MessageID)
+					fm := xops.MessageID(ctx, tx, m.ForwardAttachments.MessageID)
 					msgr := acc.MessageReader(fm)
 					defer func() {
 						err := msgr.Close()
@@ -924,22 +799,16 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 							ap = ap.Parts[xp]
 						}
 
-						_, filename, err := ap.DispositionFilename()
-						if err != nil && errors.Is(err, message.ErrParamEncoding) {
-							log.Debugx("parsing disposition/filename", err)
-						} else {
-							xcheckf(ctx, err, "reading disposition")
-						}
+						_, filename := attachment(log, ap)
 						if filename == "" {
 							filename = "unnamed.bin"
 						}
-						params := map[string]string{"name": filename}
+						params := map[string]string{}
 						if pcharset := ap.ContentTypeParams["charset"]; pcharset != "" {
 							params["charset"] = pcharset
 						}
 						ct := strings.ToLower(ap.MediaType + "/" + ap.MediaSubType)
-						ct = mime.FormatMediaType(ct, params)
-						xaddAttachment(ct, filename, ap.Reader())
+						xaddAttachment(ct, params, filename, ap.Reader())
 					}
 				})
 			})
@@ -994,7 +863,9 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 		fp := fromPath
 		var fromID string
 		if useFromID {
-			fromID = xrandomID(ctx, 16)
+			var fromIDBuf [16]byte
+			cryptorand.Read(fromIDBuf[:])
+			fromID = base64.RawURLEncoding.EncodeToString(fromIDBuf[:])
 			fp.Localpart = smtp.Localpart(localpartBase + fromIDSep + fromID)
 		}
 
@@ -1026,6 +897,54 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 		// no qm.Extra from webmail
 		qml[i] = qm
 	}
+
+	// If there were bcc headers, prepend those to the stored message only, before the
+	// DKIM signature. The DKIM-signature oversigns the bcc header, so this stored
+	// message won't validate with DKIM anymore, which is fine.
+	sentPrefix := msgPrefix
+	if len(addrs.bcc) > 0 {
+		var sb strings.Builder
+		xbcc := message.NewComposer(&sb, w.maxMessageSize, smtputf8)
+		xbcc.HeaderAddrs("Bcc", addrs.bcc)
+		xbcc.Flush()
+		sentPrefix = sb.String() + msgPrefix
+	}
+	sentSize := int64(len(sentPrefix)) + xc.Size
+
+	// Check what comes after queueing: an error there was shown as a failure to send,
+	// inviting the user to send the message again.
+	xdbread(ctx, acc, func(tx *bstore.Tx) {
+		if m.ArchiveThread && m.ResponseMessageID > 0 {
+			xspecialUse(ctx, tx, "Archive", true)
+		}
+		if mb := xspecialUse(ctx, tx, "Sent", false); mb.ID != 0 {
+			ok, maxSize, err := acc.CanAddMessageSize(tx, sentSize)
+			xcheckf(ctx, err, "checking quota")
+			if !ok {
+				xcheckuserf(ctx, fmt.Errorf("%w: max size %d bytes", store.ErrOverQuota, maxSize), "checking quota for copy in Sent mailbox, message not sent")
+			}
+		}
+	})
+
+	// Check and record the outgoing message rate limit.
+	var msglimit, rcptlimit int
+	xdbwrite(ctx, acc, func(tx *bstore.Tx) {
+		rcpts := make([]smtp.Path, len(recipients))
+		for i, r := range recipients {
+			rcpts[i] = smtp.Path{Localpart: r.Localpart, IPDomain: dns.IPDomain{Domain: r.Domain}}
+		}
+		var err error
+		msglimit, rcptlimit, err = acc.SendLimitAdd(tx, rcpts)
+		xcheckf(ctx, err, "checking send limit")
+	})
+	if msglimit >= 0 {
+		metricSubmission.WithLabelValues("messagelimiterror").Inc()
+		xcheckuserf(ctx, errors.New("message limit reached"), "checking outgoing rate")
+	} else if rcptlimit >= 0 {
+		metricSubmission.WithLabelValues("recipientlimiterror").Inc()
+		xcheckuserf(ctx, errors.New("recipient limit reached"), "checking outgoing rate")
+	}
+
 	err = queue.Add(ctx, log, reqInfo.Account.Name, dataFile, qml...)
 	if err != nil {
 		metricSubmission.WithLabelValues("queueerror").Inc()
@@ -1065,13 +984,23 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 		}()
 
 		xdbwrite(ctx, acc, func(tx *bstore.Tx) {
-			if m.DraftMessageID > 0 {
+			// Removed in the mean time, e.g. in another window, is fine: the message is sent.
+			exists := func(id int64) bool {
+				em := store.Message{ID: id}
+				err := tx.Get(&em)
+				if err == bstore.ErrAbsent {
+					return false
+				}
+				xcheckf(ctx, err, "get message")
+				return !em.Expunged
+			}
+			if m.DraftMessageID > 0 && exists(m.DraftMessageID) {
 				nchanges := xops.MessageDeleteTx(ctx, log, tx, acc, []int64{m.DraftMessageID}, &modseq)
 				changes = append(changes, nchanges...)
 			}
 
-			if m.ResponseMessageID > 0 {
-				rm := xmessageID(ctx, tx, m.ResponseMessageID)
+			if m.ResponseMessageID > 0 && exists(m.ResponseMessageID) {
+				rm := xops.MessageID(ctx, tx, m.ResponseMessageID)
 				oflags := rm.Flags
 				if m.IsForward {
 					rm.Forwarded = true
@@ -1109,17 +1038,13 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 				// Move messages from this thread still in this mailbox to the designated Archive
 				// mailbox.
 				if m.ArchiveThread {
-					mbArchive, err := bstore.QueryTx[store.Mailbox](tx).FilterEqual("Expunged", false).FilterEqual("Archive", true).Get()
-					if err == bstore.ErrAbsent || err == store.ErrMailboxExpunged {
-						xcheckuserf(ctx, errors.New("not configured"), "looking up designated archive mailbox")
-					}
-					xcheckf(ctx, err, "looking up designated archive mailbox")
+					mbArchive := xspecialUse(ctx, tx, "Archive", true)
 
 					var msgIDs []int64
 					q := bstore.QueryTx[store.Message](tx)
 					q.FilterNonzero(store.Message{ThreadID: rm.ThreadID, MailboxID: m.ArchiveReferenceMailboxID})
 					q.FilterEqual("Expunged", false)
-					err = q.IDs(&msgIDs)
+					err := q.IDs(&msgIDs)
 					xcheckf(ctx, err, "listing messages in thread to archive")
 					if len(msgIDs) > 0 {
 						ids, nchanges, learns := xops.MessageMoveTx(ctx, log, acc, tx, msgIDs, mbArchive, &modseq, true)
@@ -1130,27 +1055,15 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 				}
 			}
 
-			sentmb, err := bstore.QueryTx[store.Mailbox](tx).FilterEqual("Expunged", false).FilterEqual("Sent", true).Get()
-			if err == bstore.ErrAbsent || err == store.ErrMailboxExpunged {
+			sentmb := xspecialUse(ctx, tx, "Sent", false)
+			if sentmb.ID == 0 {
 				// There is no mailbox designated as Sent mailbox, so we're done.
 				return
 			}
-			xcheckf(ctx, err, "message submitted to queue, adding to Sent mailbox")
 
 			if modseq == 0 {
 				modseq, err = acc.NextModSeq(tx)
 				xcheckf(ctx, err, "next modseq")
-			}
-
-			// If there were bcc headers, prepend those to the stored message only, before the
-			// DKIM signature. The DKIM-signature oversigns the bcc header, so this stored
-			// message won't validate with DKIM anymore, which is fine.
-			if len(bccAddrs) > 0 {
-				var sb strings.Builder
-				xbcc := message.NewComposer(&sb, 100*1024, smtputf8)
-				xbcc.HeaderAddrs("Bcc", bccAddrs)
-				xbcc.Flush()
-				msgPrefix = sb.String() + msgPrefix
 			}
 
 			sentm := store.Message{
@@ -1159,14 +1072,12 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 				MailboxID:     sentmb.ID,
 				MailboxOrigID: sentmb.ID,
 				Flags:         store.Flags{Notjunk: true, Seen: true},
-				Size:          int64(len(msgPrefix)) + xc.Size,
-				MsgPrefix:     []byte(msgPrefix),
+				Size:          sentSize,
+				MsgPrefix:     []byte(sentPrefix),
 			}
 
 			err = acc.MessageAdd(log, tx, &sentmb, &sentm, dataFile, store.AddOpts{})
-			if err != nil && errors.Is(err, store.ErrOverQuota) {
-				xcheckuserf(ctx, err, "checking quota")
-			} else if err != nil {
+			if err != nil {
 				metricSubmission.WithLabelValues("storesenterror").Inc()
 				metricked = true
 			}
@@ -1278,7 +1189,7 @@ func (Webmail) MailboxDelete(ctx context.Context, mailboxID int64) {
 		var changes []store.Change
 
 		xdbwrite(ctx, acc, func(tx *bstore.Tx) {
-			mb := xmailboxID(ctx, tx, mailboxID)
+			mb := xops.MailboxID(ctx, tx, mailboxID)
 			if mb.Name == "Inbox" {
 				// Inbox is special in IMAP and cannot be removed.
 				xcheckuserf(ctx, errors.New("cannot remove special Inbox"), "checking mailbox")
@@ -1308,7 +1219,7 @@ func (Webmail) MailboxEmpty(ctx context.Context, mailboxID int64) {
 		var changes []store.Change
 
 		xdbwrite(ctx, acc, func(tx *bstore.Tx) {
-			mb := xmailboxID(ctx, tx, mailboxID)
+			mb := xops.MailboxID(ctx, tx, mailboxID)
 
 			qm := bstore.QueryTx[store.Message](tx)
 			qm.FilterNonzero(store.Message{MailboxID: mb.ID})
@@ -1352,7 +1263,7 @@ func (Webmail) MailboxRename(ctx context.Context, mailboxID int64, newName strin
 		var changes []store.Change
 
 		xdbwrite(ctx, acc, func(tx *bstore.Tx) {
-			mbsrc := xmailboxID(ctx, tx, mailboxID)
+			mbsrc := xops.MailboxID(ctx, tx, mailboxID)
 			var err error
 			var isInbox, alreadyExists bool
 			var modseq store.ModSeq
@@ -1492,7 +1403,7 @@ func (Webmail) MailboxSetSpecialUse(ctx context.Context, mb store.Mailbox) {
 		var changes []store.Change
 
 		xdbwrite(ctx, acc, func(tx *bstore.Tx) {
-			xmb := xmailboxID(ctx, tx, mb.ID)
+			xmb := xops.MailboxID(ctx, tx, mb.ID)
 
 			modseq, err := acc.NextModSeq(tx)
 			xcheckf(ctx, err, "get next modseq")
@@ -1506,6 +1417,7 @@ func (Webmail) MailboxSetSpecialUse(ctx context.Context, mb store.Mailbox) {
 				var ombl []store.Mailbox
 				q := bstore.QueryTx[store.Mailbox](tx)
 				q.FilterNotEqual("ID", mb.ID)
+				q.FilterEqual("Expunged", false)
 				q.FilterEqual(specialUse, true)
 				q.Gather(&ombl)
 				_, err := q.UpdateFields(map[string]any{specialUse: false, "ModSeq": modseq})
@@ -1532,6 +1444,31 @@ func (Webmail) MailboxSetSpecialUse(ctx context.Context, mb store.Mailbox) {
 	})
 }
 
+// xthreadChildren returns a query for the messages and all their children.
+func xthreadChildren(ctx context.Context, tx *bstore.Tx, messageIDs []int64) *bstore.Query[store.Message] {
+	threadIDs := map[int64]struct{}{}
+	msgIDs := map[int64]struct{}{}
+	for _, id := range messageIDs {
+		m := xops.MessageID(ctx, tx, id)
+		threadIDs[m.ThreadID] = struct{}{}
+		msgIDs[id] = struct{}{}
+	}
+
+	q := bstore.QueryTx[store.Message](tx)
+	q.FilterEqual("Expunged", false)
+	q.FilterEqual("ThreadID", slicesAny(slices.Sorted(maps.Keys(threadIDs)))...)
+	q.FilterFn(func(tm store.Message) bool {
+		if _, ok := msgIDs[tm.ID]; ok {
+			return true
+		}
+		return slices.ContainsFunc(tm.ThreadParentIDs, func(id int64) bool {
+			_, ok := msgIDs[id]
+			return ok
+		})
+	})
+	return q
+}
+
 // ThreadCollapse saves the ThreadCollapse field for the messages and its
 // children. The messageIDs are typically thread roots. But not all roots
 // (without parent) of a thread need to have the same collapsed state.
@@ -1546,35 +1483,9 @@ func (Webmail) ThreadCollapse(ctx context.Context, messageIDs []int64, collapse 
 	acc.WithWLock(func() {
 		changes := make([]store.Change, 0, len(messageIDs))
 		xdbwrite(ctx, acc, func(tx *bstore.Tx) {
-			// Gather ThreadIDs to list all potential messages, for a way to get all potential
-			// (child) messages. Further refined in FilterFn.
-			threadIDs := map[int64]struct{}{}
-			msgIDs := map[int64]struct{}{}
-			for _, id := range messageIDs {
-				m := store.Message{ID: id}
-				err := tx.Get(&m)
-				if err == bstore.ErrAbsent || err == nil && m.Expunged {
-					xcheckuserf(ctx, bstore.ErrAbsent, "get message")
-				}
-				xcheckf(ctx, err, "get message")
-				threadIDs[m.ThreadID] = struct{}{}
-				msgIDs[id] = struct{}{}
-			}
-
 			var updated []store.Message
-			q := bstore.QueryTx[store.Message](tx)
-			q.FilterEqual("Expunged", false)
-			q.FilterEqual("ThreadID", slicesAny(slices.Sorted(maps.Keys(threadIDs)))...)
+			q := xthreadChildren(ctx, tx, messageIDs)
 			q.FilterNotEqual("ThreadCollapsed", collapse)
-			q.FilterFn(func(tm store.Message) bool {
-				for _, id := range tm.ThreadParentIDs {
-					if _, ok := msgIDs[id]; ok {
-						return true
-					}
-				}
-				_, ok := msgIDs[tm.ID]
-				return ok
-			})
 			q.Gather(&updated)
 			q.SortAsc("ID") // Consistent order for testing.
 			_, err := q.UpdateFields(map[string]any{"ThreadCollapsed": collapse})
@@ -1601,35 +1512,10 @@ func (Webmail) ThreadMute(ctx context.Context, messageIDs []int64, mute bool) {
 	acc.WithWLock(func() {
 		changes := make([]store.Change, 0, len(messageIDs))
 		xdbwrite(ctx, acc, func(tx *bstore.Tx) {
-			threadIDs := map[int64]struct{}{}
-			msgIDs := map[int64]struct{}{}
-			for _, id := range messageIDs {
-				m := store.Message{ID: id}
-				err := tx.Get(&m)
-				if err == bstore.ErrAbsent || err == nil && m.Expunged {
-					xcheckuserf(ctx, bstore.ErrAbsent, "get message")
-				}
-				xcheckf(ctx, err, "get message")
-				threadIDs[m.ThreadID] = struct{}{}
-				msgIDs[id] = struct{}{}
-			}
-
 			var updated []store.Message
-
-			q := bstore.QueryTx[store.Message](tx)
-			q.FilterEqual("Expunged", false)
-			q.FilterEqual("ThreadID", slicesAny(slices.Sorted(maps.Keys(threadIDs)))...)
+			q := xthreadChildren(ctx, tx, messageIDs)
 			q.FilterFn(func(tm store.Message) bool {
-				if tm.ThreadMuted == mute && (!mute || tm.ThreadCollapsed) {
-					return false
-				}
-				for _, id := range tm.ThreadParentIDs {
-					if _, ok := msgIDs[id]; ok {
-						return true
-					}
-				}
-				_, ok := msgIDs[tm.ID]
-				return ok
+				return tm.ThreadMuted != mute || mute && !tm.ThreadCollapsed
 			})
 			q.Gather(&updated)
 			fields := map[string]any{"ThreadMuted": mute}
@@ -1668,8 +1554,9 @@ type RecipientSecurity struct {
 	// attempted yet.
 	STARTTLS SecurityResult
 
-	// Whether we have a stored enforced MTA-STS policy, or domain has MTA-STS DNS
-	// record.
+	// Whether we have a stored enforced MTA-STS policy, stored when delivering to
+	// the domain. Will be "unknown" if the domain has an MTA-STS DNS record but no
+	// delivery has fetched its policy yet.
 	MTASTS SecurityResult
 
 	// Whether MX lookup response was DNSSEC-signed.
@@ -1733,12 +1620,19 @@ func recipientSecurity(ctx context.Context, log mlog.Log, resolver dns.Resolver,
 		defer logPanic(ctx)
 		defer wg.Done()
 
-		policy, _, _, err := mtastsdb.Get(ctx, log.Logger, resolver, addr.Domain)
-		if policy != nil && policy.Mode == mtasts.ModeEnforce {
+		// The policy only as deliveries stored it, and the DNS record: fetching the
+		// policy for each address typed stored one for each domain, kept 180 days
+		// and refreshed daily.
+		pr, err := mtastsdb.Cached(ctx, addr.Domain)
+		if err != nil {
+			rs.MTASTS = SecurityResultError
+		} else if pr != nil && !pr.Backoff && pr.Mode == mtasts.ModeEnforce {
 			rs.MTASTS = SecurityResultYes
-		} else if err == nil {
+		} else if pr != nil {
 			rs.MTASTS = SecurityResultNo
-		} else {
+		} else if _, _, err := mtasts.LookupRecord(ctx, log.Logger, resolver, addr.Domain); errors.Is(err, mtasts.ErrNoRecord) {
+			rs.MTASTS = SecurityResultNo
+		} else if err != nil {
 			rs.MTASTS = SecurityResultError
 		}
 	}()
@@ -1846,15 +1740,19 @@ func (Webmail) SettingsSave(ctx context.Context, settings store.Settings) {
 	xcheckf(ctx, err, "save settings")
 }
 
+// RulesetSuggestMove returns a ruleset to suggest to the user after moving a message
+// out of or into the default mailbox: to add for delivering similar messages to
+// the destination mailbox, or to remove if isRemove is set. The ruleset is nil if
+// there is nothing to suggest.
 func (Webmail) RulesetSuggestMove(ctx context.Context, msgID, mbSrcID, mbDstID int64) (listID string, msgFrom string, isRemove bool, rcptTo string, ruleset *config.Ruleset) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	acc := reqInfo.Account
 	log := reqInfo.Log
 
 	xdbread(ctx, acc, func(tx *bstore.Tx) {
-		m := xmessageID(ctx, tx, msgID)
-		mbSrc := xmailboxID(ctx, tx, mbSrcID)
-		mbDst := xmailboxID(ctx, tx, mbDstID)
+		m := xops.MessageID(ctx, tx, msgID)
+		mbSrc := xops.MailboxID(ctx, tx, mbSrcID)
+		mbDst := xops.MailboxID(ctx, tx, mbDstID)
 
 		if m.RcptToLocalpart == "" && m.RcptToDomain == "" {
 			return
@@ -1873,7 +1771,7 @@ func (Webmail) RulesetSuggestMove(ctx context.Context, msgID, mbSrcID, mbDstID i
 			return
 		}
 
-		// Check if we have a previous answer "No" answer for moving from/to mailbox.
+		// Check if we have a previous "No" answer for moving from/to mailbox.
 		exists, err := bstore.QueryTx[store.RulesetNoMailbox](tx).FilterNonzero(store.RulesetNoMailbox{MailboxID: mbSrcID}).FilterEqual("ToMailbox", false).Exists()
 		xcheckf(ctx, err, "looking up previous response for source mailbox")
 		if exists {
@@ -1886,7 +1784,7 @@ func (Webmail) RulesetSuggestMove(ctx context.Context, msgID, mbSrcID, mbDstID i
 		}
 
 		// Parse message for List-Id header.
-		state := msgState{acc: acc}
+		state := msgState{acc: acc, log: log}
 		defer state.clear()
 		pm, err := parsedMessage(log, &m, &state, true, false, false)
 		xcheckf(ctx, err, "parsing message")
@@ -1924,7 +1822,7 @@ func (Webmail) RulesetSuggestMove(ctx context.Context, msgID, mbSrcID, mbDstID i
 			// are subscribed to, and take advantage of any reduced junk filtering.
 			listIDDomStr := listIDDom.Name()
 
-			doms := m.DKIMDomains
+			doms := slices.Clone(m.DKIMDomains)
 			if m.MailFromValidated {
 				doms = append(doms, m.MailFromDomain)
 			}
@@ -2024,6 +1922,7 @@ func parseListID(s string) (listID string, dom dns.Domain) {
 	return s, dom
 }
 
+// RulesetAdd adds a ruleset to the destination address rcptTo of the account.
 func (Webmail) RulesetAdd(ctx context.Context, rcptTo string, ruleset config.Ruleset) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 
@@ -2034,15 +1933,13 @@ func (Webmail) RulesetAdd(ctx context.Context, rcptTo string, ruleset config.Rul
 			xcheckuserf(ctx, errors.New("destination address not found in account (hint: if this is a catchall address, configure the address explicitly to configure rulesets)"), "looking up address")
 		}
 
-		nd := map[string]config.Destination{}
-		maps.Copy(nd, acc.Destinations)
-		dest.Rulesets = append(slices.Clone(dest.Rulesets), ruleset)
-		nd[rcptTo] = dest
-		acc.Destinations = nd
+		dest.Rulesets = append(dest.Rulesets, ruleset)
+		acc.Destinations[rcptTo] = dest
 	})
 	xcheckf(ctx, err, "saving account with new ruleset")
 }
 
+// RulesetRemove removes a ruleset from the destination address rcptTo of the account.
 func (Webmail) RulesetRemove(ctx context.Context, rcptTo string, ruleset config.Ruleset) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 
@@ -2052,8 +1949,6 @@ func (Webmail) RulesetRemove(ctx context.Context, rcptTo string, ruleset config.
 			xcheckuserf(ctx, errors.New("destination address not found in account"), "looking up address")
 		}
 
-		nd := map[string]config.Destination{}
-		maps.Copy(nd, acc.Destinations)
 		var l []config.Ruleset
 		skipped := 0
 		for _, rs := range dest.Rulesets {
@@ -2067,12 +1962,13 @@ func (Webmail) RulesetRemove(ctx context.Context, rcptTo string, ruleset config.
 			xcheckuserf(ctx, fmt.Errorf("affected %d configured rulesets, expected 1", skipped), "changing rulesets")
 		}
 		dest.Rulesets = l
-		nd[rcptTo] = dest
-		acc.Destinations = nd
+		acc.Destinations[rcptTo] = dest
 	})
-	xcheckf(ctx, err, "saving account with new ruleset")
+	xcheckf(ctx, err, "saving account without ruleset")
 }
 
+// RulesetMessageNever stores that no rulesets should be suggested anymore for
+// messages to rcptTo from a mailing list, or if listID is empty, from an address.
 func (Webmail) RulesetMessageNever(ctx context.Context, rcptTo, listID, msgFrom string, toInbox bool) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	acc := reqInfo.Account
@@ -2086,6 +1982,8 @@ func (Webmail) RulesetMessageNever(ctx context.Context, rcptTo, listID, msgFrom 
 	xcheckf(ctx, err, "storing user response")
 }
 
+// RulesetMailboxNever stores that no rulesets should be suggested anymore for moving
+// messages to a mailbox, or from it if toMailbox is not set.
 func (Webmail) RulesetMailboxNever(ctx context.Context, mailboxID int64, toMailbox bool) {
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 	acc := reqInfo.Account

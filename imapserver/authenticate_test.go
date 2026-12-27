@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -154,6 +155,12 @@ func TestAuthenticateTLSClientCert(t *testing.T) {
 	tc.transactf("ok", "authenticate external %s", base64.StdEncoding.EncodeToString([]byte("mjl@mox.example")))
 	tc.close()
 
+	// External with unknown username is a failed login, not a server error.
+	tc = startArgsMore(t, false, true, true, nil, &clientConfig, false, true, "mjl", addClientCert)
+	tc.transactf("no", "authenticate external %s", base64.StdEncoding.EncodeToString([]byte("unknown@mox.example")))
+	tc.xcodeWord("AUTHENTICATIONFAILED")
+	tc.close()
+
 	// No preauth, also allow other mechanisms.
 	tc = startArgsMore(t, false, true, true, nil, &clientConfig, false, true, "mjl", addClientCert)
 	tc.transactf("ok", "authenticate plain %s", base64.StdEncoding.EncodeToString([]byte("\u0000mjl@mox.example\u0000"+password0)))
@@ -249,16 +256,58 @@ func TestAuthenticateTLSClientCert(t *testing.T) {
 
 	clientConfig.ClientSessionCache = nil
 	clientConn = tls.Client(clientConn, &clientConfig)
-	// note: It's not enough to do a handshake and check if that was successful. If the
-	// client cert is not acceptable, we only learn after the handshake, when the first
-	// data messages are exchanged.
-	buf := make([]byte, 100)
-	_, err = clientConn.Read(buf)
-	if err == nil {
-		t.Fatalf("tls handshake with unknown client certificate succeeded")
+	buf, err := io.ReadAll(clientConn)
+	tcheck(t, err, "read response")
+	if exp := "* BYE [ALERT] tls client certificate not accepted\r\n"; string(buf) != exp {
+		t.Fatalf("got %q for unknown client certificate, expected %q", buf, exp)
 	}
-	if alert, ok := mox.AsTLSAlert(err); !ok || alert != 42 {
-		t.Fatalf("got err %#v, expected tls 'bad certificate' alert", err)
+}
+
+// TestTLSClientCertWithoutKey checks that a client with a copy of the certificate of
+// a user, but without its private key, does not count as a successful login: it
+// cleared the failed logins of its address, and was logged as a success.
+func TestTLSClientCertWithoutKey(t *testing.T) {
+	cert, other := fakeCert(t, true), fakeCert(t, true)
+	clientConfig := tls.Config{
+		InsecureSkipVerify: true,
+		Certificates:       []tls.Certificate{{Certificate: cert.Certificate, PrivateKey: other.PrivateKey}},
+	}
+	serverConfig := tls.Config{Certificates: []tls.Certificate{fakeCert(t, false)}}
+
+	tc := start(t, false)
+	defer tc.close()
+	tlspubkey, err := store.ParseTLSPublicKeyCert(cert.Certificate[0])
+	tcheck(t, err, "parse certificate")
+	tlspubkey.Account = "mjl"
+	tlspubkey.LoginAddress = "mjl@mox.example"
+	err = store.TLSPublicKeyAdd(ctxbg, &tlspubkey)
+	tcheck(t, err, "add tls public key")
+
+	ip := net.ParseIP("127.0.0.10")
+	mox.LimitersInit()
+	defer mox.LimitersInit()
+	mox.LimiterFailedAuth.Add(ip, time.Now(), 5)
+
+	serverConn, clientConn := net.Pipe()
+	defer clientConn.Close()
+	done := make(chan struct{})
+	defer func() { <-done }()
+	connCounter++
+	cid := connCounter
+	go func() {
+		defer close(done)
+		defer serverConn.Close()
+		serve("test", cid, &serverConfig, serverConn, true, false, false, false, "")
+	}()
+	if buf, err := io.ReadAll(tls.Client(clientConn, &clientConfig)); err == nil {
+		t.Fatalf("got %q for certificate without its private key, expected error", buf)
+	}
+	n := 0
+	for mox.LimiterFailedAuth.Add(ip, time.Now(), 1) {
+		n++
+	}
+	if n != 5 {
+		t.Fatalf("got %d more failed logins until limit, expected 5", n)
 	}
 }
 

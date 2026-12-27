@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -164,7 +163,6 @@ type MessageEnvelope struct {
 
 // MessageItem is sent by queries, it has derived information analyzed from
 // message.Part, made for the needs of the message items in the message list.
-// messages.
 type MessageItem struct {
 	Message     store.Message // Without ParsedBuf and MsgPrefix, for size. With Preview, even if it isn't stored yet in the database.
 	Envelope    MessageEnvelope
@@ -371,10 +369,16 @@ var sses = struct {
 
 // sse represents an sse connection.
 type sse struct {
-	ID          int64        // Also returned in EventStart and used in Request to identify the request.
-	AccountName string       // Used to check the authenticated user has access to the SSE connection.
-	Request     chan Request // Goroutine will receive requests from here, coming from API calls.
+	ID          int64         // Also returned in EventStart and used in Request to identify the request.
+	AccountName string        // Used to check the authenticated user has access to the SSE connection.
+	Request     chan Request  // Goroutine will receive requests from here, coming from API calls.
+	Evict       chan struct{} // Closed when a newer connection of the account replaces it.
 }
+
+// sseMaxPerAccount is the number of sse connections an account can have; the
+// oldest is closed for a new one. There was no limit: tokens are used once, but a
+// new one could be fetched for each connection.
+const sseMaxPerAccount = 50
 
 // called by the goroutine when the connection is closed or breaks.
 func (sse sse) unregister() {
@@ -396,7 +400,22 @@ func sseRegister(accountName string) sse {
 	sses.Lock()
 	defer sses.Unlock()
 	sses.gen++
-	v := sse{sses.gen, accountName, make(chan Request, 1)}
+	v := sse{sses.gen, accountName, make(chan Request, 1), make(chan struct{})}
+	var oldest sse
+	n := 0
+	for _, o := range sses.m {
+		if o.AccountName == accountName {
+			n++
+			if oldest.ID == 0 || o.ID < oldest.ID {
+				oldest = o
+			}
+		}
+	}
+	if n >= sseMaxPerAccount {
+		// Removed here, under the lock, so closed once.
+		delete(sses.m, oldest.ID)
+		close(oldest.Evict)
+	}
 	sses.m[v.ID] = v
 	return v
 }
@@ -549,24 +568,26 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 	defer removeLive()
 
 	// We can simulate a slow SSE connection. It seems firefox doesn't slow down
-	// incoming responses with its slow-network similation.
+	// incoming responses with its slow-network simulation.
 	var waitMin, waitMax time.Duration
 	waitMinMsec := q.Get("waitMinMsec")
 	waitMaxMsec := q.Get("waitMaxMsec")
 	if waitMinMsec != "" && waitMaxMsec != "" {
-		if v, err := strconv.ParseInt(waitMinMsec, 10, 64); err != nil {
-			http.Error(w, "400 - bad request - parsing waitMinMsec: "+err.Error(), http.StatusBadRequest)
-			return
-		} else {
-			waitMin = time.Duration(v) * time.Millisecond
+		parse := func(name, s string) (time.Duration, bool) {
+			v, err := strconv.ParseInt(s, 10, 64)
+			if err != nil || v < 0 || v > 60*1000 {
+				http.Error(w, "400 - bad request - "+name+" must be between 0 and 60000", http.StatusBadRequest)
+				return 0, false
+			}
+			return time.Duration(v) * time.Millisecond, true
 		}
-
-		if v, err := strconv.ParseInt(waitMaxMsec, 10, 64); err != nil {
-			http.Error(w, "400 - bad request - parsing waitMaxMsec: "+err.Error(), http.StatusBadRequest)
+		if waitMin, ok = parse("waitMinMsec", waitMinMsec); !ok {
 			return
-		} else {
-			waitMax = time.Duration(v) * time.Millisecond
 		}
+		if waitMax, ok = parse("waitMaxMsec", waitMaxMsec); !ok {
+			return
+		}
+		waitMax = max(waitMin, waitMax)
 	}
 
 	// Parse the request with initial mailbox/search criteria.
@@ -626,8 +647,7 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 	out = httpFlusher{out, flusher}
 
 	// We'll be writing outgoing SSE events through writer.
-	writer = newEventWriter(out, waitMin, waitMax, accName, sessionToken)
-	defer writer.close()
+	writer = &eventWriter{out: out, rc: http.NewResponseController(w), waitMin: waitMin, waitMax: waitMax, accountName: accName, sessionToken: sessionToken}
 
 	// Fetch initial data.
 	acc, err := store.OpenAccount(log, accName, true)
@@ -854,15 +874,6 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 			xtx, err = acc.DB.Begin(ctx, false)
 			return err
 		}
-		// This getmsg will now only be called mailboxID+UID, not with messageID set.
-		// todo jmap: change store.Change* to include MessageID's? would mean duplication of information resulting in possible mismatch.
-		getmsg := func(messageID int64, mailboxID int64, uid store.UID) (store.Message, error) {
-			if err := ensureTx(); err != nil {
-				return store.Message{}, fmt.Errorf("transaction: %v", err)
-			}
-			return bstore.QueryTx[store.Message](xtx).FilterEqual("Expunged", false).FilterNonzero(store.Message{MailboxID: mailboxID, UID: uid}).Get()
-		}
-
 		// Additional headers from settings to add to MessageItems.
 		var moreHeaders []string
 		xmoreHeaders := func() []string {
@@ -902,10 +913,16 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 		for _, change := range changes {
 			switch c := change.(type) {
 			case store.ChangeAddUID:
-				ok, err := v.matches(log, acc, true, 0, c.MailboxID, c.UID, c.Flags, c.Keywords, getmsg)
-				xcheckf(ctx, err, "matching new message against view")
-				m, err := getmsg(0, c.MailboxID, c.UID)
+				err := ensureTx()
+				xcheckf(ctx, err, "transaction")
+				m, err := bstore.QueryTx[store.Message](xtx).FilterNonzero(store.Message{MailboxID: c.MailboxID, UID: c.UID}).FilterEqual("Expunged", false).Get()
+				if err == bstore.ErrAbsent {
+					// Removed again already, that change follows.
+					continue
+				}
 				xcheckf(ctx, err, "get message")
+				ok, err := v.matches(log, acc, true, m)
+				xcheckf(ctx, err, "matching new message against view")
 				_, thread := v.threadIDs[m.ThreadID]
 				if !ok && !thread {
 					continue
@@ -918,9 +935,7 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 				mi.MatchQuery = ok
 
 				mil := []MessageItem{mi}
-				if !thread && req.Query.Threading != ThreadOff {
-					err := ensureTx()
-					xcheckf(ctx, err, "transaction")
+				if !thread && v.Request.Query.Threading != ThreadOff {
 					more, _, err := gatherThread(log, xtx, acc, v, m, 0, false, xmoreHeaders(), newPreviews)
 					xcheckf(ctx, err, "gathering thread messages for id %d, thread %d", m.ID, m.ThreadID)
 					mil = append(mil, more...)
@@ -1009,6 +1024,14 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 		}
 
 		select {
+		case <-sse.Evict:
+			log.Info("ending event stream, replaced by a newer one of the account")
+			// Work around go vet, it doesn't see defer cancelDrain.
+			if reqctxcancel != nil {
+				reqctxcancel()
+			}
+			return
+
 		case <-ended:
 			log.Info("ending event stream, session ended")
 			// Work around go vet, it doesn't see defer cancelDrain.
@@ -1026,11 +1049,7 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 			return
 
 		case <-timer.C:
-			_, err := fmt.Fprintf(out, ": keepalive\n\n")
-			if err == nil {
-				err = out.Flush()
-			}
-			if err != nil {
+			if err := writer.write("", nil); err != nil {
 				log.Errorx("write keepalive", err)
 				// Work around go vet, it doesn't see defer cancelDrain.
 				if reqctxcancel != nil {
@@ -1086,7 +1105,7 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 				cancelDrain()
 			}
 			if req.Cancel {
-				v = view{req, time.Time{}, false, false, nil, nil}
+				v = view{req, time.Time{}, false, false, nil, map[int64]struct{}{}}
 				continue
 			}
 
@@ -1155,7 +1174,7 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 	}
 }
 
-// xprepareMailboxIDs prepare the first half of filters for mailboxes, based on
+// xprepareMailboxIDs prepares the first half of filters for mailboxes, based on
 // f.MailboxID (-1 is special). matchMailboxes indicates whether the IDs in
 // mailboxIDs must or must not match. mailboxPrefixes is for use with
 // xgatherMailboxIDs to gather children of the mailboxIDs.
@@ -1212,82 +1231,54 @@ func (v view) inRange(m store.Message) bool {
 	return v.End || !v.Request.Query.OrderAsc && !m.Received.Before(v.LastMessageReceived) || v.Request.Query.OrderAsc && !m.Received.After(v.LastMessageReceived)
 }
 
-// matches checks if the message, identified by either messageID or mailboxID+UID,
-// is in the current "view" (i.e. passing the filters, and if checkRange is set
-// also if within the range of sent messages based on sort order and the last seen
-// message). getmsg retrieves the message, which may be necessary depending on the
-// active filters. Used to determine if a store.Change with a new message should be
-// sent, and for the destination and anchor messages in view requests.
-func (v view) matches(log mlog.Log, acc *store.Account, checkRange bool, messageID int64, mailboxID int64, uid store.UID, flags store.Flags, keywords []string, getmsg func(int64, int64, store.UID) (store.Message, error)) (match bool, rerr error) {
-	var m store.Message
-	ensureMessage := func() bool {
-		if m.ID == 0 && rerr == nil {
-			m, rerr = getmsg(messageID, mailboxID, uid)
-		}
-		return rerr == nil
+// matches checks if the message is in the current "view" (i.e. passing the filters,
+// and if checkRange is set also if within the range of sent messages based on sort
+// order and the last seen message). Used to determine if a store.Change with a new
+// message should be sent, and for the destination and anchor messages in view
+// requests.
+func (v view) matches(log mlog.Log, acc *store.Account, checkRange bool, m store.Message) (match bool, rerr error) {
+	// Warning: The checks here must be kept in sync with those in queryMessages.
+
+	if !v.matchesMailbox(m.MailboxID) {
+		return false, nil
 	}
 
-	q := v.Request.Query
-
-	// Warning: Filters must be kept in sync between queryMessage and view.matches.
-
-	// Check filters.
-	if len(v.mailboxIDs) > 0 && (!ensureMessage() || v.matchMailboxIDs && !v.mailboxIDs[m.MailboxID] || !v.matchMailboxIDs && v.mailboxIDs[m.MailboxID]) {
-		return false, rerr
+	f := v.Request.Query.Filter
+	if f.Oldest != nil && m.Received.Before(*f.Oldest) || f.Newest != nil && m.Received.After(*f.Newest) {
+		return false, nil
 	}
-	// note: anchorMessageID is not relevant for matching.
-	flagfilter := q.flagFilterFn()
-	if flagfilter != nil && !flagfilter(flags, keywords) {
-		return false, rerr
-	}
-
-	if q.Filter.Oldest != nil && (!ensureMessage() || m.Received.Before(*q.Filter.Oldest)) {
-		return false, rerr
-	}
-	if q.Filter.Newest != nil && (!ensureMessage() || !m.Received.Before(*q.Filter.Newest)) {
-		return false, rerr
-	}
-
-	if q.Filter.SizeMin > 0 && (!ensureMessage() || m.Size < q.Filter.SizeMin) {
-		return false, rerr
-	}
-	if q.Filter.SizeMax > 0 && (!ensureMessage() || m.Size > q.Filter.SizeMax) {
-		return false, rerr
+	if f.SizeMin > 0 && m.Size < f.SizeMin || f.SizeMax > 0 && m.Size > f.SizeMax {
+		return false, nil
 	}
 
 	state := msgState{acc: acc, log: log}
-	defer func() {
-		if rerr == nil && state.err != nil {
-			rerr = state.err
+	defer state.clear()
+	for _, filter := range v.Request.Query.filterFns(log, &state) {
+		if !filter(m) {
+			return false, state.err
 		}
-		state.clear()
-	}()
-
-	attachmentFilter := q.attachmentFilterFn(log, acc, &state)
-	if attachmentFilter != nil && (!ensureMessage() || !attachmentFilter(m)) {
-		return false, rerr
-	}
-
-	envFilter := q.envFilterFn(log, &state)
-	if envFilter != nil && (!ensureMessage() || !envFilter(m)) {
-		return false, rerr
-	}
-
-	headerFilter := q.headerFilterFn(log, &state)
-	if headerFilter != nil && (!ensureMessage() || !headerFilter(m)) {
-		return false, rerr
-	}
-
-	wordsFilter := q.wordsFilterFn(log, &state)
-	if wordsFilter != nil && (!ensureMessage() || !wordsFilter(m)) {
-		return false, rerr
 	}
 
 	// Now check that we are either within the sorting order, or "last" was sent.
-	if !checkRange || v.End || ensureMessage() && v.inRange(m) {
-		return true, rerr
+	return !checkRange || v.inRange(m), nil
+}
+
+// filterFns returns the functions for the filters set in the query, those that
+// need the least of a message first. A message must match all. An error is stored
+// in state, and the message then does not match.
+func (q Query) filterFns(log mlog.Log, state *msgState) (l []func(m store.Message) bool) {
+	for _, fn := range []func(m store.Message) bool{
+		q.flagFilterFn(),
+		q.attachmentFilterFn(log, state),
+		q.envFilterFn(state),
+		q.headerFilterFn(state),
+		q.wordsFilterFn(log, state),
+	} {
+		if fn != nil {
+			l = append(l, fn)
+		}
 	}
-	return false, rerr
+	return l
 }
 
 type msgResp struct {
@@ -1298,6 +1289,7 @@ type msgResp struct {
 	pm      *ParsedMessage // If m was the target page.DestMessageID, or this is the first match, this is the parsed message of mi.
 }
 
+// storeNewPreviews saves previews generated while listing messages, by message ID.
 func storeNewPreviews(ctx context.Context, log mlog.Log, acc *store.Account, newPreviews map[int64]string) {
 	if len(newPreviews) == 0 {
 		return
@@ -1315,7 +1307,9 @@ func storeNewPreviews(ctx context.Context, log mlog.Log, acc *store.Account, new
 	err := acc.DB.Write(ctx, func(tx *bstore.Tx) error {
 		for id, preview := range newPreviews {
 			m := store.Message{ID: id}
-			if err := tx.Get(&m); err != nil {
+			if err := tx.Get(&m); err == bstore.ErrAbsent {
+				continue
+			} else if err != nil {
 				return fmt.Errorf("get message with id %d to store preview: %w", id, err)
 			} else if !m.Expunged {
 				m.Preview = &preview
@@ -1445,7 +1439,7 @@ func queryMessages(ctx context.Context, log mlog.Log, acc *store.Account, tx *bs
 	query := v.Request.Query
 	page := v.Request.Page
 
-	// Warning: Filters must be kept in sync between queryMessage and view.matches.
+	// Warning: The mailbox, date and size filters must be kept in sync with view.matches.
 
 	checkMessage := func(id int64) (valid bool, rerr error) {
 		m := store.Message{ID: id}
@@ -1454,11 +1448,8 @@ func queryMessages(ctx context.Context, log mlog.Log, acc *store.Account, tx *bs
 			return false, nil
 		} else if err != nil {
 			return false, err
-		} else {
-			return v.matches(log, acc, false, m.ID, m.MailboxID, m.UID, m.Flags, m.Keywords, func(int64, int64, store.UID) (store.Message, error) {
-				return m, nil
-			})
 		}
+		return v.matches(log, acc, false, m)
 	}
 
 	// Check if AnchorMessageID exists and matches filter. If not, we will reset the view.
@@ -1520,19 +1511,12 @@ func queryMessages(ctx context.Context, log mlog.Log, acc *store.Account, tx *bs
 		})
 	}
 
-	// We may be added filters the the query below. The FilterFn signature does not
+	// We may be adding filters to the query below. The FilterFn signature does not
 	// implement reporting errors, or anything else, just a bool. So when making the
 	// filter functions, we give them a place to store parsed message state, and an
 	// error. We check the error during and after query execution.
 	state := msgState{acc: acc, log: log, newPreviews: newPreviews}
 	defer state.clear()
-
-	flagfilter := query.flagFilterFn()
-	if flagfilter != nil {
-		q.FilterFn(func(m store.Message) bool {
-			return flagfilter(m.Flags, m.Keywords)
-		})
-	}
 
 	if query.Filter.Oldest != nil {
 		q.FilterGreaterEqual("Received", *query.Filter.Oldest)
@@ -1548,24 +1532,8 @@ func queryMessages(ctx context.Context, log mlog.Log, acc *store.Account, tx *bs
 		q.FilterLessEqual("Size", query.Filter.SizeMax)
 	}
 
-	attachmentFilter := query.attachmentFilterFn(log, acc, &state)
-	if attachmentFilter != nil {
-		q.FilterFn(attachmentFilter)
-	}
-
-	envFilter := query.envFilterFn(log, &state)
-	if envFilter != nil {
-		q.FilterFn(envFilter)
-	}
-
-	headerFilter := query.headerFilterFn(log, &state)
-	if headerFilter != nil {
-		q.FilterFn(headerFilter)
-	}
-
-	wordsFilter := query.wordsFilterFn(log, &state)
-	if wordsFilter != nil {
-		q.FilterFn(wordsFilter)
+	for _, filter := range query.filterFns(log, &state) {
+		q.FilterFn(filter)
 	}
 
 	var moreHeaders []string // From store.Settings.ShowHeaders
@@ -1601,13 +1569,10 @@ func queryMessages(ctx context.Context, log mlog.Log, acc *store.Account, tx *bs
 			// expected to read first, that would be the first unread, which we'll get below
 			// when gathering the thread.
 			found = true
-			xpm, err := parsedMessage(log, &m, &state, true, false, false)
-			if err != nil && errors.Is(err, message.ErrHeader) {
-				log.Debug("not returning parsed message due to invalid headers", slog.Int64("msgid", m.ID), slog.Any("err", err))
-			} else if err != nil {
-				return fmt.Errorf("parsing message %d: %v", m.ID, err)
-			} else {
-				pm = &xpm
+			var err error
+			pm, err = parsedMessageFull(log, m, &state)
+			if err != nil {
+				return err
 			}
 		}
 
@@ -1692,6 +1657,22 @@ func queryMessages(ctx context.Context, log mlog.Log, acc *store.Account, tx *bs
 	}
 }
 
+// parsedMessageFull returns the message parsed for viewing, or nil if its headers
+// cannot be parsed.
+func parsedMessageFull(log mlog.Log, m store.Message, state *msgState) (*ParsedMessage, error) {
+	pm, err := parsedMessage(log, &m, state, true, false, false)
+	if errors.Is(err, message.ErrHeader) {
+		log.Debugx("not returning parsed message due to invalid headers", err, slog.Int64("msgid", m.ID))
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("parsing message %d: %v", m.ID, err)
+	}
+	return &pm, nil
+}
+
+// gatherThread returns the other messages in the thread of m. If destMessageID is
+// one of them, or if first is set and destMessageID is not, the message to show is
+// returned parsed: the requested one, or the first unread.
 func gatherThread(log mlog.Log, tx *bstore.Tx, acc *store.Account, v view, m store.Message, destMessageID int64, first bool, moreHeaders []string, newPreviews map[int64]string) ([]MessageItem, *ParsedMessage, error) {
 	if m.ThreadID == 0 {
 		// If we would continue, FilterNonzero would fail because there are no non-zero fields.
@@ -1721,9 +1702,7 @@ func gatherThread(log mlog.Log, tx *bstore.Tx, acc *store.Account, v view, m sto
 			if err != nil {
 				return fmt.Errorf("making messageitem for message %d, for thread %d: %v", tm.ID, m.ThreadID, err)
 			}
-			mi.MatchQuery, err = v.matches(log, acc, false, tm.ID, tm.MailboxID, tm.UID, tm.Flags, tm.Keywords, func(int64, int64, store.UID) (store.Message, error) {
-				return tm, nil
-			})
+			mi.MatchQuery, err = v.matches(log, acc, false, tm)
 			if err != nil {
 				return fmt.Errorf("matching thread message %d against view query: %v", tm.ID, err)
 			}
@@ -1731,13 +1710,11 @@ func gatherThread(log mlog.Log, tx *bstore.Tx, acc *store.Account, v view, m sto
 
 			if tm.ID == destMessageID || destMessageID == 0 && first && (pm == nil || !firstUnread && !tm.Seen) {
 				firstUnread = !tm.Seen
-				xpm, err := parsedMessage(log, &tm, &xstate, true, false, false)
-				if err != nil && errors.Is(err, message.ErrHeader) {
-					log.Debug("not returning parsed message due to invalid headers", slog.Int64("msgid", m.ID), slog.Any("err", err))
-				} else if err != nil {
-					return fmt.Errorf("parsing thread message %d: %v", tm.ID, err)
-				} else {
-					pm = &xpm
+				xpm, err := parsedMessageFull(log, tm, &xstate)
+				if err != nil {
+					return err
+				} else if xpm != nil {
+					pm = xpm
 				}
 			}
 			return nil
@@ -1752,13 +1729,11 @@ func gatherThread(log mlog.Log, tx *bstore.Tx, acc *store.Account, v view, m sto
 	if destMessageID == 0 && first && !m.Seen && !firstUnread {
 		xstate := msgState{acc: acc, log: log}
 		defer xstate.clear()
-		xpm, err := parsedMessage(log, &m, &xstate, true, false, false)
-		if err != nil && errors.Is(err, message.ErrHeader) {
-			log.Debug("not returning parsed message due to invalid headers", slog.Int64("msgid", m.ID), slog.Any("err", err))
-		} else if err != nil {
-			return nil, nil, fmt.Errorf("parsing thread message %d: %v", m.ID, err)
-		} else {
-			pm = &xpm
+		xpm, err := parsedMessageFull(log, m, &xstate)
+		if err != nil {
+			return nil, nil, err
+		} else if xpm != nil {
+			pm = xpm
 		}
 	}
 
@@ -1827,7 +1802,7 @@ func (ms *msgState) ensurePart(m store.Message, withMsgReader bool) bool {
 // flagFilterFn returns a function that applies the flag/keyword/"label"-related
 // filters for a query. A nil function is returned if there are no flags to filter
 // on.
-func (q Query) flagFilterFn() func(store.Flags, []string) bool {
+func (q Query) flagFilterFn() func(m store.Message) bool {
 	labels := map[string]bool{}
 	for _, k := range q.Filter.Labels {
 		labels[k] = true
@@ -1863,13 +1838,13 @@ func (q Query) flagFilterFn() func(store.Flags, []string) bool {
 			keywords[k] = v
 		}
 	}
-	return func(msgFlags store.Flags, msgKeywords []string) bool {
+	return func(m store.Message) bool {
 		var f store.Flags
-		if f.Set(mask, msgFlags) != flags {
+		if f.Set(mask, m.Flags) != flags {
 			return false
 		}
 		for k, v := range keywords {
-			if slices.Contains(msgKeywords, k) != v {
+			if slices.Contains(m.Keywords, k) != v {
 				return false
 			}
 		}
@@ -1878,9 +1853,9 @@ func (q Query) flagFilterFn() func(store.Flags, []string) bool {
 }
 
 // attachmentFilterFn returns a function that filters for the attachment-related
-// filter from the query. A nil function is returned if there are attachment
+// filter from the query. A nil function is returned if there are no attachment
 // filters.
-func (q Query) attachmentFilterFn(log mlog.Log, acc *store.Account, state *msgState) func(m store.Message) bool {
+func (q Query) attachmentFilterFn(log mlog.Log, state *msgState) func(m store.Message) bool {
 	if q.Filter.Attachments == AttachmentIndifferent && q.NotFilter.Attachments == AttachmentIndifferent {
 		return nil
 	}
@@ -1940,10 +1915,15 @@ var attachmentExtensions = map[string]AttachmentType{
 func attachmentTypes(log mlog.Log, m store.Message, state *msgState) (map[AttachmentType]bool, error) {
 	types := map[AttachmentType]bool{}
 
-	pm, err := parsedMessage(log, &m, state, false, false, false)
+	pm, err := parsedMessage(log, &m, state, false, true, false)
 	if err != nil {
 		return nil, fmt.Errorf("parsing message for attachments: %w", err)
 	}
+	if len(pm.attachments) == 0 {
+		types[AttachmentNone] = true
+		return types, nil
+	}
+	types[AttachmentAny] = true
 	for _, a := range pm.attachments {
 		if a.Part.MediaType == "IMAGE" {
 			types[AttachmentImage] = true
@@ -1954,23 +1934,12 @@ func attachmentTypes(log mlog.Log, m store.Message, state *msgState) (map[Attach
 			types[t] = true
 			continue
 		}
-		_, filename, err := a.Part.DispositionFilename()
-		if err != nil && (errors.Is(err, message.ErrParamEncoding) || errors.Is(err, message.ErrHeader)) {
-			log.Debugx("parsing disposition/filename", err)
-		} else if err != nil {
-			return nil, fmt.Errorf("reading disposition/filename: %v", err)
-		}
-		if ext := filepath.Ext(filename); ext != "" {
-			if t, ok := attachmentExtensions[strings.ToLower(ext)]; ok {
+		filename := strings.ToLower(a.Filename)
+		for ext, t := range attachmentExtensions {
+			if strings.HasSuffix(filename, ext) {
 				types[t] = true
 			}
 		}
-	}
-
-	if len(types) == 0 {
-		types[AttachmentNone] = true
-	} else {
-		types[AttachmentAny] = true
 	}
 	return types, nil
 }
@@ -1979,7 +1948,7 @@ func attachmentTypes(log mlog.Log, m store.Message, state *msgState) (map[Attach
 // used by IMAP, i.e. basic message headers from/to/subject, an unfortunate name
 // clash with SMTP envelope) for the query. A nil function is returned if no
 // filtering is needed.
-func (q Query) envFilterFn(log mlog.Log, state *msgState) func(m store.Message) bool {
+func (q Query) envFilterFn(state *msgState) func(m store.Message) bool {
 	if len(q.Filter.From) == 0 && len(q.Filter.To) == 0 && len(q.Filter.Subject) == 0 && len(q.NotFilter.From) == 0 && len(q.NotFilter.To) == 0 && len(q.NotFilter.Subject) == 0 {
 		return nil
 	}
@@ -2067,7 +2036,7 @@ func (q Query) envFilterFn(log mlog.Log, state *msgState) func(m store.Message) 
 
 // headerFilterFn returns a function that filters for the header filters in the
 // query. A nil function is returned if there are no header filters.
-func (q Query) headerFilterFn(log mlog.Log, state *msgState) func(m store.Message) bool {
+func (q Query) headerFilterFn(state *msgState) func(m store.Message) bool {
 	if len(q.Filter.Headers) == 0 {
 		return nil
 	}
@@ -2082,7 +2051,10 @@ func (q Query) headerFilterFn(log mlog.Log, state *msgState) func(m store.Messag
 			return false
 		}
 		hdr, err := state.part.Header()
-		if err != nil {
+		if errors.Is(err, message.ErrHeader) {
+			// One message with malformed headers must not make the search fail.
+			return false
+		} else if err != nil {
 			state.err = fmt.Errorf("reading header for message %d: %w", m.ID, err)
 			return false
 		}
@@ -2106,7 +2078,7 @@ func (q Query) headerFilterFn(log mlog.Log, state *msgState) func(m store.Messag
 	}
 }
 
-// wordFiltersFn returns a function that applies the word filters of the query. A
+// wordsFilterFn returns a function that applies the word filters of the query. A
 // nil function is returned when query does not contain a word filter.
 func (q Query) wordsFilterFn(log mlog.Log, state *msgState) func(m store.Message) bool {
 	if len(q.Filter.Words) == 0 && len(q.NotFilter.Words) == 0 {

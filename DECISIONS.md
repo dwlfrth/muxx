@@ -1,0 +1,537 @@
+# Decisions
+
+What was decided about muxx and why, with the date, so it is not reopened
+without a new reason. The rules that follow from it for daily work are in
+[CLAUDE.md](CLAUDE.md), what users notice is in [MUXX.md](MUXX.md). When new
+evidence corrects an entry, qualify it in place; do not delete it.
+
+## Decisions
+
+- 2026-12-13: muxx is a fork. The last merge from mox was `b32f0de`
+  (2026-10-27). Findings in code that came from mox are muxx's to fix now;
+  until they were, staticcheck's SA1019 deprecations in `http/` stayed excluded
+  in CI (fixed 2026-12-26, no exclusion left).
+- 2026-12-13: mox's update check is removed: it announced mox releases, which
+  do not apply to muxx. `CheckUpdates` stays in `muxx.conf` as an ignored
+  setting, so configuration files that set it still load.
+- 2026-12-13: what only served mox's own project is removed: its website
+  (`website/`), its API change lists between releases (`apidiff/`) and its
+  release image (`Dockerfile.release`, `docker-release.sh`). Kept, as muxx
+  uses them: `test-upgrade.sh` (data of every mox release still opens), the
+  integration-test Dockerfiles and `compatibility.txt`.
+- 2026-12-13: renaming the Go module (`github.com/mjl-/mox`) and writing
+  muxx's name into the texts directly, instead of `moxvar.Rename`, come after
+  the auth work, each in its own MR: both touch hundreds of files, and doing
+  them first would have meant replaying the uncommitted auth work onto them.
+  The module rename was done on 2026-12-17 (see below); the texts remain.
+- 2026-12-17: the Go module is `github.com/dwlfrth/muxx`, the repository's
+  public home, so `go install github.com/dwlfrth/muxx@<commit>` works. Only the
+  path changed: package directories (`mox-`, `moxvar`, `moxio`, ...) keep their
+  names. The release build's `-ldflags -X` names the new path; a wrong path
+  there is ignored silently, which the image workflow's version check catches.
+  Kept on `github.com/mjl-/mox`: links to mox, and `test-upgrade.sh`, which
+  installs mox's old releases. A plain `go build` (`make build`) now writes
+  `./muxx`, not `./mox`: `gendoc.sh`, `webapi/gendoc.sh` and
+  `test-upgrade.sh` run it, the integration `Dockerfile`s copy it (still to
+  `/bin/mox` inside). `gendoc.sh`
+  does not stop on errors, so a missing binary shows only as emptied
+  generated docs, which CI's `git diff --exit-code` catches.
+- 2026-12-17: the image is also tagged `latest`, moved by each release: what
+  most images offer, for trying muxx. Servers pin a release (`MUXX_RELEASE` in
+  `docker-compose.yml`), as some releases need an action before the upgrade.
+  `docker/metadata-action` adds `latest` by default for the `type=match` tag
+  (`flavor` unset). The docs said "never `latest`" until this was noticed,
+  while every release built with that action (since 2026-11-21) moved it.
+- 2026-12-17: the image is built for linux/arm64 too, for arm64 servers and
+  for docker on Apple silicon. arm64 was built at first and dropped
+  (2026-11-21): the whole Go build ran under emulation and took most of each
+  run's time, for a platform none of the servers runs. Go now cross-compiles
+  (muxx is pure Go). Tests run on amd64 only; the arm64 image is checked by
+  running its binary.
+- 2026-12-17: behind a reverse proxy (`Forwarded`), the client's address, used
+  for rate limits and logs, is the last one in `X-Forwarded-For`, the one the
+  proxy in front of muxx adds (`webauth.ForwardedIP`). mox took the first, which
+  the client can send itself: a fresh made-up address with each login attempt
+  escaped the failed-login limit behind proxies that append, e.g. nginx with
+  `$proxy_add_x_forwarded_for`. With several proxies, the one in front of muxx
+  must set the header to the client's address.
+- 2026-12-17: an incoming message's DKIM signatures are verified up to
+  `dkim.MaxVerify` (10), the rest ignored, as RFC 6376 allows: each costs a DNS
+  lookup and a hash of the whole body, so a message of 100 MB with hundreds of
+  signatures from a domain with a key for every selector kept a CPU busy for
+  the minute of the verification timeout, which only limits the DNS lookups.
+- 2026-12-17: webhooks refuse internal addresses (loopback, private,
+  link-local, multicast, unspecified, 100.64.0.0/10), checked when connecting,
+  after DNS, unless the URL's host is in `WebhookInternalHosts`: account users
+  set their own webhook URLs, and "Test webhook" shows the start of the
+  response, so any account could read services on the server and its network
+  (e.g. rspamd's controller, which trusts localhost). A server whose webhooks
+  go to an application on the same machine or network lists its host there
+  before upgrading: its release note says so.
+- 2026-12-18: the web interfaces' API calls before login (`LoginPrep`, `Login`,
+  `LoginOIDCEnabled`) take at most 64 KB of request body, sent within 30
+  seconds (`webauth.PreLogin`, which also lists those calls), and webmail's
+  API at most twice the maximum message size: the API reads each request into
+  memory, and one unauthenticated 300 MB request took a server from 41 MB to
+  1.37 GB. The read deadline reaches the connection through
+  `loggingWriter.Unwrap`.
+- 2026-12-19: limits on what an incoming message costs, after a sweep of every
+  path a received message takes found 10 to 136 times its size in memory, and
+  minutes of CPU:
+  - The message parser (`message/part.go`) refuses headers over 256 KB
+    (`MaxHeaderSize`, Exchange Online's limit), more than 1000 parts, and
+    encoded embedded messages over 20 MB decoded. Such a message is stored
+    as a single part, and counted in `mox_store_parse_limit_hit_total`.
+  - SMTP refuses at DATA a message whose header is over 224 KB, for delivery and
+    submission alike. That leaves room for the headers muxx adds before
+    storing.
+  - The junk filter reads the first 1 MB of a message's text, for all its parts
+    together. Qualified 2026-12-20: past it, only words the filter already
+    knows are kept, as 1 MB of padding before the spam hid it (see below).
+  - The webmail does not render HTML parts over 10 MB; they can still be
+    downloaded.
+  - Values that were built one character at a time are now built in linear
+    time. Before, a 1 MB run of text in an HTML part took 40 s to preview.
+  Messages stored before these limits keep their parsed structure:
+  `MessageParseVersion` is not bumped, since that would reparse every message
+  of every account.
+- 2026-12-20: limits from a security audit of the same paths, the whole
+  codebase:
+  - IMAP APPEND and REPLACE take messages up to 100 MB, the SMTP default
+    (`appendLimit`, advertised as `APPENDLIMIT`), and the web import skips
+    larger messages while copying them: only the account quota limited them,
+    which is off by default. The import reads a line longer than 1 MB in
+    pieces (`store.CopyImportMessage`, and the mbox reader): it read each
+    line whole, and a zip of under 1 MB holding one line of 512 MB took
+    1.67 GB. Refusing such lines
+    instead made a whole import fail on one attachment encoded without line
+    breaks.
+  - DMARC reports are stored up to 10,000 records each and 100 per day per
+    sending organizational domain (`dmarcdb.AddReport`): anyone whose domain
+    passes DMARC can send them, and they are stored outside any quota. Their
+    metric labels only take known values, others count as `other`: one report
+    added 120,000 metric series. Qualified 2026-12-26: these limits applied after
+    parsing, which is where the memory went (see "2026-12-26").
+  - TLS reports with negative counts no longer make the metrics panic, which
+    dropped the connection and kept the message from being delivered. They are
+    stored up to 100 policies and 1000 failure details each, once per domain
+    they name (a copy per policy made a report of N policies take N times its
+    20 MB), and 100 per day per sending organizational domain.
+  - A report over a limit is logged at info, not as an error, as the sender
+    chooses it, and delivered to the mailbox unread.
+  - The DKIM error reason in Authentication-Results is cut at 100 bytes, and
+    quoted values there lose control characters: the error quotes the rest of
+    the sender's signature, a 9 KB one made a header line too long to parse,
+    and the stored message became a single part.
+  - Delivery refuses a message without exactly one From address muxx can parse,
+    and one repeating a header that may appear only once (Date, From, Sender,
+    Reply-To, To, Cc, Bcc, Message-ID, In-Reply-To, References, Subject,
+    Content-Type, Content-Transfer-Encoding), with 550 5.6.0, as submission
+    already did for From and as Gmail does. DMARC was skipped for them, while
+    clients still showed an address: two From headers, or `ceo@bank.example.`
+    with a trailing dot, delivered a forged sender of a `p=reject` domain to
+    the Inbox. And DKIM signs the last instance of a header while muxx shows
+    the first, so a Subject added above a signed message was shown as signed.
+  - `WebhookInternalHosts` also takes `host:port`: a host alone is open on every
+    port to every account's webhooks.
+  - Ways to hide a message's words from muxx's own junk filter (without rspamd,
+    or while it is unreachable), each measured turning spam at 1.000 into 0.500,
+    an accept: 1 MB of unknown words before the text clients show, now read past
+    by keeping only known words, which costs about 3 s of CPU per 95 MB message;
+    a message muxx cannot parse (a line over 8 KB, a missing closing boundary,
+    over 1000 parts), now read as raw text; and no Content-Type, now read as
+    `text/plain`. The parser reads lines over 8 KB in pieces, except when
+    strict, instead of storing the message as a single attachment.
+  - The junk filter reads a message's words before opening its database:
+    deliveries to an account wait for it at most 5 seconds, and 28 large
+    messages from one address made 1 to 6 of 20 ordinary ones get a temporary
+    error.
+  - The web pages show bidi overrides, embeddings and isolates (U+202A–U+202E,
+    U+2066–U+2069) in text as U+FFFD (`formatText` in `lib.ts`), and downloads
+    and the attachments zip name files with `_` for them: an attachment named
+    `invoice` U+202E `fdp.exe` was shown as `invoiceexe.pdf`. The marks
+    (U+200E, U+200F, U+061C), which right-to-left text needs, are kept: they
+    cannot reverse Latin text. Message bodies in the text views show U+FFFD
+    for them too; stored messages are unchanged.
+  Left as is: anyone with a domain can send DMARC and TLS reports about our
+  domains, as the RFCs intend; the webmail's HTML sanitizer lets some things
+  through (`href=" javascript:"`), which the sandbox and CSP of every message
+  view block (qualified 2026-12-27: not for `srcdoc`. Chrome connects for a
+  preconnect link in it, and for the `src` of a frame, before CSP blocks loading
+  it, which tells the sender the message is opened. Frames and `noscript`, whose
+  contents the sanitizer sees as text, are removed since); no limit on all connections together or on a
+  connection's lifetime (30 per address, 90 per /26 or /48, 270 per /21 or /32;
+  about 76 KB each); and a temporary error for one of several recipients
+  becomes a delivery failure notice to the sender, not a retry, as the
+  alternative is duplicates.
+- 2026-12-20: from a second audit of every path an incoming message takes:
+  - A header line ending exactly where the parser cuts a long line into
+    pieces (8191 or 8192 bytes, or a multiple of 8192) no longer ends the
+    header: muxx saw one From and no Content-Type where clients saw a second
+    From, which got around the refusal of repeated headers.
+  - Reports are stored up to a limit per UTC day for all senders together:
+    100,000 DMARC records and 1,000 TLS reports (`reportday`, shared by
+    both; a TLS report counts once per domain it is stored for). They are
+    kept forever and anyone can register domains, so the limits per sender
+    did not bound the total. A flood can keep that day's legitimate reports
+    out of the database; they are still delivered to the mailbox.
+  - An incoming DSN matches only messages its account sent: another account's
+    address with the same FromID got that account's webhook with the message's
+    details, and suppressed its recipient.
+  - A message for unknown users only is refused before SPF and DKIM, which
+    cost DNS lookups and hashes of the whole body.
+  - Aliases take only a validated From (aligned SPF or DKIM, or DMARC pass) as
+    a member's: a forged member address posted to members-only aliases, and
+    kept the message from that member.
+  - A message with the Message-ID of an existing one joins its thread only
+    with the same subject, as for references: anyone could add a message to a
+    thread, marked read if the thread was muted.
+  Left as is: a faked DSN from someone who knows a bounce address can
+  suppress that recipient, as with any bounce address scheme; a sender whose
+  domain passes SPF can learn which addresses exist from per-recipient
+  errors; and each message to a bounce address adds a result to the sent
+  message's record, which the delivery rate limits bound.
+- 2026-12-20: from a third audit of the same paths, by fuzzing, differential
+  parsing and failure injection:
+  - A DNS temporary error only keeps DMARC from rejecting for an identifier
+    aligned with the From domain (`dmarc.Verify`): a MAIL FROM or DKIM
+    signature at the sender's own domain, whose DNS it made fail, turned off
+    `p=reject` for any From domain. From mox.
+  - A header name with whitespace before the colon (`From : x`) counts as
+    that header, as in RFC 5322's obsolete syntax and in DKIM: it was kept
+    under another name, so a second From hidden that way got past the
+    refusal of repeated headers.
+  - Authentication-Results lists at most `dkim.MaxVerify` DKIM signatures
+    that failed to parse or that policy refused, and counts the rest: each
+    cost the sender nothing, and 1,700 of them made the stored header too
+    large to parse.
+  Left as is: display names that look like an address, and lookalike
+  domains, which DMARC evaluates as the domains they are.
+- 2026-12-21: reviews cover all the code on the paths a change or topic
+  touches, whether it came from mox or not: since the fork, mox's code is
+  muxx's to fix. The reviews up to this date looked at muxx's changes and the
+  code they called, which left mox's code on the same paths unreviewed.
+- 2026-12-21: from the first such review, of incoming mail, all from mox:
+  - A From address the account wrote to, or a From domain with a good
+    history, makes a message a known sender only when the From is validated
+    (aligned SPF or DKIM, or DMARC pass), as with rspamd: anyone can put such
+    an address in From, which skipped the DNSBLs and the junk filter for any
+    domain without a DMARC reject policy. Mail from such senders that does
+    not validate now goes through the junk filter like a new sender's.
+  - Recipients of one incoming message that go to the same place are
+    delivered once: the same address, the same account address or alias
+    with another catchall suffix, or addresses that all go to a domain's
+    catchall destination (for submission, only the same address). A
+    message could name an address up to 1,000 times, or 1,000 made-up
+    addresses at a catchall domain, each analyzed and stored: 50 times a
+    4 MB message took 9.6 s and stored 50 copies. The copy names the first
+    of them as recipient (`Delivered-To`, the Received `for`, the webhook's
+    `RcptTo`); To and Cc still list them all.
+  - SPF's `redirect=` counts toward the limit of 10 DNS lookups, as RFC 7208
+    says: a record redirecting to itself recursed until the stack overflowed,
+    a fatal error that ended the process, for any sender at the second RCPT
+    TO or after DATA.
+  - DKIM hashes a message's headers in linear time: the lists of headers by
+    name were built by prepending, and 50,000 headers with one name, within
+    the header limit, took 16.5 s per signature, for up to 10 signatures.
+  - An incoming DSN's delivery-status part is parsed up to 64 KB
+    (`dsn.MaxDecodeSize`): every recipient block was parsed and kept, 611 MB
+    for one of 50 MB, inside a write to the queue database.
+  - Lookups of names the sender's DNS lists stop after 10: the addresses of
+    PTR names for SPF's `%{p}` macro, as for the `ptr` mechanism, for the
+    reverse-DNS check of each message (`iprev`), and the MX hosts of the
+    MAIL FROM domain. A domain whose first 10 MX hosts have no address is
+    refused as not accepting mail.
+  - SPF looks up no explanation for a failure inside an `include`: the
+    include uses only a pass, so the lookups were for text thrown away.
+  - The hidden `readmessages` command is removed: a performance test from
+    mox that nothing used, whose reading loop copied the thread upgrade's in
+    `store/threads.go`.
+  - DMARC and TLS reports are stored up to 10 MB each, as JSON, and 100 MB
+    per UTC day for all senders together (`reportday`). The limits counted
+    reports and records only: one report with a 15 MB field, a few KB
+    compressed in the mail, took 45 MB of database, 4.5 GB a day per
+    sender. A DMARC report of the 10,000 records allowed is about 5 MB.
+  - The webmail shows a text part up to 2 MB, and a bounce's delivery-status
+    parts up to 1 MB, then cuts them with a note: past the limit, the message
+    could not be opened at all.
+  - Left as is: a ruleset's `MsgFromRegexp` matches the From address without
+    validation, as in mox; its description now says so. Requiring validation
+    would quietly stop matching for existing rulesets. A forged From only
+    picks the mailbox, or with `AcceptRejectsToMailbox` turns a refusal into
+    delivery there; the options that skip spam checks need a validated
+    domain.
+
+- 2026-12-21: from the review of what anyone can reach before logging in, all
+  from mox unless noted:
+  - The failed-login limit per address is checked before each IMAP `LOGIN`
+    and `AUTHENTICATE` and SMTP `AUTH`, which close the connection past it:
+    checked only when a connection opened, 30 connections opened before the
+    limit could try about 12,000 passwords a day instead of 50. The web API
+    counts the attempt before the password check (muxx's): it checked, then
+    counted, so concurrent requests all got checked (40 of 40 in the test).
+    A single sign-on callback counts until it succeeds (muxx's): each sends
+    a code the client chose to the provider.
+  - Wrong two-factor codes are limited per account too, 10 per 15 minutes,
+    in memory (`store/totp.go`): per address only, 1000 addresses could try
+    about 50,000 codes a day, a 14% chance of a match per day. Past it only
+    recovery codes are accepted, so whoever has the password can block the
+    6-digit codes for 15 minutes, not the login. In memory, as a restart,
+    which no client can cause, only clears it, and the database needs no new
+    fields. Turning two-factor authentication on or off clears it too: the
+    wrong codes were guesses against a secret no longer used.
+  - Autodiscover reads at most `webauth.PreLoginMaxBody` within 30 seconds
+    (`webauth.LimitBody`), as does `webauth.Check` for a form CSRF token,
+    which it reads before the session; autoconfig reads only the URL's
+    query. One 200 MB autodiscover request took 859 MB of memory, and a
+    300 MB form to autoconfig or the account page's `/export` wrote 300 MB of
+    temporary files.
+  - Login attempts store and log user agent and login address up to 256
+    bytes (`store.CutClientText`): an IMAP ID of 900 KB was stored with each
+    failed login, up to 10,000 records per account, kept 30 days.
+  - `Accept-Encoding: gzip;q=1` made every response muxx may compress panic
+    (web interfaces, static files, forwarded requests), and `gzip;q=0` still
+    got gzip: the code indexed the wrong list. Qualified 2026-12-26: the web
+    interfaces' own files had a second copy of that code, still broken; there
+    is now one (`mox.AcceptsGzip`).
+  - A `StripPrefix` without trailing slash strips only whole path elements:
+    `/files../secret.txt` served a file next to `Root`, given a
+    `PathRegexp` that does not require the slash.
+  - A failed fetch of the provider configuration is kept for a minute
+    (muxx's): each login waited for its own fetch, up to 30 seconds, one
+    after the other. The admin password's bcrypt no longer holds the admin
+    session lock, and a bad MTA-STS host is logged at debug, not error.
+  Left as is: response times tell existing addresses from unknown ones, as
+  SMTP's RCPT already does.
+- 2026-12-21: from the review of what a logged-in user can reach, all from
+  mox:
+  - IMAP search keys nest at most 100 deep (`searchDepthMax`): one command of
+    about 3 MB, nested over lines joined by literals, overflowed the stack, a
+    fatal error that ended the process for every account.
+  - A ruleset's header field may not contain a line break: map keys are
+    written to `domains.conf` as they are, so a field with a newline, saved
+    from webmail, wrote a file that no longer loaded, and the next start
+    failed. Only line breaks: an indent too many in a file written by hand
+    makes a key start with a tab, and such files load today. Field names are
+    case-sensitive and keys lowercase, so no setting could be added this
+    way. Saving (`Conf.DynamicSave`) also reads back what it would write.
+  - `domains.conf` is replaced through a temporary file and a rename, so a
+    failed write leaves the old file: written in place, a full disk left a
+    mix of both. In place still for a symlink, an unwritable directory, or a
+    rename that fails (a file mounted by itself); not after a failed write,
+    which would fail in place too.
+  - An account's settings are at most 1 MB as written (`admin.AccountSave`),
+    and a request to the account API at most 1 MB: rulesets were added
+    without limit, every save rewrites the whole file, and the API read a
+    request of any size into memory. At most 100 app passwords per account,
+    names up to 256 bytes (each login that may be one reads them all), and
+    100 TLS public keys (all accounts' share a database).
+  - At most 50 webmail event streams per account (`sseMaxPerAccount`), the
+    oldest closed for a new one: a token is used once, but a new one could be
+    fetched for each stream.
+  - Webmail reports a refused settings change as the user's error, as the
+    account page does: it logged it as a server error.
+  Left as is: an import holds the account's write lock and one transaction
+  until it ends, so deliveries to the account wait, and with them the rest
+  of a message that also goes to other accounts. Committing in batches would
+  leave a failed or aborted import half done, where now it changes nothing,
+  and only the account's user can start one.
+- 2026-12-22: from the review of outgoing mail, all from mox:
+  - After STARTTLS, each write gets its own 30-second deadline: the one last
+    set on the connection under TLS stayed, so every write failed 30 seconds after
+    STARTTLS (measured: a delivery failed at 33 s). Large messages and slow
+    servers could not be delivered over TLS, only retried until they bounced.
+  - A delivery attempt ends after 30 minutes over all MX hosts, and smtpclient
+    closes the connection when a call's context ends (`closeOnDone`): reads
+    and writes only had a deadline each, so a server sending a line every 29
+    seconds kept one of the queue's 10 delivery slots forever. A relay
+    transport gets 30 minutes too: its 60 seconds plus 1 per MB, never applied
+    before, would have needed 8 Mbit/s.
+  - A server's response has at most 100 lines (`maxResponseLines`), and a
+    bounce quotes at most 4 KB of it (`dsnSMTPTextMax`): every line was kept,
+    500 MB took 664 MB of memory in 2.6 s, and each bounce, one per recipient,
+    quoted all of it twice.
+  - Webmail and web API sends count toward the daily limits
+    (`Account.SendLimitAdd`, which checks and records in one transaction just
+    before queueing): only SMTP submission recorded sends, so the others were
+    checked against SMTP's count only (measured: 84 messages through the web
+    API with a limit of 30), and concurrent SMTP submissions could all pass
+    the check. The webmail test of the limits sent from unknown addresses, so
+    never reached them.
+  - The web API's multipart requests are at most twice the maximum message
+    size: their files were written to temporary files of any size first
+    (measured: 300 MB).
+  - The webmail's MTA-STS indicator reads stored policies and the DNS record
+    only (`mtastsdb.Cached`): it fetched and stored a policy for every domain
+    typed, kept 180 days and refreshed daily, outside the sending limits.
+  Left as is: queued messages are outside the account's quota and can wait 60
+  days with a delayed send, bounded by the daily limits; outgoing TLS reports
+  (off by default) go to every address the recipient domain lists, as the RFC
+  intends; and a relay with `NoSTARTTLS` sends its password unencrypted, as
+  the admin chose.
+
+- 2026-12-26: a review of the whole codebase, mox's code included, for security,
+  bugs, dead and duplicate code, complexity, tests and documentation, by topic.
+  RFC compliance is a separate review, still to do. What changed on purpose,
+  and why; from mox unless noted:
+  - **Parsing.** Values built one character at a time, or per line, are built in
+    linear time (HTML preview: 10 s CPU for 1 MB of `<p>a`; addresses; header
+    fields). DMARC and TLS reports are limited while parsing
+    (`moxio.CharLimitReader`): a few KB compressed, 20 MB of empty elements,
+    took 1.5 GB (DMARC) and 3.7 GB (TLS), from anyone whose domain passes DMARC.
+  - **DKIM.** Keys over 8192 bits are refused (`maxRSABits`; 262,144 bits took
+    1.45 s per signature), the body is hashed without keeping long lines in
+    memory, and the algorithm in metrics is a known one or `other`.
+  - **DMARC records.** Values keep their case where it matters: report addresses
+    were lower-cased, and `sp=Reject` at the end made a record invalid.
+  - **SMTP.** A message that fails to store is answered with an error: with one
+    recipient it was answered 250 and lost. `AUTH=+` in MAIL FROM no longer
+    panics. The junk filter's database is closed before DNSBL lookups.
+  - **Connection limits** for IMAP and SMTP are checked before the TLS
+    handshake, and HTTP has one too (1000 open connections per address, 3000
+    and 9000 per network), except on ports with `Forwarded` or
+    `RateLimitDisabled`: a proxy's connections come from one address.
+  - **TLS client certificates** log in after the handshake, not during it: a
+    copied certificate, without its key, reset the failed-login limit of the
+    address and was logged as a login. So a refused certificate gets an IMAP
+    or SMTP error instead of a TLS alert.
+  - **Sessions.** Ending sessions takes its lock before the database
+    transaction (`(*Account).sessionsClear`); the reverse order could hang every
+    web session until a restart (muxx's). And the lock all accounts share is no
+    longer held during a database write (`sessionsWriteLock`): one user's import
+    stopped the web sessions of everyone until it was done.
+  - **Forwarding.** Only websockets are forwarded as `Upgrade`: any other value,
+    e.g. `h2c`, opens a connection to the backend that skips the web handlers.
+    `X-Forwarded-*` headers are set after the client's `Connection` header is
+    applied, which could strip them.
+  - **ACME.** Names muxx does not serve are refused before autocert sees them,
+    and are neither logged as errors nor counted as failed requests.
+  - **Threads.** At most the last 100 `References` of a message are looked up
+    (`maxThreadReferences`), and messages waiting for a parent are kept by
+    database ID, so the same-subject rule holds for them too.
+  - **Storage.** A failed IMAP move removed the message files of the original:
+    IMAP and the web interfaces now share `Account.MessageMove`.
+  - **Names.** New mailbox names are at most 1000 bytes, IMAP LIST patterns
+    10,000. Domain names follow DNS limits: labels of 1 to 63 bytes, 253 in all.
+  - **Queue.** Bounces are delivered before the queue's database transaction,
+    and wait at most 5 seconds for a locked account (`accountWaitMax`), once
+    while it stays locked, not for each recipient: one user holding their own
+    account locked stopped all delivery. A bounce still waiting when the server
+    stops is lost. Recipients on the suppression list are refused also when a
+    message goes to several at a domain; only the first was checked. Messages
+    an admin drops or fails use their own account's webhook. Hold rules and
+    filters need all their conditions to match; some matched on any.
+    Each refused recipient fails with its own response. Only an account's own
+    failures add to its suppression list. Webhook URLs are not logged: they
+    can hold credentials.
+  - **Reports sent.** At most 10 DMARC report addresses per domain; an external
+    address is checked at the domain whose policy names it; a retried TLS
+    report keeps its day; addresses that got a DMARC report do not get it again
+    when another failed. TLS report addresses stay unlimited (see 2026-12-22).
+  - **Web API.** Requests a browser sends from another site are refused.
+    `Headers` cannot repeat a header `Send` sets itself.
+    `MessagePartGet` answers `application/octet-stream`: an HTML part ran as a
+    page of the server.
+  - **Passwords** over 72 bytes are refused: bcrypt does not take them. A
+    generated password needs the two-factor code, as a chosen one.
+  - **Settings.** `Conf.DynamicSave` works on a copy: a refused change could
+    leave parts of itself in the running configuration. `mox-/config.go` is
+    split into `configstatic.go`, `configdynamic.go` and `configsave.go`.
+  - **Root.** Fixing owners and permissions at start, as root, does not follow
+    symlinks and skips files with several hard links (`fixpermsDir`), and root
+    no longer writes `receivedid.key`: the `muxx` user can write in those
+    directories, and could point either at any file.
+  - **Removed**, as nothing used them: unlisted commands `dmarcdb addreport`,
+    `tlsrptdb addreport`, `queuefillretired` and `junk play`, and parts of the
+    `imapclient` package.
+  - **Browser code** has tests: `browsertest` runs the web interfaces in a
+    headless Chrome, with the Go tests, without a new dependency. Code the
+    three interfaces had copies of is in `lib.ts`.
+  Left as is, known: a successful login resets the failed-login count of its
+  address, so an account holder can keep trying other accounts from there (a
+  shared home address would otherwise lock itself out); changing the password
+  while logged in does not ask for the current one; admins can read transport
+  passwords in the configuration; the configuration directory belongs to the
+  `muxx` user while root reads files it names, so a taken-over `muxx` process
+  is not fully contained; a logged-in user can spend CPU on searches.
+  Kept: `scram`'s server side, used by tests only; `webapi`'s own
+  `limitReader`, so the client package has no internal imports; the parsers of
+  `mtasts` and `tlsrpt`, each following its own RFC; `quickstart` as one long
+  function, a script run top to bottom.
+
+## Authentication decisions
+
+Decided 2026-12-04 for the authentication work; reopen only with a new reason.
+
+- Two-factor authentication alone refuses the account password for IMAP,
+  submission and the web API, as Google and Apple do: they cannot ask for a
+  code. A first version also waited for an app password, which left IMAP open
+  with the password alone after enabling it.
+- No CRAM-MD5 or SCRAM, decided 2026-12-05, as Google, Apple and Microsoft do
+  without them: a challenge mechanism checks one stored secret per account, and
+  app passwords mean several. SCRAM was kept at first by giving app passwords
+  the account password's salt and trying each; dropping it removed that and
+  the password-equivalent CRAM-MD5 secret from the database. TLS protects the
+  password. The fields stay in the database types, empty, so a rollback opens
+  the database. After a rollback to a build with SCRAM, set the account
+  password again before adding app passwords: that build needs its SCRAM salt.
+- Changing the account password removes all app passwords, as Google and Apple
+  do.
+- Admins can list and remove an account's app passwords, not create them: an
+  app password is shown once, and only its user should see it.
+- Passkeys only through the identity provider (OIDC); the built-in second
+  factor is TOTP only.
+- `AdminPasswordFile` stays as emergency login; `NoAdminPassword` switches it
+  off.
+- Single sign-on counts as the second factor, per domain with `LoginOIDC`
+  (off by default; it replaced `NoLocalWebLogin`, which only covered the web):
+  the account password of such accounts is refused everywhere, IMAP,
+  submission and the web API need app passwords, and muxx's own code is not
+  asked after a login through the identity provider. It applies to an account
+  with any address at such a domain, as the provider selects accounts by any
+  address; not by the login address, which could be at another domain, and not
+  by the account's default domain, which can be empty. Per domain, so accounts
+  without a user at the provider keep working.
+- Only `LoginOIDC` makes single sign-on the second factor, decided 2026-12-16:
+  an account without it that has two-factor authentication on also gives its
+  code after logging in through the identity provider, whose login may lack a
+  second factor; otherwise single sign-on would get around the code the user
+  turned on. The login at the provider is kept in a cookie signed by the running
+  process (`oidcPending`) until the code is given, at most 5 minutes; the page
+  asks for it at `#oidc2fa`, and `Login` without username and password takes
+  it.
+- Sessions end when the credentials change, and an admin can end them ("End
+  sessions" on the account's admin page): web sessions, and logged-in IMAP and
+  SMTP connections and webmail event streams ("live logins", `store/live.go`),
+  which the server closes so clients log in again under the current rules. A
+  password change, two-factor authentication on or off, a disabled login or the
+  admin end them all, except the user's own session when they did it (the admin
+  can remove all app passwords at the same time); a removed app password ends
+  only the connections logged in with it (live logins record the app password's
+  ID, which also gives the count of connections shown per app password), and
+  a removed TLS public key only those logged in with it (they record its
+  fingerprint, also through a later EXTERNAL login); a login that checked an
+  app password or key just before its removal is ended when it registers, and
+  so is one whose check started before the event that ended all of the
+  account's logins (a password change during the check could otherwise leave
+  it open with the old password, added 2026-12-17); a
+  switch to single sign-on refuses password sessions at once (sessions record `ViaOIDC`)
+  and closes password connections within 30 seconds, as it is configuration
+  without an event. Unlike mox, which keeps connections open when a login is
+  disabled. A login disabled
+  by editing `domains.conf` by hand leaves connections open until they
+  reconnect: checking for it would mean reading the config periodically even
+  without single sign-on, which the tests' config reloads race with.
+- TLS client certificates keep working with two-factor authentication, like app
+  passwords: per-device credentials, added after logging in, removable one by
+  one.
+- OIDC for the web pages only, no OAUTHBEARER/XOAUTH2 for IMAP and submission:
+  iOS Mail cannot do OAuth with a self-hosted server, so app passwords are
+  needed anyway.
+- Admin rights from the identity provider's groups (`AdminGroups`) end 12 hours
+  after the login, decided 2026-12-17: an admin session keeps the groups of its
+  login, and its lifetime extends with each use, so someone removed from the
+  group at the provider stayed admin while using it. The account's own `Admin`
+  and OpenFGA are checked on each use, as before.
+- OpenFGA only decides who is admin for now, through `authz.Check`, the one
+  place for permission checks, so finer permissions can be added there.

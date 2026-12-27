@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -462,7 +463,7 @@ test
 		recipients: []string{"xmjl@mox.example"},
 		resps:      []Response{{Code: smtp.C452StorageFull}},
 	}
-	test(msg, multi3, nil, nil, Error{Code: smtp.C452StorageFull, Command: "rcptto", Line: "452 maybe"}, nil)
+	test(msg, multi3, nil, nil, Error{Code: smtp.C452StorageFull, Command: "rcptto", Line: "452 maybe", Err: fmt.Errorf("%w: got %d, expected 2xx", ErrStatus, 452)}, nil)
 
 	authPlain := func(l []string, cs *tls.ConnectionState) (sasl.Client, error) {
 		return sasl.NewClientPlain("test", "test"), nil
@@ -812,8 +813,8 @@ func TestErrors(t *testing.T) {
 		msg := ""
 		_, err = c.DeliverMultiple(ctx, "postmaster@other.example", []string{"mjl@mox.example", "mjl@mox.example"}, int64(len(msg)), strings.NewReader(msg), false, false, false)
 		var xerr Error
-		if err == nil || !errors.Is(err, errNoRecipients) || !errors.As(err, &xerr) || xerr.Permanent {
-			panic(fmt.Errorf("got %#v (%s) expected errNoRecipients with non-Permanent", err, err))
+		if err == nil || !errors.Is(err, ErrNoRecipients) || !errors.As(err, &xerr) || xerr.Permanent {
+			panic(fmt.Errorf("got %#v (%s) expected ErrNoRecipients with non-Permanent", err, err))
 		}
 		c.Close()
 	})
@@ -846,8 +847,8 @@ func TestErrors(t *testing.T) {
 		msg := ""
 		_, err = c.DeliverMultiple(ctx, "postmaster@other.example", []string{"mjl@mox.example", "mjl@mox.example"}, int64(len(msg)), strings.NewReader(msg), false, false, false)
 		var xerr Error
-		if err == nil || !errors.Is(err, errNoRecipientsPipelined) || !errors.As(err, &xerr) || xerr.Permanent {
-			panic(fmt.Errorf("got %#v (%s), expected errNoRecipientsPipelined with non-Permanent", err, err))
+		if err == nil || !errors.Is(err, ErrNoRecipients) || !errors.As(err, &xerr) || xerr.Permanent {
+			panic(fmt.Errorf("got %#v (%s), expected ErrNoRecipients with non-Permanent", err, err))
 		}
 		c.Close()
 	})
@@ -999,4 +1000,195 @@ func fakeCert(t *testing.T, expired bool) tls.Certificate {
 		Leaf:        cert,
 	}
 	return c
+}
+
+// Writes after STARTTLS each get their own deadline, not the one last set before
+// TLS, which failed every write 30 seconds after STARTTLS.
+func TestWriteTimeoutAfterSTARTTLS(t *testing.T) {
+	defer func(d time.Duration) { writeTimeout = d }(writeTimeout)
+	writeTimeout = 200 * time.Millisecond
+
+	ctx := context.Background()
+	log := mlog.New("smtpclient", nil)
+	cert := fakeCert(t, false)
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		s.writeline("250-mox.example")
+		s.writeline("250 STARTTLS")
+		s.readline("STARTTLS")
+		s.writeline("220 go")
+		tlsConn := tls.Server(s.conn, &tls.Config{Certificates: []tls.Certificate{cert}})
+		s = xserver{tlsConn, bufio.NewReader(tlsConn)}
+		s.readline("EHLO")
+		time.Sleep(3 * writeTimeout) // Past the deadline set before TLS.
+		s.writeline("250 mox.example")
+		s.readline("MAIL FROM:")
+		s.writeline("250 ok")
+		s.readline("RCPT TO:")
+		s.writeline("250 ok")
+		s.readline("DATA")
+		s.writeline("354 go")
+		s.readline(".")
+		s.writeline("250 ok")
+	}, func(conn net.Conn) {
+		c, err := New(ctx, log.Logger, conn, TLSOpportunistic, false, localhost, zerohost, Opts{})
+		if err != nil {
+			panic(err)
+		}
+		err = c.Deliver(ctx, "postmaster@other.example", "mjl@mox.example", 0, strings.NewReader(""), false, false, false)
+		if err != nil {
+			panic(fmt.Errorf("deliver: %v", err))
+		}
+	})
+}
+
+// A response may have at most maxResponseLines lines, the remote server chooses
+// how many it sends.
+func TestResponseLines(t *testing.T) {
+	ctx := context.Background()
+	log := mlog.New("smtpclient", nil)
+	for _, n := range []int{maxResponseLines - 1, maxResponseLines} {
+		run(t, func(s xserver) {
+			s.writeline("220 mox.example")
+			s.readline("EHLO")
+			for range n {
+				if _, err := fmt.Fprintf(s.conn, "250-x\r\n"); err != nil {
+					return // Client closed the connection.
+				}
+			}
+			s.writeline("250 mox.example")
+		}, func(conn net.Conn) {
+			_, err := New(ctx, log.Logger, conn, TLSSkip, false, localhost, zerohost, Opts{})
+			if n < maxResponseLines && err != nil {
+				panic(fmt.Errorf("%d lines: %v", n+1, err))
+			} else if n == maxResponseLines && !errors.Is(err, ErrProtocol) {
+				panic(fmt.Errorf("%d lines: got %v, expected ErrProtocol", n+1, err))
+			}
+		})
+	}
+}
+
+// The context bounds a call: reads and writes only have a deadline each, so a
+// server sending a line just before each deadline kept a call going.
+func TestContextDeadline(t *testing.T) {
+	log := mlog.New("smtpclient", nil)
+	trickle := func(s xserver) {
+		for range 20 {
+			if _, err := fmt.Fprintf(s.conn, "250-slow\r\n"); err != nil {
+				return // Client closed the connection.
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		s.writeline("250 ok")
+	}
+	check := func(what string, start time.Time, err error) {
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > time.Second {
+			panic(fmt.Errorf("%s: got %v after %v, expected deadline error within a second", what, err, time.Since(start)))
+		}
+	}
+
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		trickle(s)
+	}, func(conn net.Conn) {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err := New(ctx, log.Logger, conn, TLSSkip, false, localhost, zerohost, Opts{})
+		check("new", start, err)
+	})
+
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		s.writeline("250 mox.example")
+		s.readline("MAIL FROM:")
+		trickle(s)
+	}, func(conn net.Conn) {
+		c, err := New(context.Background(), log.Logger, conn, TLSSkip, false, localhost, zerohost, Opts{})
+		if err != nil {
+			panic(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		err = c.Deliver(ctx, "postmaster@other.example", "mjl@mox.example", 0, strings.NewReader(""), false, false, false)
+		check("deliver", start, err)
+	})
+}
+
+type closeConn struct {
+	net.Conn
+	closed atomic.Bool
+}
+
+func (c *closeConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+// Close closes the connection also when QUIT cannot be written.
+func TestCloseBroken(t *testing.T) {
+	log := mlog.New("smtpclient", nil)
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		s.writeline("250 mox.example")
+	}, func(conn net.Conn) {
+		cc := &closeConn{Conn: conn}
+		c, err := New(context.Background(), log.Logger, cc, TLSSkip, false, localhost, zerohost, Opts{})
+		if err != nil {
+			panic(err)
+		}
+		conn.Close() // Write fails.
+		if err := c.Close(); err == nil {
+			panic("close without error for broken connection")
+		}
+		if !cc.closed.Load() {
+			panic("connection not closed")
+		}
+	})
+}
+
+// All recipients refused: each has its own response and error.
+func TestRecipientsRefused(t *testing.T) {
+	log := mlog.New("smtpclient", nil)
+	for _, pipelining := range []bool{false, true} {
+		run(t, func(s xserver) {
+			s.writeline("220 mox.example")
+			s.readline("EHLO")
+			s.writeline("250-mox.example")
+			if pipelining {
+				s.writeline("250-PIPELINING")
+			}
+			s.writeline("250 ENHANCEDSTATUSCODES")
+			s.readline("MAIL FROM:")
+			s.writeline("250 2.0.0 ok")
+			s.readline("RCPT TO:")
+			s.writeline("550 5.1.1 unknown")
+			s.readline("RCPT TO:")
+			s.writeline("451 4.7.1 later")
+			if pipelining {
+				s.readline("DATA")
+				s.writeline("503 5.5.1 no recipients")
+			}
+			s.readline("QUIT")
+			s.writeline("221 2.0.0 ok")
+		}, func(conn net.Conn) {
+			c, err := New(context.Background(), log.Logger, conn, TLSSkip, false, localhost, zerohost, Opts{})
+			if err != nil {
+				panic(err)
+			}
+			resps, err := c.DeliverMultiple(context.Background(), "a@mox.example", []string{"b@other.example", "c@other.example"}, 0, strings.NewReader(""), false, false, false)
+			if !errors.Is(err, ErrNoRecipients) || len(resps) != 2 {
+				panic(fmt.Errorf("got %v, %d responses, expected ErrNoRecipients and 2 responses", err, len(resps)))
+			}
+			if !resps[0].Permanent || resps[0].Secode != "1.1" || !errors.Is(resps[0].Err, ErrStatus) || resps[1].Permanent || resps[1].Code != 451 || !errors.Is(resps[1].Err, ErrStatus) {
+				panic(fmt.Errorf("unexpected responses %#v", resps))
+			}
+			c.Close()
+		})
+	}
 }

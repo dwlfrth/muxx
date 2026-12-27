@@ -8,7 +8,6 @@ import (
 	"crypto/ed25519"
 	cryptorand "crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -454,86 +453,36 @@ func (c *conn) loginAttempt(useTLS bool, authMech string) store.LoginAttempt {
 	}
 }
 
-// makeTLSConfig makes a new tls config that is bound to the connection for
-// possible client certificate authentication in case of submission.
+// makeTLSConfig returns the tls config for the connection, for submission
+// requesting a client certificate for possible authentication.
 func (c *conn) makeTLSConfig() *tls.Config {
 	if !c.submission || c.noTLSClientAuth {
 		return c.baseTLSConfig
 	}
 
-	// We clone the config so we can set VerifyPeerCertificate below to a method bound
-	// to this connection. Earlier, we set session keys explicitly on the base TLS
-	// config, so they can be used for this connection too.
+	// Earlier, we set session keys explicitly on the base TLS config, so they can be
+	// used for this connection too.
 	tlsConf := c.baseTLSConfig.Clone()
 
 	// Allow client certificate authentication, for use with the sasl "external"
 	// authentication mechanism.
 	tlsConf.ClientAuth = tls.RequestClientCert
 
-	// We verify the client certificate during the handshake. The TLS handshake is
-	// initiated explicitly for incoming connections and during starttls, so we can
-	// immediately extract the account name and address used for authentication.
-	tlsConf.VerifyPeerCertificate = c.tlsClientAuthVerifyPeerCert
-
 	return tlsConf
 }
 
-// tlsClientAuthVerifyPeerCert can be used as tls.Config.VerifyPeerCertificate, and
-// sets authentication-related fields on conn. This is not called on resumed TLS
-// connections.
-func (c *conn) tlsClientAuthVerifyPeerCert(rawCerts [][]byte, verifiedChains [][]*x509.Certificate) error {
-	if len(rawCerts) == 0 {
-		return nil
-	}
-
-	// If we had too many authentication failures from this IP, don't attempt
-	// authentication. If this is a new incoming connetion, it is closed after the TLS
-	// handshake.
-	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
-		return nil
-	}
-
-	cert, err := x509.ParseCertificate(rawCerts[0])
-	if err != nil {
-		c.log.Debugx("parsing tls client certificate", err)
-		return err
-	}
-	if err := c.tlsClientAuthVerifyPeerCertParsed(cert); err != nil {
-		c.log.Debugx("verifying tls client certificate", err)
-		return fmt.Errorf("verifying client certificate: %w", err)
-	}
-	return nil
-}
-
-// tlsClientAuthVerifyPeerCertParsed verifies a client certificate. Called both for
-// fresh and resumed TLS connections.
-func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
+// tlsClientAuth logs in with a TLS client certificate, after the handshake: only
+// then has the client proven it has the private key. Done during the handshake,
+// a copy of someone's certificate, which is not secret, was a successful login for
+// the login attempts and the limit on failed logins.
+func (c *conn) tlsClientAuth(cert *x509.Certificate) error {
 	if c.account != nil {
 		return fmt.Errorf("cannot authenticate with tls client certificate after previous authentication")
 	}
 
-	la := c.loginAttempt(false, "tlsclientauth")
+	la := c.loginAttempt(true, "tlsclientauth")
 	defer func() {
-		// Get TLS connection state in goroutine because we are called while performing the
-		// TLS handshake, which already has the tls connection locked.
-		conn := c.conn.(*tls.Conn)
-		logbg := c.logbg() // Evaluate attributes now, can't do it in goroutine.
-		go func() {
-			defer func() {
-				// In case of panic don't take the whole program down.
-				x := recover()
-				if x != nil {
-					c.log.Error("recover from panic", slog.Any("panic", x))
-					debug.PrintStack()
-					metrics.PanicInc(metrics.Smtpserver)
-				}
-			}()
-
-			state := conn.ConnectionState()
-			la.TLS = store.LoginAttemptTLS(&state)
-			store.LoginAttemptAdd(context.Background(), logbg, la)
-		}()
-
+		store.LoginAttemptAdd(context.Background(), c.logbg(), la)
 		if la.Result == store.AuthSuccess {
 			mox.LimiterFailedAuth.Reset(c.remoteIP, time.Now())
 		} else {
@@ -554,53 +503,23 @@ func (c *conn) tlsClientAuthVerifyPeerCertParsed(cert *x509.Certificate) error {
 		}
 	}()
 
-	shabuf := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	fp := base64.RawURLEncoding.EncodeToString(shabuf[:])
-	la.TLSPubKeyFingerprint = fp
 	checked := time.Now()
-	pubKey, err := store.TLSPublicKeyGet(context.TODO(), fp)
+	// Messages can be submitted without another authentication, so always check for a
+	// disabled login.
+	never := func(store.TLSPublicKey) bool { return false }
+	acc, pubKey, err := store.OpenTLSPublicKey(c.log, cert, never, &la)
 	if err != nil {
-		if err == bstore.ErrAbsent {
-			la.Result = store.AuthBadCredentials
-		}
-		return fmt.Errorf("looking up tls public key with fingerprint %s, subject %q, issuer %q: %v", fp, cert.Subject, cert.Issuer, err)
-	}
-	la.LoginAddress = pubKey.LoginAddress
-
-	// Verify account exists and still matches address. We don't check for account
-	// login being disabled if preauth is disabled. In that case, sasl external auth
-	// will be done before credentials can be used, and login disabled will be checked
-	// then, where it will result in a more helpful error message.
-	checkLoginDisabled := !pubKey.NoIMAPPreauth
-	acc, accName, _, err := store.OpenEmail(c.log, pubKey.LoginAddress, checkLoginDisabled)
-	la.AccountName = accName
-	if err != nil {
-		if errors.Is(err, store.ErrLoginDisabled) {
-			la.Result = store.AuthLoginDisabled
-		}
-		return fmt.Errorf("opening account for address %s for public key %s: %w", pubKey.LoginAddress, fp, err)
-	}
-	defer func() {
-		if acc != nil {
-			err := acc.Close()
-			c.log.Check(err, "close account")
-		}
-	}()
-	la.AccountName = acc.Name
-	if acc.Name != pubKey.Account {
-		return fmt.Errorf("tls client public key %s is for account %s, but email address %s is for account %s", fp, pubKey.Account, pubKey.LoginAddress, acc.Name)
+		return err
 	}
 
 	c.authFailed = 0
 	c.account = acc
-	acc = nil // Prevent cleanup by defer.
 	c.username = pubKey.LoginAddress
 	c.authTLS = true
-	c.tlsKey = fp
-	c.liveLoginSet(true, checked, false, 0, fp)
-	la.Result = store.AuthSuccess
+	c.tlsKey = pubKey.Fingerprint
+	c.liveLoginSet(true, checked, false, 0, pubKey.Fingerprint)
 	c.log.Debug("tls client authenticated with client certificate",
-		slog.String("fingerprint", fp),
+		slog.String("fingerprint", pubKey.Fingerprint),
 		slog.String("username", c.username),
 		slog.String("account", c.account.Name),
 		slog.Any("remote", c.remoteIP))
@@ -645,11 +564,17 @@ func (c *conn) xtlsHandshakeAndAuthenticate(conn net.Conn) {
 	cancel()
 
 	cs := tlsConn.ConnectionState()
-	if cs.DidResume && len(cs.PeerCertificates) > 0 && !c.noTLSClientAuth {
-		// Verify client after session resumption.
-		err := c.tlsClientAuthVerifyPeerCertParsed(cs.PeerCertificates[0])
-		if err != nil {
-			panic(fmt.Errorf("tls verify client certificate after resumption: %s (%w)", err, errIO))
+	// With too many authentication failures from this IP, don't attempt authentication.
+	// If this is a new incoming connection, it is closed after the TLS handshake.
+	if c.submission && len(cs.PeerCertificates) > 0 && !c.noTLSClientAuth && mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
+		if err := c.tlsClientAuth(cs.PeerCertificates[0]); err != nil {
+			if errors.Is(err, store.ErrLoginDisabled) {
+				c.xwritecodeline(smtp.C525AccountDisabled, smtp.SePol7AccountDisabled13, "login disabled for account", nil)
+			} else {
+				c.xwritecodeline(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "tls client certificate not accepted", nil)
+			}
+			c.xflush()
+			panic(fmt.Errorf("tls client certificate authentication: %w (%w)", err, errIO))
 		}
 	}
 
@@ -985,6 +910,25 @@ func serve(listenerName string, cid int64, hostname dns.Domain, tlsConfig *tls.C
 		}
 	}()
 
+	// Limits are checked before the TLS handshake: connections that do not complete it
+	// count too, and a refused one should not cost us a handshake. Without TLS, we
+	// can still tell why.
+	refuse := func(msg string) {
+		c.log.Debug("refusing connection", slog.String("reason", msg), slog.Any("remoteip", c.remoteIP))
+		if !xtls || viaHTTPS {
+			c.xwritecodeline(smtp.C421ServiceUnavail, smtp.SePol7Other0, msg, nil)
+		}
+	}
+	if !limiterConnectionRate.Add(c.remoteIP, time.Now(), 1) {
+		refuse("connection rate from your ip or network too high, slow down please")
+		return
+	}
+	if !limiterConnections.Add(c.remoteIP, time.Now(), 1) {
+		refuse("too many open connections from your ip or network")
+		return
+	}
+	defer limiterConnections.Add(c.remoteIP, time.Now(), -1)
+
 	if xtls && !viaHTTPS {
 		// Start TLS on connection. We perform the handshake explicitly, so we can set a
 		// timeout, do client certificate authentication, log TLS details afterwards.
@@ -999,11 +943,6 @@ func serve(listenerName string, cid int64, hostname dns.Domain, tlsConfig *tls.C
 	default:
 	}
 
-	if !limiterConnectionRate.Add(c.remoteIP, time.Now(), 1) {
-		c.xwritecodeline(smtp.C421ServiceUnavail, smtp.SePol7Other0, "connection rate from your ip or network too high, slow down please", nil)
-		return
-	}
-
 	// If remote IP/network resulted in too many authentication failures, refuse to serve.
 	if submission && !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
 		metrics.AuthenticationRatelimitedInc("submission")
@@ -1011,13 +950,6 @@ func serve(listenerName string, cid int64, hostname dns.Domain, tlsConfig *tls.C
 		c.xwritecodeline(smtp.C421ServiceUnavail, smtp.SePol7Other0, "too many auth failures", nil)
 		return
 	}
-
-	if !limiterConnections.Add(c.remoteIP, time.Now(), 1) {
-		c.log.Debug("refusing connection due to many open connections", slog.Any("remoteip", c.remoteIP))
-		c.xwritecodeline(smtp.C421ServiceUnavail, smtp.SePol7Other0, "too many open connections from your ip or network", nil)
-		return
-	}
-	defer limiterConnections.Add(c.remoteIP, time.Now(), -1)
 
 	// We register and unregister the original connection, in case c.conn is replaced
 	// with a TLS connection later on.
@@ -1152,7 +1084,7 @@ func (c *conn) xneedHello() {
 // reporting address), abort command.
 func (c *conn) xneedTLSForDelivery(rcpt smtp.Path) {
 	// For TLS reports, we allow the message in even without TLS, because there may be
-	// TLS interopability problems. ../rfc/8460:316
+	// TLS interoperability problems. ../rfc/8460:316
 	if c.requireTLSForDelivery && !c.tls && !isTLSReportRecipient(rcpt) {
 		// ../rfc/3207:148
 		xsmtpUserErrorf(smtp.C530SecurityRequired, smtp.SePol7Other0, "STARTTLS required for mail delivery")
@@ -1271,13 +1203,7 @@ func (c *conn) cmdStarttls(p *parser) {
 	// don't want to log the TLS stream. So we'll do TLS on the underlying connection,
 	// but make sure any bytes already read and in the buffer are used for the TLS
 	// handshake.
-	conn := c.conn
-	if n := c.xbr.Buffered(); n > 0 {
-		conn = &moxio.PrefixConn{
-			PrefixReader: io.LimitReader(c.xbr, int64(n)),
-			Conn:         conn,
-		}
-	}
+	conn := moxio.PrefixConn(c.conn, c.xbr)
 
 	// We add the cid to the output, to help debugging in case of a failing TLS connection.
 	c.xwritecodeline(smtp.C220ServiceReady, smtp.SeOther00, "go! ("+mox.ReceivedID(c.cid)+")", nil)
@@ -1322,6 +1248,15 @@ func (c *conn) cmdAuth(p *parser) {
 	if c.mailFrom != nil {
 		// ../rfc/4954:157
 		xsmtpUserErrorf(smtp.C503BadCmdSeq, smtp.SeProto5BadCmdOrSeq1, "authentication not allowed during mail transaction")
+	}
+
+	// Checked before each attempt, not only when the connection opens: connections
+	// opened before the limit was reached kept guessing passwords.
+	if !mox.LimiterFailedAuth.CanAdd(c.remoteIP, time.Now(), 1) {
+		metrics.AuthenticationRatelimitedInc("submission")
+		c.log.Debug("closing connection due to many auth failures", slog.Any("remoteip", c.remoteIP))
+		c.xwritecodeline(smtp.C421ServiceUnavail, smtp.SePol7Other0, "too many auth failures", nil)
+		panic(errIO)
 	}
 
 	// Whether the account password was used, not an app password or client
@@ -1471,7 +1406,7 @@ func (c *conn) cmdAuth(p *parser) {
 		// clients, see Internet-Draft (I-D):
 		// https://datatracker.ietf.org/doc/html/draft-murchison-sasl-login-00
 
-		la.LoginAddress = "login"
+		la.AuthMech = "login"
 
 		// ../rfc/4954:343
 		// ../rfc/4954:326
@@ -1535,6 +1470,11 @@ func (c *conn) cmdAuth(p *parser) {
 		checked = time.Now()
 		account, la.AccountName, _, err = store.OpenEmail(c.log, username, false)
 		mainPassword, tlsKey = false, c.tlsKey
+		if errors.Is(err, store.ErrUnknownCredentials) {
+			la.Result = store.AuthBadCredentials
+			c.log.Info("failed authentication attempt", slog.String("username", username), slog.Any("remote", c.remoteIP))
+			xsmtpUserErrorf(smtp.C535AuthBadCreds, smtp.SePol7AuthBadCreds8, "bad user/pass")
+		}
 		xcheckf(err, "looking up username from tls client authentication")
 
 	default:
@@ -2310,25 +2250,6 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 		msgPrefix = append(msgPrefix, "Date: "+time.Now().Format(message.RFC5322Z)+"\r\n"...)
 	}
 
-	// Check outgoing message rate limit.
-	err = c.account.DB.Read(ctx, func(tx *bstore.Tx) error {
-		rcpts := make([]smtp.Path, len(c.recipients))
-		for i, r := range c.recipients {
-			rcpts[i] = r.Addr
-		}
-		msglimit, rcptlimit, err := c.account.SendLimitReached(tx, rcpts)
-		xcheckf(err, "checking sender limit")
-		if msglimit >= 0 {
-			metricSubmission.WithLabelValues("messagelimiterror").Inc()
-			xsmtpUserErrorf(smtp.C451LocalErr, smtp.SePol7DeliveryUnauth1, "max number of messages (%d) over past 24h reached, try increasing per-account setting MaxOutgoingMessagesPerDay", msglimit)
-		} else if rcptlimit >= 0 {
-			metricSubmission.WithLabelValues("recipientlimiterror").Inc()
-			xsmtpUserErrorf(smtp.C451LocalErr, smtp.SePol7DeliveryUnauth1, "max number of new/first-time recipients (%d) over past 24h reached, try increasing per-account setting MaxFirstTimeRecipientsPerDay", rcptlimit)
-		}
-		return nil
-	})
-	xcheckf(err, "read-only transaction")
-
 	// We gather any X-Mox-Extra-* headers into the "extra" data during queueing, which
 	// will make it into any webhook we deliver.
 	// todo: remove the X-Mox-Extra-* headers from the message. we don't currently rewrite the message...
@@ -2461,6 +2382,26 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 		qml[i] = qm
 	}
 
+	// Check and record the outgoing message rate limit.
+	var msglimit, rcptlimit int
+	err = c.account.DB.Write(ctx, func(tx *bstore.Tx) error {
+		rcpts := make([]smtp.Path, len(c.recipients))
+		for i, r := range c.recipients {
+			rcpts[i] = r.Addr
+		}
+		var err error
+		msglimit, rcptlimit, err = c.account.SendLimitAdd(tx, rcpts)
+		return err
+	})
+	xcheckf(err, "checking sender limit")
+	if msglimit >= 0 {
+		metricSubmission.WithLabelValues("messagelimiterror").Inc()
+		xsmtpUserErrorf(smtp.C451LocalErr, smtp.SePol7DeliveryUnauth1, "max number of messages (%d) over past 24h reached, try increasing per-account setting MaxOutgoingMessagesPerDay", msglimit)
+	} else if rcptlimit >= 0 {
+		metricSubmission.WithLabelValues("recipientlimiterror").Inc()
+		xsmtpUserErrorf(smtp.C451LocalErr, smtp.SePol7DeliveryUnauth1, "max number of new/first-time recipients (%d) over past 24h reached, try increasing per-account setting MaxFirstTimeRecipientsPerDay", rcptlimit)
+	}
+
 	// todo: it would be good to have a limit on messages (count and total size) a user has in the queue. also/especially with futurerelease. ../rfc/4865:387
 	if err := queue.Add(ctx, c.log, c.account.Name, dataFile, qml...); err != nil && errors.Is(err, queue.ErrFromID) && !genFromID {
 		// todo: should we return this error during the "rcpt to" command?
@@ -2482,17 +2423,6 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 			slog.Bool("msgsmtputf8", c.msgsmtputf8),
 			slog.Int64("msgsize", qml[i].Size))
 	}
-
-	err = c.account.DB.Write(ctx, func(tx *bstore.Tx) error {
-		for _, rcpt := range c.recipients {
-			outgoing := store.Outgoing{Recipient: rcpt.Addr.XString(true)}
-			if err := tx.Insert(&outgoing); err != nil {
-				return fmt.Errorf("adding outgoing message: %v", err)
-			}
-		}
-		return nil
-	})
-	xcheckf(err, "adding outgoing messages")
 
 	c.transactionGood++
 	c.transactionBad-- // Compensate for early earlier pessimistic increase.
@@ -2870,25 +2800,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		rcptAuthResults.Methods = append(rcptAuthResults.Methods, rcptDMARCMethod)
 
 		// Prepend reason as message header, for easy viewing in mail clients.
-		var xmox string
-		if a0.reason != "" {
-			hw := &message.HeaderWriter{}
-			hw.Add(" ", moxvar.HeaderPrefix()+"Reason:")
-			hw.Add(" ", a0.reason)
-			for i, s := range a0.reasonText {
-				if i == 0 {
-					s = "; " + s
-				} else {
-					hw.Newline()
-				}
-				// Just in case any of the strings has a newline, replace it with space to not break the message.
-				s = strings.ReplaceAll(s, "\n", " ")
-				s = strings.ReplaceAll(s, "\r", " ")
-				s += ";"
-				hw.AddWrap([]byte(s), true)
-			}
-			xmox = hw.String()
-		}
+		xmox := reasonHeader(a0.reason, a0.reasonText)
 		xmox += a0.headers
 
 		for i := range la {
@@ -2913,130 +2825,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		// valuable feedback about forwarded or mailing list messages.
 		// ../rfc/7489:1492
 		if !mox.Conf.Static.NoOutgoingDMARCReports && auth.dmarcResult.Record != nil && len(auth.dmarcResult.Record.AggregateReportAddresses) > 0 && (a0.accept && !a0.d.m.IsReject || a0.reason == reasonDMARCPolicy) {
-			// Disposition holds our decision on whether to accept the message. Not what the
-			// DMARC evaluation resulted in. We can override, e.g. because of mailing lists,
-			// forwarding, or local policy.
-			// We treat quarantine as reject, so never claim to quarantine.
-			// ../rfc/7489:1691
-			disposition := dmarcrpt.DispositionNone
-			if !a0.accept {
-				disposition = dmarcrpt.DispositionReject
-			}
-
-			// unknownDomain returns whether the sender is domain with which this account has
-			// not had positive interaction.
-			unknownDomain := func() (unknown bool) {
-				err := a0.d.acc.DB.Read(ctx, func(tx *bstore.Tx) (err error) {
-					// See if we received a non-junk message from this organizational domain.
-					q := bstore.QueryTx[store.Message](tx)
-					q.FilterNonzero(store.Message{MsgFromOrgDomain: a0.d.m.MsgFromOrgDomain})
-					q.FilterEqual("Expunged", false)
-					q.FilterEqual("Notjunk", true)
-					q.FilterEqual("IsReject", false)
-					exists, err := q.Exists()
-					if err != nil {
-						return fmt.Errorf("querying for non-junk message from organizational domain: %v", err)
-					}
-					if exists {
-						return nil
-					}
-
-					// See if we sent a message to this organizational domain.
-					qr := bstore.QueryTx[store.Recipient](tx)
-					qr.FilterNonzero(store.Recipient{OrgDomain: a0.d.m.MsgFromOrgDomain})
-					exists, err = qr.Exists()
-					if err != nil {
-						return fmt.Errorf("querying for message sent to organizational domain: %v", err)
-					}
-					if !exists {
-						unknown = true
-					}
-					return nil
-				})
-				if err != nil {
-					log.Errorx("checking if sender is unknown domain, for dmarc aggregate report evaluation", err)
-				}
-				return
-			}
-
-			r := auth.dmarcResult.Record
-			addresses := make([]string, len(r.AggregateReportAddresses))
-			for i, a := range r.AggregateReportAddresses {
-				addresses[i] = a.String()
-			}
-			sp := dmarcrpt.Disposition(r.SubdomainPolicy)
-			if r.SubdomainPolicy == dmarc.PolicyEmpty {
-				sp = dmarcrpt.Disposition(r.Policy)
-			}
-			eval := dmarcdb.Evaluation{
-				// Evaluated and IntervalHours set by AddEvaluation.
-				PolicyDomain: auth.dmarcResult.Domain.Name(),
-
-				// Optional evaluations don't cause a report to be sent, but will be included.
-				// Useful for automated inter-mailer messages, we don't want to get in a reporting
-				// loop. We also don't want to be used for sending reports to unsuspecting domains
-				// we have no relation with.
-				// todo: would it make sense to also mark some percentage of mailing-list-policy-overrides optional? to lower the load on mail servers of folks sending to large mailing lists.
-				Optional: a0.d.destination.DMARCReports || a0.d.destination.HostTLSReports || a0.d.destination.DomainTLSReports || a0.reason == reasonDMARCPolicy && unknownDomain(),
-
-				Addresses: addresses,
-
-				PolicyPublished: dmarcrpt.PolicyPublished{
-					Domain:          auth.dmarcResult.Domain.Name(),
-					ADKIM:           dmarcrpt.Alignment(r.ADKIM),
-					ASPF:            dmarcrpt.Alignment(r.ASPF),
-					Policy:          dmarcrpt.Disposition(r.Policy),
-					SubdomainPolicy: sp,
-					Percentage:      r.Percentage,
-					// We don't save ReportingOptions, we don't do per-message failure reporting.
-				},
-				SourceIP:        c.remoteIP.String(),
-				Disposition:     disposition,
-				AlignedDKIMPass: auth.dmarcResult.AlignedDKIMPass,
-				AlignedSPFPass:  auth.dmarcResult.AlignedSPFPass,
-				EnvelopeTo:      rcpt.Addr.IPDomain.String(),
-				EnvelopeFrom:    c.mailFrom.IPDomain.String(),
-				HeaderFrom:      msgFrom.Domain.Name(),
-			}
-
-			for _, s := range dmarcOverrides {
-				reason := dmarcrpt.PolicyOverrideReason{Type: dmarcrpt.PolicyOverride(s)}
-				eval.OverrideReasons = append(eval.OverrideReasons, reason)
-			}
-
-			// We'll include all signatures for the organizational domain, even if they weren't
-			// relevant due to strict alignment requirement.
-			for _, dkimResult := range auth.dkimResults {
-				if dkimResult.Sig == nil || publicsuffix.Lookup(ctx, log.Logger, msgFrom.Domain) != publicsuffix.Lookup(ctx, log.Logger, dkimResult.Sig.Domain) {
-					continue
-				}
-				r := dmarcrpt.DKIMAuthResult{
-					Domain:   dkimResult.Sig.Domain.Name(),
-					Selector: dkimResult.Sig.Selector.ASCII,
-					Result:   dmarcrpt.DKIMResult(dkimResult.Status),
-				}
-				eval.DKIMResults = append(eval.DKIMResults, r)
-			}
-
-			switch auth.receivedSPF.Identity {
-			case spf.ReceivedHELO:
-				spfAuthResult := dmarcrpt.SPFAuthResult{
-					Domain: auth.spfArgs.HelloDomain.String(), // Can be unicode and also IP.
-					Scope:  dmarcrpt.SPFDomainScopeHelo,
-					Result: dmarcrpt.SPFResult(auth.receivedSPF.Result),
-				}
-				eval.SPFResults = []dmarcrpt.SPFAuthResult{spfAuthResult}
-			case spf.ReceivedMailFrom:
-				spfAuthResult := dmarcrpt.SPFAuthResult{
-					Domain: auth.spfArgs.MailFromDomain.Name(), // Can be unicode.
-					Scope:  dmarcrpt.SPFDomainScopeMailFrom,
-					Result: dmarcrpt.SPFResult(auth.receivedSPF.Result),
-				}
-				eval.SPFResults = []dmarcrpt.SPFAuthResult{spfAuthResult}
-			}
-
-			err := dmarcdb.AddEvaluation(ctx, auth.dmarcResult.Record.AggregateReportingInterval, &eval)
-			log.Check(err, "adding dmarc evaluation to database for aggregate report")
+			c.addDMARCEvaluation(ctx, log, rcpt.Addr, msgFrom, auth, a0, dmarcOverrides)
 		}
 
 		if !a0.accept {
@@ -3046,98 +2835,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 					continue
 				}
 
-				conf, _ := a.d.acc.Conf()
-				if conf.RejectsMailbox == "" {
-					continue
-				}
-				present, _, messagehash, err := rejectPresent(log, a.d.acc, conf.RejectsMailbox, a.d.m, dataFile)
-				if err != nil {
-					log.Errorx("checking whether reject is already present", err)
-					continue
-				} else if present {
-					log.Info("reject message is already present, ignoring")
-					continue
-				}
-				a.d.m.IsReject = true
-				a.d.m.Seen = true // We don't want to draw attention.
-				// Regular automatic junk flags configuration applies to these messages. The
-				// default is to treat these as neutral, so they won't cause outright rejections
-				// due to reputation for later delivery attempts.
-				a.d.m.MessageHash = messagehash
-				a.d.acc.WithWLock(func() {
-					var changes []store.Change
-					var stored bool
-
-					var newID int64
-					defer func() {
-						if newID != 0 {
-							p := a.d.acc.MessagePath(newID)
-							err := os.Remove(p)
-							c.log.Check(err, "remove message after error delivering to rejects", slog.String("path", p))
-						}
-					}()
-
-					err := a.d.acc.DB.Write(context.TODO(), func(tx *bstore.Tx) error {
-						mbrej, err := a.d.acc.MailboxFind(tx, conf.RejectsMailbox)
-						if err != nil {
-							return fmt.Errorf("finding rejects mailbox: %v", err)
-						}
-
-						if !conf.KeepRejects && mbrej != nil {
-							chl, hasSpace, err := a.d.acc.TidyRejectsMailbox(c.log, tx, mbrej)
-							if err != nil {
-								return fmt.Errorf("tidying rejects mailbox: %v", err)
-							}
-							changes = append(changes, chl...)
-							if !hasSpace {
-								log.Info("not storing spammy mail to full rejects mailbox")
-								return nil
-							}
-						}
-						if mbrej == nil {
-							nmb, chl, _, _, err := a.d.acc.MailboxCreate(tx, conf.RejectsMailbox, store.SpecialUse{})
-							if err != nil {
-								return fmt.Errorf("creating rejects mailbox: %v", err)
-							}
-							changes = append(changes, chl...)
-
-							mbrej = &nmb
-						}
-
-						mailbox := a.mailboxDestined
-						if mailbox == "" {
-							mailbox = a.mailbox
-						}
-						var modseq store.ModSeq
-						mbDest, chl, err := a.d.acc.MailboxEnsure(tx, mailbox, true, store.SpecialUse{}, &modseq)
-						if err != nil {
-							return fmt.Errorf("ensuring destined mailbox exists: %v", err)
-						}
-						a.d.m.MailboxDestinedID = mbDest.ID
-						changes = append(changes, chl...)
-
-						if err := a.d.acc.MessageAdd(log, tx, mbrej, a.d.m, dataFile, store.AddOpts{}); err != nil {
-							return fmt.Errorf("delivering spammy mail to rejects mailbox: %v", err)
-						}
-						newID = a.d.m.ID
-
-						if err := tx.Update(mbrej); err != nil {
-							return fmt.Errorf("updating rejects mailbox: %v", err)
-						}
-						changes = append(changes, a.d.m.ChangeAddUID(*mbrej), mbrej.ChangeCounts())
-						stored = true
-						return nil
-					})
-					if err != nil {
-						log.Errorx("delivering to rejects mailbox", err)
-						return
-					} else if stored {
-						log.Info("stored spammy mail in rejects mailbox")
-					}
-					newID = 0
-
-					store.BroadcastChanges(a.d.acc, changes)
-				})
+				storeReject(log, a, dataFile)
 			}
 
 			log.Info("incoming message rejected", slog.String("reason", a0.reason), slog.Any("msgfrom", msgFrom))
@@ -3163,7 +2861,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		}
 		if rcpt.Account != nil && a0.tlsReport != nil {
 			// Reports are limited per sender in AddReport.
-			if err := tlsrptdb.AddReport(ctx, c.log, msgFrom.Domain, c.mailFrom.String(), a0.d.destination.HostTLSReports, a0.tlsReport); errors.Is(err, tlsrptdb.ErrReportLimit) {
+			if err := tlsrptdb.AddReport(ctx, c.log, msgFrom.Domain, c.mailFrom.String(), a0.tlsReport); errors.Is(err, tlsrptdb.ErrReportLimit) {
 				log.Infox("tls report not stored", err)
 			} else if err != nil {
 				log.Errorx("saving TLSRPT report in database", err)
@@ -3229,7 +2927,6 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 					if errors.Is(err, store.ErrOverQuota) {
 						nfull++
 					} else {
-						addError(rcpt, smtp.C451LocalErr, smtp.SeSys3Other0, false, "error processing")
 						nerr++
 					}
 					return
@@ -3263,12 +2960,12 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 				break
 			}
 		}
-		if ndelivered == 0 && (nerr > 0 || nfull > 0) {
-			if nerr == 0 {
-				addError(rcpt, smtp.C452StorageFull, smtp.SeMailbox2Full2, true, "account storage full")
-			} else {
-				addError(rcpt, smtp.C451LocalErr, smtp.SeSys3Other0, false, "error processing")
-			}
+		// At most one error per recipient: with more, a message that failed for all
+		// recipients looks like a partial failure, which is accepted.
+		if nerr > 0 {
+			addError(rcpt, smtp.C451LocalErr, smtp.SeSys3Other0, false, "error processing")
+		} else if ndelivered == 0 && nfull > 0 {
+			addError(rcpt, smtp.C452StorageFull, smtp.SeMailbox2Full2, true, "account storage full")
 		}
 	}
 
@@ -3330,6 +3027,261 @@ type deliverError struct {
 	secode    string
 	userError bool
 	errmsg    string
+}
+
+// reasonHeader returns a header with the reason for accepting or rejecting a
+// message, or an empty string without reason.
+func reasonHeader(reason string, text []string) string {
+	if reason == "" {
+		return ""
+	}
+	hw := &message.HeaderWriter{}
+	hw.Add(" ", moxvar.HeaderPrefix()+"Reason:")
+	hw.Add(" ", reason)
+	for i, s := range text {
+		if i == 0 {
+			s = "; " + s
+		} else {
+			hw.Newline()
+		}
+		// Just in case any of the strings has a newline, replace it with space to not break the message.
+		s = strings.ReplaceAll(s, "\n", " ")
+		s = strings.ReplaceAll(s, "\r", " ")
+		s += ";"
+		hw.AddWrap([]byte(s), true)
+	}
+	return hw.String()
+}
+
+// addDMARCEvaluation stores the DMARC result of a message for a recipient, for the
+// aggregate report to the domain of the message From address.
+func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp.Path, msgFrom smtp.Address, auth authentication, a0 *analysis, dmarcOverrides []string) {
+	// Disposition holds our decision on whether to accept the message. Not what the
+	// DMARC evaluation resulted in. We can override, e.g. because of mailing lists,
+	// forwarding, or local policy.
+	// We treat quarantine as reject, so never claim to quarantine.
+	// ../rfc/7489:1691
+	disposition := dmarcrpt.DispositionNone
+	if !a0.accept {
+		disposition = dmarcrpt.DispositionReject
+	}
+
+	// unknownDomain returns whether the sender is domain with which this account has
+	// not had positive interaction.
+	unknownDomain := func() (unknown bool) {
+		err := a0.d.acc.DB.Read(ctx, func(tx *bstore.Tx) (err error) {
+			// See if we received a non-junk message from this organizational domain.
+			q := bstore.QueryTx[store.Message](tx)
+			q.FilterNonzero(store.Message{MsgFromOrgDomain: a0.d.m.MsgFromOrgDomain})
+			q.FilterEqual("Expunged", false)
+			q.FilterEqual("Notjunk", true)
+			q.FilterEqual("IsReject", false)
+			exists, err := q.Exists()
+			if err != nil {
+				return fmt.Errorf("querying for non-junk message from organizational domain: %v", err)
+			}
+			if exists {
+				return nil
+			}
+
+			// See if we sent a message to this organizational domain.
+			qr := bstore.QueryTx[store.Recipient](tx)
+			qr.FilterNonzero(store.Recipient{OrgDomain: a0.d.m.MsgFromOrgDomain})
+			exists, err = qr.Exists()
+			if err != nil {
+				return fmt.Errorf("querying for message sent to organizational domain: %v", err)
+			}
+			if !exists {
+				unknown = true
+			}
+			return nil
+		})
+		if err != nil {
+			log.Errorx("checking if sender is unknown domain, for dmarc aggregate report evaluation", err)
+		}
+		return
+	}
+
+	r := auth.dmarcResult.Record
+	addresses := make([]string, len(r.AggregateReportAddresses))
+	for i, a := range r.AggregateReportAddresses {
+		addresses[i] = a.String()
+	}
+	sp := dmarcrpt.Disposition(r.SubdomainPolicy)
+	if r.SubdomainPolicy == dmarc.PolicyEmpty {
+		sp = dmarcrpt.Disposition(r.Policy)
+	}
+	eval := dmarcdb.Evaluation{
+		// Evaluated and IntervalHours set by AddEvaluation.
+		PolicyDomain: auth.dmarcResult.Domain.Name(),
+
+		// Optional evaluations don't cause a report to be sent, but will be included.
+		// Useful for automated inter-mailer messages, we don't want to get in a reporting
+		// loop. We also don't want to be used for sending reports to unsuspecting domains
+		// we have no relation with.
+		// todo: would it make sense to also mark some percentage of mailing-list-policy-overrides optional? to lower the load on mail servers of folks sending to large mailing lists.
+		Optional: a0.d.destination.DMARCReports || a0.d.destination.HostTLSReports || a0.d.destination.DomainTLSReports || a0.reason == reasonDMARCPolicy && unknownDomain(),
+
+		Addresses: addresses,
+
+		PolicyPublished: dmarcrpt.PolicyPublished{
+			Domain:          auth.dmarcResult.Domain.Name(),
+			ADKIM:           dmarcrpt.Alignment(r.ADKIM),
+			ASPF:            dmarcrpt.Alignment(r.ASPF),
+			Policy:          dmarcrpt.Disposition(r.Policy),
+			SubdomainPolicy: sp,
+			Percentage:      r.Percentage,
+			// We don't save ReportingOptions, we don't do per-message failure reporting.
+		},
+		SourceIP:        c.remoteIP.String(),
+		Disposition:     disposition,
+		AlignedDKIMPass: auth.dmarcResult.AlignedDKIMPass,
+		AlignedSPFPass:  auth.dmarcResult.AlignedSPFPass,
+		EnvelopeTo:      rcptTo.IPDomain.String(),
+		EnvelopeFrom:    c.mailFrom.IPDomain.String(),
+		HeaderFrom:      msgFrom.Domain.Name(),
+	}
+
+	for _, s := range dmarcOverrides {
+		reason := dmarcrpt.PolicyOverrideReason{Type: dmarcrpt.PolicyOverride(s)}
+		eval.OverrideReasons = append(eval.OverrideReasons, reason)
+	}
+
+	// We'll include all signatures for the organizational domain, even if they weren't
+	// relevant due to strict alignment requirement.
+	for _, dkimResult := range auth.dkimResults {
+		// Signatures that fail cost the sender nothing, and each is stored and reported.
+		if len(eval.DKIMResults) >= dkim.MaxVerify {
+			break
+		}
+		if dkimResult.Sig == nil || publicsuffix.Lookup(ctx, log.Logger, msgFrom.Domain) != publicsuffix.Lookup(ctx, log.Logger, dkimResult.Sig.Domain) {
+			continue
+		}
+		r := dmarcrpt.DKIMAuthResult{
+			Domain:   dkimResult.Sig.Domain.Name(),
+			Selector: dkimResult.Sig.Selector.ASCII,
+			Result:   dmarcrpt.DKIMResult(dkimResult.Status),
+		}
+		eval.DKIMResults = append(eval.DKIMResults, r)
+	}
+
+	switch auth.receivedSPF.Identity {
+	case spf.ReceivedHELO:
+		spfAuthResult := dmarcrpt.SPFAuthResult{
+			Domain: auth.spfArgs.HelloDomain.String(), // Can be unicode and also IP.
+			Scope:  dmarcrpt.SPFDomainScopeHelo,
+			Result: dmarcrpt.SPFResult(auth.receivedSPF.Result),
+		}
+		eval.SPFResults = []dmarcrpt.SPFAuthResult{spfAuthResult}
+	case spf.ReceivedMailFrom:
+		spfAuthResult := dmarcrpt.SPFAuthResult{
+			Domain: auth.spfArgs.MailFromDomain.Name(), // Can be unicode.
+			Scope:  dmarcrpt.SPFDomainScopeMailFrom,
+			Result: dmarcrpt.SPFResult(auth.receivedSPF.Result),
+		}
+		eval.SPFResults = []dmarcrpt.SPFAuthResult{spfAuthResult}
+	}
+
+	err := dmarcdb.AddEvaluation(ctx, auth.dmarcResult.Record.AggregateReportingInterval, &eval)
+	log.Check(err, "adding dmarc evaluation to database for aggregate report")
+}
+
+// storeReject adds a rejected message to the rejects mailbox of the account, if it
+// has one and the message is not in it yet. Errors are logged: the message is
+// refused anyway.
+func storeReject(log mlog.Log, a analysis, dataFile *os.File) {
+	conf, _ := a.d.acc.Conf()
+	if conf.RejectsMailbox == "" {
+		return
+	}
+	present, _, messagehash, err := rejectPresent(log, a.d.acc, conf.RejectsMailbox, a.d.m, dataFile)
+	if err != nil {
+		log.Errorx("checking whether reject is already present", err)
+		return
+	} else if present {
+		log.Info("reject message is already present, ignoring")
+		return
+	}
+	a.d.m.IsReject = true
+	a.d.m.Seen = true // We don't want to draw attention.
+	// Regular automatic junk flags configuration applies to these messages. The
+	// default is to treat these as neutral, so they won't cause outright rejections
+	// due to reputation for later delivery attempts.
+	a.d.m.MessageHash = messagehash
+	a.d.acc.WithWLock(func() {
+		var changes []store.Change
+		var stored bool
+
+		var newID int64
+		defer func() {
+			if newID != 0 {
+				p := a.d.acc.MessagePath(newID)
+				err := os.Remove(p)
+				log.Check(err, "remove message after error delivering to rejects", slog.String("path", p))
+			}
+		}()
+
+		err := a.d.acc.DB.Write(context.TODO(), func(tx *bstore.Tx) error {
+			mbrej, err := a.d.acc.MailboxFind(tx, conf.RejectsMailbox)
+			if err != nil {
+				return fmt.Errorf("finding rejects mailbox: %v", err)
+			}
+
+			if !conf.KeepRejects && mbrej != nil {
+				chl, hasSpace, err := a.d.acc.TidyRejectsMailbox(log, tx, mbrej)
+				if err != nil {
+					return fmt.Errorf("tidying rejects mailbox: %v", err)
+				}
+				changes = append(changes, chl...)
+				if !hasSpace {
+					log.Info("not storing spammy mail to full rejects mailbox")
+					return nil
+				}
+			}
+			if mbrej == nil {
+				nmb, chl, _, _, err := a.d.acc.MailboxCreate(tx, conf.RejectsMailbox, store.SpecialUse{})
+				if err != nil {
+					return fmt.Errorf("creating rejects mailbox: %v", err)
+				}
+				changes = append(changes, chl...)
+
+				mbrej = &nmb
+			}
+
+			mailbox := a.mailboxDestined
+			if mailbox == "" {
+				mailbox = a.mailbox
+			}
+			var modseq store.ModSeq
+			mbDest, chl, err := a.d.acc.MailboxEnsure(tx, mailbox, true, store.SpecialUse{}, &modseq)
+			if err != nil {
+				return fmt.Errorf("ensuring destined mailbox exists: %v", err)
+			}
+			a.d.m.MailboxDestinedID = mbDest.ID
+			changes = append(changes, chl...)
+
+			if err := a.d.acc.MessageAdd(log, tx, mbrej, a.d.m, dataFile, store.AddOpts{}); err != nil {
+				return fmt.Errorf("delivering spammy mail to rejects mailbox: %v", err)
+			}
+			newID = a.d.m.ID
+
+			if err := tx.Update(mbrej); err != nil {
+				return fmt.Errorf("updating rejects mailbox: %v", err)
+			}
+			changes = append(changes, a.d.m.ChangeAddUID(*mbrej), mbrej.ChangeCounts())
+			stored = true
+			return nil
+		})
+		if err != nil {
+			log.Errorx("delivering to rejects mailbox", err)
+			return
+		} else if stored {
+			log.Info("stored spammy mail in rejects mailbox")
+		}
+		newID = 0
+
+		store.BroadcastChanges(a.d.acc, changes)
+	})
 }
 
 // queueDeliveryDSN queues one DSN to the MAIL FROM address for the recipients

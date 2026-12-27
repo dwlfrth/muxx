@@ -260,7 +260,9 @@ export const isImage = (a: api.Attachment) => imageTypes.includes((a.Part.MediaT
 // interpunction moved to the next string instead.
 const addLinks = (text: string): (HTMLAnchorElement | string)[] => {
 	// todo: look at ../rfc/3986 and fix up regexp. we should probably accept utf-8.
-	const re = RegExp('(?:(http|https):\/\/|mailto:)([:%0-9a-zA-Z._~!$&\'/()*+,;=-]+@)?([\\[\\]0-9a-zA-Z.-]+)(:[0-9]+)?([:@%0-9a-zA-Z._~!$&\'/()*+,;=-]*)(\\?[:@%0-9a-zA-Z._~!$&\'/()*+,;=?-]*)?(#[:@%0-9a-zA-Z._~!$&\'/()*+,;=?-]*)?')
+	// The userinfo part has a maximum length: without, a text with many "http://" took
+	// time quadratic in its length.
+	const re = RegExp('(?:(http|https):\/\/|mailto:)([:%0-9a-zA-Z._~!$&\'/()*+,;=-]{1,256}@)?([\\[\\]0-9a-zA-Z.-]+)(:[0-9]+)?([:@%0-9a-zA-Z._~!$&\'/()*+,;=-]*)(\\?[:@%0-9a-zA-Z._~!$&\'/()*+,;=?-]*)?(#[:@%0-9a-zA-Z._~!$&\'/()*+,;=?-]*)?')
 	const r = []
 	while (text.length > 0) {
 		const l = re.exec(text)
@@ -315,7 +317,7 @@ export const displayName = (s: string) => {
 	// ../rfc/5322:697
 	const specials = /[()<>\[\]:;@\\,."]/
 	if (specials.test(s)) {
-		return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+		return '"' + s.replaceAll('\\', '\\\\').replaceAll('"', '\\"') + '"'
 	}
 	return s
 }

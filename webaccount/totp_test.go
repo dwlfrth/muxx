@@ -53,9 +53,9 @@ func TestTOTPEndsOtherSessions(t *testing.T) {
 		acc.WaitClosed()
 	}()
 
-	current, _, err := store.SessionAdd(ctxbg, log, "mjl☺", "mjl☺@mox.example", false)
+	current, _, err := store.SessionAdd(ctxbg, log, "mjl☺", "mjl☺@mox.example", false, time.Now())
 	tcheck(t, err, "add session")
-	other, _, err := store.SessionAdd(ctxbg, log, "mjl☺", "mjl☺@mox.example", false)
+	other, _, err := store.SessionAdd(ctxbg, log, "mjl☺", "mjl☺@mox.example", false, time.Now())
 	tcheck(t, err, "add session")
 
 	_, _, err = acc.TOTPSetupStart(ctxbg, "mail.mox.example", "mjl@mox.example")
@@ -74,7 +74,7 @@ func TestTOTPEndsOtherSessions(t *testing.T) {
 		t.Fatalf("other session still valid after enabling two-factor authentication")
 	}
 
-	other, _, err = store.SessionAdd(ctxbg, log, "mjl☺", "mjl☺@mox.example", false)
+	other, _, err = store.SessionAdd(ctxbg, log, "mjl☺", "mjl☺@mox.example", false, time.Now())
 	tcheck(t, err, "add session")
 	Account{}.TOTPDisable(ctx, testTOTPCode(totp.Secret, step+1))
 	if _, err := store.SessionUse(ctxbg, log, "mjl☺", current, ""); err != nil {

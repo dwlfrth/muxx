@@ -60,7 +60,6 @@ Enable consistency checking in UI updates:
 
 - todo: in msglistView, show names of people we have sent to, and address otherwise. or at don't show names for first-time senders.
 - todo: implement settings stored in the server, such as mailboxCollapsed, keyboard shortcuts. name to use for "From", optional default Reply-To and Bcc addresses, signatures (per address), configured labels/keywords with human-readable name, colors and toggling with shortcut keys 1-9.
-- todo: automated tests? perhaps some unit tests, then ui scenario's.
 - todo: composing of html messages. possibly based on contenteditable. would be good if we can include original html, but quoted. must make sure to not include dangerous scripts/resources, or sandbox it.
 - todo: make alt up/down keys work on html iframe too. requires loading it from sameorigin, to get access to its inner document.
 - todo: reconnect with last known modseq and don't clear the message list, only update it
@@ -82,7 +81,7 @@ Enable consistency checking in UI updates:
 - todo: mobile-friendly version. should perhaps be a completely different app, because it is so different.
 */
 
-import {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders, oidcCSRFTokenTake, oidcCodeStep, oidcCodeStepEnd} from '../lib'
+import {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders, oidcCSRFTokenTake, loginForm, popupStyled, localStorageGet, localStorageRemove, errmsg} from '../lib'
 import {css, ensureCSS, styles, styleClasses, equalAddress, formatAddress, formatAddressShort, formatEmail, loadMsgheaderView, isImage, renderText, formatDomain, join} from './lib'
 import * as api from './api'
 import * as icons from './icons'
@@ -268,147 +267,27 @@ let lastServerVersion: string = ''
 // permanently deleted.
 let scheduledTimers = new Map<number, number[]>()
 
-const login = async (reason: string) => {
+const login = async (reason: string): Promise<string> => {
 	popupOpen = true // Prevent global key event handler from consuming keys.
-	return new Promise<string>((resolve: (v: string) => void, _) => {
-		const origFocus = document.activeElement
-		let reasonElem: HTMLElement
-		let fieldset: HTMLFieldSetElement
-		let autosize: HTMLElement
-		let username: HTMLInputElement
-		let password: HTMLInputElement
-		let code: HTMLInputElement
-		let codeLabel: HTMLElement
-		let codeStep = false // Completing a login through single sign-on with the code.
-		let sso: HTMLElement
-		const root = dom.div(
-			css('loginOverlay', {position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayOpaqueBackgroundColor, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: zindexes.login, animation: 'fadein .15s ease-in'}),
-			dom.div(
-				style({display: 'flex', flexDirection: 'column', alignItems: 'center'}),
-				reasonElem=reason ? dom.div(css('sessionError', {marginBottom: '2ex', textAlign: 'center'}), reason) : dom.div(),
-				dom.div(
-					css('loginPopup', {
-						backgroundColor: styles.popupBackgroundColor,
-						boxShadow: styles.boxShadow,
-						border: '1px solid',
-						borderColor: styles.popupBorderColor,
-						borderRadius: '.25em',
-						padding: '1em',
-						maxWidth: '95vw',
-						overflowX: 'auto',
-						maxHeight: '95vh',
-						overflowY: 'auto',
-						marginBottom: '20vh',
-					}),
-					dom.form(
-						async function submit(e: SubmitEvent) {
-							e.preventDefault()
-							e.stopPropagation()
-
-							reasonElem.remove()
-
-							try {
-								fieldset.disabled = true
-								const loginToken = await client.LoginPrep()
-								const token = await client.Login(loginToken, codeStep ? '' : username.value, codeStep ? '' : password.value, code.value)
-								try {
-									window.localStorage.setItem('webmailcsrftoken', token)
-									if (codeStep) {
-										oidcCSRFTokenTake('webmail') // Removes the cookie with the same token.
-									}
-								} catch (err) {
-									console.log('saving csrf token in localStorage', err)
-								}
-								if (codeStep) {
-									oidcCodeStepEnd()
-								}
-								root.remove()
-								if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-									origFocus.focus()
-								}
-								popupOpen = false
-								resolve(token)
-							} catch (err) {
-								if (codeStep && (err as {code?: string}).code === 'user:oidcExpired') {
-									window.alert('Error: ' + errmsg(err))
-									oidcCodeStepEnd()
-									window.location.reload()
-									return
-								}
-								if ((err as {code?: string}).code === 'user:totpRequired') {
-									codeLabel.style.display = 'block'
-									code.required = true
-									code.focus()
-									return
-								}
-								console.log('login error', err)
-								window.alert('Error: ' + errmsg(err))
-							} finally {
-								fieldset.disabled = false
-							}
-						},
-						fieldset=dom.fieldset(
-							dom.h1('Mail'),
-							dom.label(
-								style({display: 'block', marginBottom: '2ex'}),
-								dom.div('Email address', style({marginBottom: '.5ex'})),
-								autosize=dom.span(dom._class('autosize'),
-									username=dom.input(
-										attr.required(''),
-										attr.autocomplete('email'),
-										attr.placeholder('jane@example.org'),
-										function change() { autosize.dataset.value = username.value },
-										function input() { autosize.dataset.value = username.value },
-									),
-								),
-							),
-							dom.label(
-								style({display: 'block', marginBottom: '2ex'}),
-								dom.div('Password', style({marginBottom: '.5ex'})),
-								password=dom.input(attr.type('password'), attr.autocomplete('current-password'), attr.required('')),
-							),
-							codeLabel=dom.label(
-								style({display: 'none', marginBottom: '2ex'}),
-								dom.div('Two-factor authentication code, or a recovery code', style({marginBottom: '.5ex'})),
-								code=dom.input(attr.autocomplete('one-time-code')),
-							),
-							dom.div(
-								style({textAlign: 'center'}),
-								dom.submitbutton('Login'),
-							),
-							sso=dom.div(
-								style({textAlign: 'center', marginTop: '1ex', display: 'none'}),
-								dom.a(attr.href('oidc/login'), 'Log in with single sign-on'),
-							),
-						),
-					)
-				)
-			)
-		)
-		document.body.appendChild(root)
-		client.LoginOIDCEnabled().then(ok => { if (ok) { sso.style.display = '' } }, err => console.log('checking single sign-on', err))
-		codeStep = oidcCodeStep(username, password, code)
-		if (codeStep) {
-			code.focus()
-		} else {
-			username.focus()
-		}
+	const token = await loginForm('webmail', 'Mail', client, reason, {
+		overlay: css('loginOverlay', {position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayOpaqueBackgroundColor, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: zindexes.login, animation: 'fadein .15s ease-in'}),
+		reason: css('sessionError', {marginBottom: '2ex', textAlign: 'center'}),
+		popup: css('loginPopup', {
+			backgroundColor: styles.popupBackgroundColor,
+			boxShadow: styles.boxShadow,
+			border: '1px solid',
+			borderColor: styles.popupBorderColor,
+			borderRadius: '.25em',
+			padding: '1em',
+			maxWidth: '95vw',
+			overflowX: 'auto',
+			maxHeight: '95vh',
+			overflowY: 'auto',
+			marginBottom: '20vh',
+		}),
 	})
-}
-
-const localStorageGet = (k: string): string | null => {
-	try {
-		return window.localStorage.getItem(k)
-	} catch (err) {
-		return null
-	}
-}
-
-const localStorageRemove = (k: string) => {
-	try {
-		return window.localStorage.removeItem(k)
-	} catch (err) {
-	}
+	popupOpen = false
+	return token
 }
 
 oidcCSRFTokenTake('webmail')
@@ -538,6 +417,9 @@ const fixDate = (dt: string): string => {
 	return t.join('-')
 }
 
+const pad0 = (v: number) => v <= 9 ? '0'+v : ''+v
+const localDate = (d: Date) => [d.getFullYear(), pad0(d.getMonth()+1), pad0(d.getDate())].join('-')
+
 // Parse date and/or time, for use in searchbarElem with start: and end:.
 const parseSearchDateTime = (s: string, isstart: boolean): string | undefined => {
 	const t = s.split('T', 2)
@@ -547,16 +429,14 @@ const parseSearchDateTime = (s: string, isstart: boolean): string | undefined =>
 	} else if (t.length === 1) {
 		const fds = fixDate(t[0])
 		if (!isNaN(Date.parse(fds))) {
-			const d = new Date(fds)
+			// Without time, JS would take the date as in UTC instead of the local timezone.
+			const d = new Date(/^\d{4}-\d\d-\d\d$/.test(fds) ? fds+'T00:00' : fds)
 			if (!isstart) {
 				d.setDate(d.getDate()+1)
 			}
 			return d.toJSON()
 		} else {
-			const tm = t[0]
-			const now = new Date()
-			const pad0 = (v: number) => v <= 9 ? '0'+v : ''+v
-			const d = new Date([now.getFullYear(), pad0(now.getMonth()+1), pad0(now.getDate())].join('-')+'T'+tm)
+			const d = new Date(localDate(new Date())+'T'+t[0])
 			return d ? d.toJSON() : undefined
 		}
 	}
@@ -604,7 +484,7 @@ const parseSearchTokens = (s: string): Token[] => {
 			if (c === '"') {
 				t += '"'
 				quoteend = false
-			} else if (t) {
+			} else {
 				add()
 			}
 		} else if (quoted && c === '"') {
@@ -749,8 +629,6 @@ const parseSearch = (searchquery: string, mailboxlistView: MailboxlistView): [ap
 
 // Errors in catch statements are of type unknown, we normally want its
 // message.
-const errmsg = (err: unknown) => ''+((err as any).message || '(no error message)')
-
 // Return keydown handler that creates or updates the datalist of its target with
 // autocompletion addresses. The tab key completes with the first selection.
 let datalistgen = 1
@@ -933,6 +811,16 @@ const focusPlaceholder = (s: string): any[] => {
 	]
 }
 
+// Returns the location hash with percent-encoding decoded, including the leading "#".
+// A hash typed or bookmarked with a "%" that isn't an encoding is returned as is.
+const locationHash = (): string => {
+	try {
+		return decodeURIComponent(window.location.hash)
+	} catch (err) {
+		return window.location.hash
+	}
+}
+
 // Parse a location hash, with either mailbox or search terms, and optional
 // selected message id, and/or draft message to compose. The special "#compose "
 // hash, used for handling "mailto:"-links, must be handled before calling this
@@ -945,7 +833,7 @@ const focusPlaceholder = (s: string): any[] => {
 // #search mb:Inbox
 // #search mb:Inbox,1
 const parseLocationHash = (mailboxlistView: MailboxlistView): [string | undefined, number, number, api.Filter, api.NotFilter] => {
-	let hash = decodeURIComponent((window.location.hash || '#').substring(1))
+	let hash = locationHash().substring(1)
 
 	// Pick off ",compose:<number>" at the end.
 	let editMsgid = 0
@@ -1152,43 +1040,13 @@ const popover = (target: HTMLElement, opts: {transparent?: boolean, fullscreen?:
 // to handle keys themselves, e.g. for scrolling.
 let popupOpen = false
 const popup = (...kids: ElemArg[]) => {
-	const origFocus = document.activeElement
-	const close = () => {
-		if (!root.parentNode) {
-			return
-		}
-		popupOpen = false
-		root.remove()
-		if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-			origFocus.focus()
-		}
-	}
-	let content: HTMLElement
-	const root = dom.div(
-		css('popupOverlay', {position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayBackgroundColor, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: zindexes.popup}),
-		function keydown(e: KeyboardEvent) {
-			if (e.key === 'Escape') {
-				e.stopPropagation()
-				close()
-			}
-		},
-		function click(e: MouseEvent) {
-			e.stopPropagation()
-			close()
-		},
-		content=dom.div(
-			attr.tabindex('0'),
-			css('popupContent', {backgroundColor: styles.popupBackgroundColor, boxShadow: styles.boxShadow, border: '1px solid', borderColor: styles.popupBorderColor, borderRadius: '.25em', padding: '1em', maxWidth: '95vw', overflowX: 'auto', maxHeight: '95vh', overflowY: 'auto'}),
-			function click(e: MouseEvent) {
-				e.stopPropagation()
-			},
-			kids,
-		)
-	)
 	popupOpen = true
-	document.body.appendChild(root)
-	content.focus()
-	return close
+	return popupStyled(
+		css('popupOverlay', {position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: styles.overlayBackgroundColor, display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: zindexes.popup}),
+		css('popupContent', {backgroundColor: styles.popupBackgroundColor, boxShadow: styles.boxShadow, border: '1px solid', borderColor: styles.popupBorderColor, borderRadius: '.25em', padding: '1em', maxWidth: '95vw', overflowX: 'auto', maxHeight: '95vh', overflowY: 'auto'}),
+		() => { popupOpen = false },
+		...kids,
+	)
 }
 
 // Show settings screen.
@@ -1352,7 +1210,7 @@ const cmdHelp = async () => {
 						dom.td(
 							attr.rowspan('6'),
 							css('helpSideNote', {color: '#888', borderLeft: '2px solid', borderLeftColor: '#888', paddingLeft: '.5em'}),
-							dom.div('hold ctrl to only move focus', attr.title('ctrl-l and ctrl-u are left for the browser the handle')),
+							dom.div('hold ctrl to only move focus', attr.title('ctrl-l and ctrl-u are left for the browser to handle')),
 							dom.div('hold shift to expand selection'),
 						),
 					),
@@ -1393,6 +1251,7 @@ const cmdHelp = async () => {
 					[
 						['ctrl Enter', 'send message'],
 						['ctrl shift Enter', 'send message and archive thread'],
+						['ctrl s', 'save draft'],
 						['ctrl w', 'close message'],
 						['ctrl O', 'add To'],
 						['ctrl C', 'add Cc'],
@@ -1428,7 +1287,7 @@ const cmdHelp = async () => {
 						['left, h', 'previous attachment'],
 						['right, l', 'next attachment'],
 						['0', 'first attachment'],
-						['$', 'next attachment'],
+						['$', 'last attachment'],
 						['d', 'download'],
 					].map(t => dom.tr(dom.td(t[0]), dom.td(t[1]))),
 				),
@@ -1586,23 +1445,25 @@ const compose = (opts: ComposeOptions, listMailboxes: listMailboxes, setLocation
 		}, 60*1000)
 	}
 
-	const draftSave = async () => {
-		draftCancelSaveTimer()
-		let replyTo = ''
-		if (replytoViews && replytoViews.length === 1 && replytoViews[0].input.value) {
-			replyTo = replytoViews[0].input.value
-		}
-		const cm: api.ComposeMessage = {
+	// Fields for both saving a draft and sending.
+	const composeFields = () => {
+		const values = (l: AddrView[]) => l.map(v => v.input.value).filter(s => s)
+		return {
 			From: customFrom ? customFrom.value : from.value,
-			To: toViews.map(v => v.input.value).filter(s => s),
-			Cc: ccViews.map(v => v.input.value).filter(s => s),
-			Bcc: bccViews.map(v => v.input.value).filter(s => s),
-			ReplyTo: replyTo,
+			To: values(toViews),
+			Cc: values(ccViews),
+			Bcc: values(bccViews),
+			ReplyTo: values(replytoViews)[0] || '',
 			Subject: subject.value,
 			TextBody: body.value,
 			ResponseMessageID: opts.responseMessageID || 0,
 			DraftMessageID: draftMessageID,
 		}
+	}
+
+	const draftSave = async () => {
+		draftCancelSaveTimer()
+		const cm: api.ComposeMessage = composeFields()
 		const mbdrafts = listMailboxes().find(mb => mb.Draft)
 		if (!mbdrafts) {
 			throw new Error('no designated drafts mailbox')
@@ -1701,31 +1562,19 @@ const compose = (opts: ComposeOptions, listMailboxes: listMailboxes, setLocation
 			})
 		})
 
-		let replyTo = ''
-		if (replytoViews && replytoViews.length === 1 && replytoViews[0].input.value) {
-			replyTo = replytoViews[0].input.value
-		}
 
 		const forwardAttachmentPaths = forwardAttachmentViews.filter(v => v.checkbox.checked).map(v => v.path)
 
 		const message = {
-			From: customFrom ? customFrom.value : from.value,
-			To: toViews.map(v => v.input.value).filter(s => s),
-			Cc: ccViews.map(v => v.input.value).filter(s => s),
-			Bcc: bccViews.map(v => v.input.value).filter(s => s),
-			ReplyTo: replyTo,
+			...composeFields(),
 			UserAgent: productName(moxversion)+'webmail/'+productVersion(moxversion),
-			Subject: subject.value,
-			TextBody: body.value,
 			Attachments: files,
 			ForwardAttachments: forwardAttachmentPaths.length === 0 ? {MessageID: 0, Paths: []} : {MessageID: opts.attachmentsMessageItem!.Message.ID, Paths: forwardAttachmentPaths},
 			IsForward: opts.isForward || false,
-			ResponseMessageID: opts.responseMessageID || 0,
 			RequireTLS: requiretls.value === '' ? null : requiretls.value === 'yes',
 			FutureRelease: scheduleTime.value ? new Date(scheduleTime.value) : null,
 			ArchiveThread: archive,
 			ArchiveReferenceMailboxID: opts.archiveReferenceMailboxID || 0,
-			DraftMessageID: draftMessageID,
 		}
 		await client.MessageSubmit(message)
 		composeElem.remove()
@@ -2026,9 +1875,7 @@ const compose = (opts: ComposeOptions, listMailboxes: listMailboxes, setLocation
 	let scheduleElem: HTMLElement
 	let scheduleTime: HTMLInputElement
 	let scheduleWeekday: HTMLElement
-	const pad0 = (v: number) => v >= 10 ? ''+v : '0'+v
-	const localdate = (d: Date) => [d.getFullYear(), pad0(d.getMonth()+1), pad0(d.getDate())].join('-')
-	const localdatetime = (d: Date) => localdate(d) + 'T' + pad0(d.getHours()) + ':' + pad0(d.getMinutes()) + ':00'
+	const localdatetime = (d: Date) => localDate(d) + 'T' + pad0(d.getHours()) + ':' + pad0(d.getMinutes()) + ':00'
 	const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 	const scheduleTimeChanged = () => {
 		log('datetime change', scheduleTime.value)
@@ -2235,7 +2082,7 @@ const compose = (opts: ComposeOptions, listMailboxes: listMailboxes, setLocation
 							e.preventDefault()
 							const d = new Date(scheduleTime.value)
 							const nextday = new Date(d.getTime() + 24*3600*1000)
-							scheduleTime.value = localdate(nextday) + 'T09:00:00'
+							scheduleTime.value = localDate(nextday) + 'T09:00:00'
 							scheduleTimeChanged()
 						}), ' ',
 						dom.clickbutton('+1 hour', function click(e: MouseEvent) {
@@ -2595,7 +2442,7 @@ const newMsgitemView = (mi: api.MessageItem, msglistView: MsglistView, otherMail
 		}
 		// todo: don't include this if this is a message to a mailing list, based on list-* headers.
 		if (identityHeader.length === 0) {
-			identityHeader.push(identityTag('-', 'You are not in any To, From, CC, BCC header. Could message to a mailing list or Bcc without Bcc message header.'))
+			identityHeader.push(identityTag('-', 'You are not in any To, From, CC, BCC header. Could be a message to a mailing list or Bcc without Bcc message header.'))
 		}
 	}
 
@@ -2995,8 +2842,8 @@ const newMsgitemView = (mi: api.MessageItem, msglistView: MsglistView, otherMail
 			return l
 		},
 
-		// We often just need to know if a descendant with certain properties exist. No
-		// need to create an array, then call find on it.
+		// We often just need to know if this message or a descendant with certain
+		// properties exists. No need to create an array, then call find on it.
 		findDescendant: (matchfn) => {
 			const walk = (miv: MsgitemView): MsgitemView | null => {
 				if (matchfn(miv)) {
@@ -3065,6 +2912,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		parsedMessageResolve = resolve
 		parsedMessageReject = reject
 	})
+	parsedMessagePromise.catch(() => {}) // Loading reports errors itself, there may be no operation waiting.
 
 	const react = async (to: api.MessageAddress[], cc: api.MessageAddress[], bcc: api.MessageAddress[], forward: boolean) => {
 		const pm = await parsedMessagePromise
@@ -3171,13 +3019,10 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		let bcc: api.MessageAddress[] = []
 		if ((mi.Envelope.From || []).length === 1 && envelopeIdentity(mi.Envelope.From || [])) {
 			// Replying to our own message, copy the original cc/bcc.
-			to = mi.Envelope.To || []
+			to = [...(mi.Envelope.To || [])]
 		} else {
-			if (mi.Envelope.ReplyTo && mi.Envelope.ReplyTo.length > 0) {
-				to = mi.Envelope.ReplyTo
-			} else {
-				to = mi.Envelope.From || []
-			}
+			// Copied, we add addresses below, which must not end up in the message shown.
+			to = [...(mi.Envelope.ReplyTo && mi.Envelope.ReplyTo.length > 0 ? mi.Envelope.ReplyTo : mi.Envelope.From || [])]
 			if (all) {
 				for (const a of (mi.Envelope.To || [])) {
 					if (!contains(to, a) && !envelopeIdentity([a])) {
@@ -3273,7 +3118,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		if (!htmlbtn || !htmlextbtn) {
 			return
 		}
-		loadHTML()
+		loadHTML(false)
 		activeBtn(htmlbtn)
 		await fromAddressSettingsSave(api.ViewMode.ModeHTML)
 	}
@@ -3281,7 +3126,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		if (!htmlbtn || !htmlextbtn) {
 			return
 		}
-		loadHTMLexternal()
+		loadHTML(true)
 		activeBtn(htmlextbtn)
 		await fromAddressSettingsSave(api.ViewMode.ModeHTMLExt)
 	}
@@ -3618,7 +3463,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 						}
 						return [dom.span(dom._class('btngroup'), dlbtn, viewbtn), ' ']
 					}),
-					filesAll || l.length < 6 ? [] : dom.clickbutton('More...', function click() {
+					filesAll || l.length <= 4 ? [] : dom.clickbutton('More...', function click() {
 						filesAll = true
 						renderAttachments()
 					}), ' ',
@@ -3659,24 +3504,12 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		dom._kids(msgcontentElem, msgscrollElem)
 		renderAttachments() // Rerender opacity on inline images.
 	}
-	const loadHTML = (): void => {
-		urlType = 'html'
+	const loadHTML = (external: boolean): void => {
+		urlType = external ? 'htmlexternal' : 'html'
 		dom._kids(msgcontentElem,
 			dom.iframe(
 				attr.tabindex('0'),
-				attr.title('HTML version of message with images inlined, without external resources loaded.'),
-				attr.src('msg/'+m.ID+'/'+urlType),
-				css('msgIframeHTML', {position: 'absolute', width: '100%', height: '100%'}),
-			)
-		)
-		renderAttachments() // Rerender opacity on inline images.
-	}
-	const loadHTMLexternal = (): void => {
-		urlType = 'htmlexternal'
-		dom._kids(msgcontentElem,
-			dom.iframe(
-				attr.tabindex('0'),
-				attr.title('HTML version of message with images inlined and with external resources loaded.'),
+				attr.title('HTML version of message with images inlined, ' + (external ? 'and with' : 'without') + ' external resources loaded.'),
 				attr.src('msg/'+m.ID+'/'+urlType),
 				css('msgIframeHTML', {position: 'absolute', width: '100%', height: '100%'}),
 			)
@@ -3754,10 +3587,8 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 			)
 			if (text) {
 				loadText(pm)
-			} else if (pm.ViewMode == api.ViewMode.ModeHTMLExt) {
-				loadHTMLexternal()
 			} else {
-				loadHTML()
+				loadHTML(pm.ViewMode == api.ViewMode.ModeHTMLExt)
 			}
 		}
 
@@ -3914,14 +3745,16 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 			.map(m => m.ID)
 	}
 
-	const cmdArchive = async () => {
-		const mb = listMailboxes().find(mb => mb.Archive)
+	const moveToSpecialUse = async (mb: api.Mailbox | undefined, name: string, purpose: string) => {
 		if (mb) {
-			await withStatus('Moving to archive mailbox', client.MessageMove(moveActionMsgIDs(mb.ID), mb.ID, true))
+			await withStatus('Moving to '+name+' mailbox', client.MessageMove(moveActionMsgIDs(mb.ID), mb.ID, true))
 		} else {
-			window.alert('No mailbox configured for archiving yet.')
+			window.alert('No mailbox configured for '+purpose+' yet.')
 		}
 	}
+	const cmdArchive = async () => moveToSpecialUse(listMailboxes().find(mb => mb.Archive), 'archive', 'archiving')
+	const cmdTrash = async () => moveToSpecialUse(listMailboxes().find(mb => mb.Trash), 'trash', 'trash')
+	const cmdJunk = async () => moveToSpecialUse(listMailboxes().find(mb => mb.Junk), 'junk', 'junk')
 	const cmdDelete = async () => {
 		if (!window.confirm('Are you sure you want to permanently delete?')) {
 			return
@@ -3936,22 +3769,6 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 			scheduledTimers.delete(id)
 		}
 		await withStatus('Permanently deleting messages', client.MessageDelete(ids))
-	}
-	const cmdTrash = async () => {
-		const mb = listMailboxes().find(mb => mb.Trash)
-		if (mb) {
-			await withStatus('Moving to trash mailbox', client.MessageMove(moveActionMsgIDs(mb.ID), mb.ID, true))
-		} else {
-			window.alert('No mailbox configured for trash yet.')
-		}
-	}
-	const cmdJunk = async () => {
-		const mb = listMailboxes().find(mb => mb.Junk)
-		if (mb) {
-			await withStatus('Moving to junk mailbox', client.MessageMove(moveActionMsgIDs(mb.ID), mb.ID, true))
-		} else {
-			window.alert('No mailbox configured for junk yet.')
-		}
 	}
 	const cmdMarkNotJunk = async () => { await withStatus('Marking as not junk', client.FlagsAdd(mlv.selected().map(miv => miv.messageitem.Message.ID), ['$notjunk'])) }
 	const cmdMarkRead = async () => { await withStatus('Marking as read', client.FlagsAdd(mlv.selected().map(miv => miv.messageitem.Message.ID), ['\\seen'])) }
@@ -4001,41 +3818,7 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 		}
 	}
 
-	const cmdToggleCollapse = async () => {
-		if (settings.threading === api.ThreadMode.ThreadOff) {
-			alert('Toggling thread collapse/expand is only available when threading is enabled.')
-			return
-		}
-
-		const rootmivs = selectedRoots()
-		const collapse = !!rootmivs.find(miv => !miv.collapsed)
-
-		const oldstate = state()
-		if (collapse) {
-			rootmivs.forEach(miv => {
-				if (!miv.collapsed) {
-					threadCollapse(miv, false)
-				}
-			})
-			selected = rootmivs
-			if (focus) {
-				focus = focus.threadRoot()
-			}
-			viewportEnsureMessages()
-		} else {
-			rootmivs.forEach(miv => {
-				if (miv.collapsed) {
-					threadExpand(miv, false)
-				}
-			})
-		}
-		updateState(oldstate)
-
-		if (settings.threading === api.ThreadMode.ThreadOn) {
-			const action = collapse ? 'Collapsing' : 'Expanding'
-			await withStatus(action, client.ThreadCollapse(rootmivs.map(miv => miv.messageitem.Message.ID), collapse))
-		}
-	}
+	const cmdToggleCollapse = async () => cmdCollapseExpand(!!selectedRoots().find(miv => !miv.collapsed))
 
 	const cmdSelectThread = async () => {
 		if (!focus) {
@@ -4319,6 +4102,9 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 		const oldstate = state()
 
 		miv.collapsed = false
+		if (settings.threading === api.ThreadMode.ThreadOn) {
+			miv.messageitem.Message.ThreadCollapsed = false // Before the change from the server, for threadToggle.
+		}
 		const mivl = miv.descendants()
 		miv.render()
 		mivl.forEach(dmiv => dmiv.render())
@@ -4343,6 +4129,9 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 		const oldstate = state()
 
 		miv.collapsed = true
+		if (settings.threading === api.ThreadMode.ThreadOn) {
+			miv.messageitem.Message.ThreadCollapsed = true
+		}
 		const mivl = miv.descendants()
 
 		collapsedMsgitemViews.push(...mivl)
@@ -4386,7 +4175,7 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 		roots.forEach(miv => {
 			let wantCollapsed = miv.messageitem.Message.ThreadCollapsed
 			if (settings.threading === api.ThreadMode.ThreadUnread) {
-				wantCollapsed = !miv.messageitem.Message.Seen && !miv.findDescendant(miv => !miv.messageitem.Message.Seen)
+				wantCollapsed = !miv.findDescendant(miv => !miv.messageitem.Message.Seen)
 			}
 			if (miv.collapsed === wantCollapsed) {
 				return
@@ -4704,7 +4493,7 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 						log('adding new message(s) to oldTheadMessageItems')
 						for (const mi of mil) {
 							const ti = oldThreadMessageItems.findIndex(tmi => tmi.Message.ID === mi.Message.ID)
-							if (ti) {
+							if (ti >= 0) {
 								oldThreadMessageItems[ti] = mi
 							} else {
 								oldThreadMessageItems.push(mi)
@@ -4891,7 +4680,7 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 				for (const miv of roots) {
 					miv.collapsed = settings.threading === api.ThreadMode.ThreadOn && miv.messageitem.Message.ThreadCollapsed
 					if (settings.threading === api.ThreadMode.ThreadUnread) {
-						miv.collapsed = miv.messageitem.Message.Seen && !miv.findDescendant(dmiv => !dmiv.messageitem.Message.Seen)
+						miv.collapsed = !miv.findDescendant(dmiv => !dmiv.messageitem.Message.Seen)
 					}
 					if (requestMsgID > 0 && miv.collapsed) {
 						miv.collapsed = !miv.findDescendant(dmiv => dmiv.messageitem.Message.ID === requestMsgID)
@@ -5341,6 +5130,31 @@ const popoverExport = (reference: HTMLElement, mailboxName: string, messageIDs: 
 	)
 }
 
+// Show popover for creating a mailbox. Prefix is the parent mailbox with a trailing
+// slash, or empty. Returns the name field, to focus once other popovers are closed.
+const popoverCreateMailbox = (reference: HTMLElement, prefix: string): HTMLInputElement => {
+	let fieldset: HTMLFieldSetElement
+	let name: HTMLInputElement
+	const remove = popover(reference, {},
+		dom.form(
+			async function submit(e: SubmitEvent) {
+				e.preventDefault()
+				await withStatus('Creating mailbox', client.MailboxCreate(prefix + name.value), fieldset)
+				remove()
+			},
+			fieldset=dom.fieldset(
+				dom.label(
+					'Name ',
+					name=dom.input(attr.required('yes'), prefix ? [] : focusPlaceholder('Lists/Go/Nuts')),
+				),
+				' ',
+				dom.submitbutton('Create'),
+			),
+		),
+	)
+	return name
+}
+
 const newMailboxView = (xmb: api.Mailbox, mailboxlistView: MailboxlistView, otherMailbox: otherMailbox): MailboxView => {
 	const plusbox = '⊞'
 	const minusbox = '⊟'
@@ -5383,26 +5197,7 @@ const newMailboxView = (xmb: api.Mailbox, mailboxlistView: MailboxlistView, othe
 				),
 				dom.div(
 					dom.clickbutton('Create mailbox', attr.title('Create new mailbox within this mailbox.'), function click(e: MouseEvent) {
-						let fieldset: HTMLFieldSetElement
-						let name: HTMLInputElement
-						const ref = e.target! as HTMLElement
-						const removeCreate = popover(ref, {},
-							dom.form(
-								async function submit(e: SubmitEvent) {
-									e.preventDefault()
-									await withStatus('Creating mailbox', client.MailboxCreate(mbv.mailbox.Name + '/' + name.value), fieldset)
-									removeCreate()
-								},
-								fieldset=dom.fieldset(
-									dom.label(
-										'Name ',
-										name=dom.input(attr.required('yes')),
-									),
-									' ',
-									dom.submitbutton('Create'),
-								),
-							),
-						)
+						const name = popoverCreateMailbox(e.target! as HTMLElement, mbv.mailbox.Name+'/')
 						remove()
 						name.focus()
 					}),
@@ -5580,9 +5375,14 @@ const newMailboxView = (xmb: api.Mailbox, mailboxlistView: MailboxlistView, othe
 		},
 		async function drop(e: DragEvent) {
 			e.preventDefault()
+			drags = 0
 			mbv.root.classList.toggle('dropping', false)
+			const data = e.dataTransfer!.getData('application/vnd.mox.messages')
+			if (!data) {
+				return // Something other than messages, e.g. a file or text.
+			}
 			const sentMailboxID = mailboxlistView.mailboxes().find(mb => mb.Sent)?.ID
-			const mailboxMsgIDs = JSON.parse(e.dataTransfer!.getData('application/vnd.mox.messages')) as number[][]
+			const mailboxMsgIDs = JSON.parse(data) as number[][]
 			const msgIDs = mailboxMsgIDs
 				.filter(mbMsgID => mbMsgID[0] !== xmb.ID)
 				.filter(mbMsgID => mailboxMsgIDs.length === 1 || !sentMailboxID || mbMsgID[0] !== sentMailboxID || !otherMailbox(sentMailboxID))
@@ -5823,26 +5623,7 @@ const newMailboxlistView = (msglistView: MsglistView, requestNewView: requestNew
 							dom.div(css('mailboxesActions', {display: 'flex', flexDirection: 'column', gap: '.5ex'}),
 								dom.div(
 									dom.clickbutton('Create mailbox', attr.arialabel('Create new mailbox.'), attr.title('Create new mailbox.'), style({padding: '0 .25em'}), function click(e: MouseEvent) {
-										let fieldset: HTMLFieldSetElement
-										let name: HTMLInputElement
-										const ref = e.target! as HTMLElement
-										const removeCreate = popover(ref, {},
-											dom.form(
-												async function submit(e: SubmitEvent) {
-													e.preventDefault()
-													await withStatus('Creating mailbox', client.MailboxCreate(name.value), fieldset)
-													removeCreate()
-												},
-												fieldset=dom.fieldset(
-													dom.label(
-														'Name ',
-														name=dom.input(attr.required('yes'), focusPlaceholder('Lists/Go/Nuts')),
-													),
-													' ',
-													dom.submitbutton('Create'),
-												),
-											),
-										)
+										const name = popoverCreateMailbox(e.target! as HTMLElement, '')
 										remove()
 										name.focus()
 									}),
@@ -6021,9 +5802,7 @@ const newSearchView = (searchbarElem: HTMLInputElement, mailboxlistView: Mailbox
 			return ''
 		}
 		if (!dt) {
-			const now = new Date()
-			const pad0 = (v: number) => v <= 9 ? '0'+v : ''+v
-			dt = [now.getFullYear(), pad0(now.getMonth()+1), pad0(now.getDate())].join('-')
+			dt = localDate(new Date())
 		}
 		if (dt && tm) {
 			return dt+'T'+tm
@@ -6098,7 +5877,7 @@ const newSearchView = (searchbarElem: HTMLInputElement, mailboxlistView: Mailbox
 		const dt = t.length === 2 || t[0].includes('-') ? t[0] : ''
 		const tm = t.length === 2 ? t[1] : (t[0].includes(':') ? t[0] : '')
 		if (dt) {
-			dateElem.value = dt
+			dateElem.value = fixDate(dt)
 		}
 		if (tm) {
 			timeElem.value = tm
@@ -6270,11 +6049,8 @@ const newSearchView = (searchbarElem: HTMLInputElement, mailboxlistView: Mailbox
 	const setPeriod = (d: Date): void => {
 		newestDate.value = ''
 		newestTime.value = ''
-		const pad0 = (v: number) => v <= 9 ? '0'+v : ''+v
-		const dt = [d.getFullYear(), pad0(d.getMonth()+1), pad0(d.getDate())].join('-')
-		const tm = ''+pad0(d.getHours())+':'+pad0(d.getMinutes())
-		oldestDate.value = dt
-		oldestTime.value = tm
+		oldestDate.value = localDate(d)
+		oldestTime.value = pad0(d.getHours())+':'+pad0(d.getMinutes())
 		updateSearchbar()
 	}
 
@@ -6648,7 +6424,7 @@ const init = async () => {
 		// We need to set the full URL or we would get errors about insecure operations for
 		// plain http with firefox.
 		const l = window.location
-		const url = l.protocol + '//' + l.host + l.pathname + l.search + hash
+		const url = l.protocol + '//' + l.host + l.pathname + l.search + hash.replaceAll('%', '%25')
 		window.history.replaceState(undefined, '', url)
 	}
 
@@ -7452,8 +7228,27 @@ const init = async () => {
 		checkMsglistWidth()
 	})
 
+	// Open compose window for a mailto: link.
+	const composeMailto = async (opts: ComposeOptions) => {
+		// Resolve Q/B-word mime encoding for subject. ../rfc/6068:267 ../rfc/2047:180
+		if (opts.subject && opts.subject.includes('=?')) {
+			opts.subject = await withStatus('Decoding MIME words for subject', client.DecodeMIMEWords(opts.subject))
+		}
+		compose(opts, listMailboxes, setLocationHash)
+	}
+
+	// Open compose window for draft message. Callers don't wait for it.
+	const openDraft = async (msgid: number) => {
+		try {
+			const [mi, pm] = await withStatus('Loading compose message', Promise.all([client.MessageItem(msgid), client.ParsedMessage(msgid)]))
+			await composeDraft(mi, pm, listMailboxes, setLocationHash)
+		} catch (err) {
+			window.alert('Error opening draft message: '+errmsg(err))
+		}
+	}
+
 	window.addEventListener('hashchange', async (e: HashChangeEvent) => {
-		const hash = decodeURIComponent(window.location.hash)
+		const hash = locationHash()
 		if (hash.startsWith('#compose ')) {
 			try {
 				const opts = parseComposeMailto(hash.substring('#compose '.length))
@@ -7466,13 +7261,7 @@ const init = async () => {
 					window.location.hash = ''
 				}
 
-				(async () => {
-					// Resolve Q/B-word mime encoding for subject. ../rfc/6068:267 ../rfc/2047:180
-					if (opts.subject && opts.subject.includes('=?')) {
-						opts.subject = await withStatus('Decoding MIME words for subject', client.DecodeMIMEWords(opts.subject))
-					}
-					compose(opts, listMailboxes, setLocationHash)
-				})()
+				composeMailto(opts)
 			} catch (err) {
 				window.alert('Error parsing compose mailto URL: '+errmsg(err))
 				window.location.hash = ''
@@ -7491,15 +7280,7 @@ const init = async () => {
 			await mailboxlistView.openMailboxID(f.MailboxID, false)
 		}
 		if (editMsgid) {
-			// Open compose window for draft message in parallel, not failing on error.
-			(async () => {
-				try {
-					const [mi, pm] = await withStatus('Loading compose message', Promise.all([client.MessageItem(editMsgid), client.ParsedMessage(editMsgid)]))
-					await composeDraft(mi, pm, listMailboxes, setLocationHash)
-				} catch (err) {
-					window.alert('Error opening draft message: '+errmsg(err))
-				}
-			})()
+			openDraft(editMsgid)
 		}
 		await withStatus('Requesting messages', requestNewView(false, f, notf))
 	})
@@ -7612,7 +7393,7 @@ const init = async () => {
 			return
 		}
 
-		const h = decodeURIComponent(window.location.hash)
+		const h = locationHash()
 		if (h.startsWith('#compose ')) {
 			try {
 				// The compose window is opened when we get the "start" event, which gives us our
@@ -7621,7 +7402,8 @@ const init = async () => {
 			} catch (err) {
 				window.alert('Error parsing mailto URL: '+errmsg(err))
 			}
-			window.location.hash = ''
+			// Not by setting location.hash, that would cause a hashchange event.
+			window.history.replaceState(undefined, '', window.location.pathname + window.location.search)
 		}
 
 		let [searchQuery, msgid, editMsgid, f, notf] = parseLocationHash(mailboxlistView)
@@ -7753,24 +7535,21 @@ const init = async () => {
 		eventSource.addEventListener('start', (e: MessageEvent) => {
 			const data = JSON.parse(e.data)
 			if (lastServerVersion && data.Version !== lastServerVersion) {
-				let reload = true
-				// Save changes to draft before reload.
-				if (composeView && composeView.unsavedChanges()) {
-					try {
-						withStatus('Saving before reloading due to server update', composeView.save())
-					} catch (err) {
-						window.alert('Server was updated, and webmail wants to reload to get the latest changes, but encountered an error while saving changes your open draft message. Please reload at your earliest convenience.')
-						reload = false
-					}
-				}
-				if (reload) {
+				const reload = () => {
 					// Cannot use location.reload, must use a cache buster, otherwise browser may use
 					// the same HTML/JS. We remove the '?v=...' again on page load.
 					const u = URL.parse(window.location.href)!
 					u.search = '?v='+data.Version + (u.search ? '&'+u.search.substring(1) : '')
 					window.location.href = u.toString()
+				}
+				if (!composeView || !composeView.unsavedChanges()) {
+					reload()
 					return
 				}
+				// Save changes to draft before reload. We keep working until it is saved.
+				composeView.save().then(reload, () => {
+					window.alert('Server was updated, and webmail wants to reload to get the latest changes, but encountered an error while saving changes to your open draft message. Please reload at your earliest convenience.')
+				})
 			}
 			lastServerVersion = data.Version
 
@@ -7803,31 +7582,6 @@ const init = async () => {
 
 			clearList()
 
-			// If we were opened through a mailto: link, it's time to open the compose window.
-			if (openComposeOptions) {
-				(async () => {
-					// Resolve Q/B-word mime encoding for subject. ../rfc/6068:267 ../rfc/2047:180
-					if (openComposeOptions.subject && openComposeOptions.subject.includes('=?')) {
-						openComposeOptions.subject = await withStatus('Decoding MIME words for subject', client.DecodeMIMEWords(openComposeOptions.subject))
-					}
-					compose(openComposeOptions, listMailboxes, setLocationHash)
-					openComposeOptions = undefined
-				})()
-			}
-			if (connectOpenComposeMessageID) {
-				// Open compose window for draft message in parallel, not failing on error.
-				(async () => {
-					const editMsgid = connectOpenComposeMessageID
-					connectOpenComposeMessageID = 0
-					try {
-						const [mi, pm] = await withStatus('Loading compose message', Promise.all([client.MessageItem(editMsgid), client.ParsedMessage(editMsgid)]))
-						await composeDraft(mi, pm, listMailboxes, setLocationHash)
-					} catch (err) {
-						window.alert('Error opening draft message: '+errmsg(err))
-					}
-				})()
-			}
-
 			let mailboxName = start.MailboxName
 			let mb = (start.Mailboxes || []).find(mb => mb.Name === start.MailboxName)
 			if (mb) {
@@ -7837,6 +7591,18 @@ const init = async () => {
 				mailboxName = (start.Mailboxes || []).find(mb => mb.ID === requestFilter.MailboxID)?.Name || ''
 			}
 			mailboxlistView.loadMailboxes(start.Mailboxes || [], search.active ? undefined : mailboxName)
+
+			// If we were opened through a mailto: link, it's time to open the compose
+			// window. After loading the mailboxes: it can only save drafts with a Drafts mailbox.
+			if (openComposeOptions) {
+				composeMailto(openComposeOptions)
+				openComposeOptions = undefined
+			}
+			if (connectOpenComposeMessageID) {
+				openDraft(connectOpenComposeMessageID)
+				connectOpenComposeMessageID = 0
+			}
+
 			if (searchView.root.parentElement) {
 				searchView.ensureLoaded()
 			}

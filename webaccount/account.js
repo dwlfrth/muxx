@@ -257,6 +257,284 @@
 		}
 		return i < 0 ? void 0 : v.substring(i + 1);
 	}, "oidcCSRFTokenTake");
+	var errmsg = /* @__PURE__ */ __name((err) => "" + (err.message || "(no error message)"), "errmsg");
+	var localStorageGet = /* @__PURE__ */ __name((k) => {
+		try {
+			return window.localStorage.getItem(k);
+		} catch (err) {
+			return null;
+		}
+	}, "localStorageGet");
+	var localStorageRemove = /* @__PURE__ */ __name((k) => {
+		try {
+			return window.localStorage.removeItem(k);
+		} catch (err) {
+		}
+	}, "localStorageRemove");
+	var popupStyle = { backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" };
+	var loginStyles = {
+		overlay: style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }),
+		reason: style({ marginBottom: "2ex", textAlign: "center" }),
+		popup: style({ ...popupStyle, marginBottom: "20vh" })
+	};
+	var loginForm = /* @__PURE__ */ __name((kind, title, client2, reason, styles = loginStyles) => {
+		return new Promise((resolve, _) => {
+			const origFocus = document.activeElement;
+			const isAdmin = kind === "webadmin";
+			let reasonElem;
+			let fieldset;
+			let autosize;
+			let username;
+			let password;
+			let code;
+			let codeLabel;
+			let codeStep = false;
+			let sso;
+			const root = dom.div(styles.overlay, dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(styles.reason, reason) : dom.div(), dom.div(styles.popup, dom.form(/* @__PURE__ */ __name(async function submit(e) {
+				e.preventDefault();
+				e.stopPropagation();
+				reasonElem.remove();
+				try {
+					fieldset.disabled = true;
+					const loginToken = await client2.LoginPrep();
+					const token = await client2.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
+					const address = codeStep ? oidcCSRFTokenTake(kind) || "" : username.value;
+					try {
+						window.localStorage.setItem(kind + "csrftoken", token);
+						if (kind === "webaccount") {
+							window.localStorage.setItem("webaccountaddress", address);
+						}
+					} catch (err) {
+						console.log("saving csrf token in localStorage", err);
+					}
+					if (codeStep) {
+						oidcCodeStepEnd();
+					}
+					root.remove();
+					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
+						origFocus.focus();
+					}
+					resolve(token);
+				} catch (err) {
+					if (codeStep && err.code === "user:oidcExpired") {
+						window.alert("Error: " + errmsg(err));
+						oidcCodeStepEnd();
+						window.location.reload();
+						return;
+					}
+					if (err.code === "user:totpRequired") {
+						codeLabel.style.display = "block";
+						code.required = true;
+						code.focus();
+						return;
+					}
+					console.log("login error", err);
+					window.alert("Error: " + errmsg(err));
+				} finally {
+					fieldset.disabled = false;
+				}
+			}, "submit"), fieldset = dom.fieldset(dom.h1(title), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div(isAdmin ? "Email address of an account with admin rights" : "Email address", style({ marginBottom: ".5ex" })), autosize = dom.span(dom._class("autosize"), username = dom.input(isAdmin ? [] : attr.required(""), attr.autocomplete("email"), attr.placeholder(isAdmin ? "empty for the admin password" : "jane@example.org"), /* @__PURE__ */ __name(function change() {
+				autosize.dataset.value = username.value;
+			}, "change"), /* @__PURE__ */ __name(function input() {
+				autosize.dataset.value = username.value;
+			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
+			document.body.appendChild(root);
+			client2.LoginOIDCEnabled().then((ok) => {
+				if (ok) {
+					sso.style.display = "";
+				}
+			}, (err) => console.log("checking single sign-on", err));
+			codeStep = oidcCodeStep(username, password, code);
+			if (codeStep) {
+				code.focus();
+			} else {
+				username.focus();
+			}
+		});
+	}, "loginForm");
+	var popupStyled = /* @__PURE__ */ __name((overlay, content, closed, ...kids) => {
+		const origFocus = document.activeElement;
+		const close = /* @__PURE__ */ __name(() => {
+			if (!root.parentNode) {
+				return;
+			}
+			closed();
+			root.remove();
+			if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
+				origFocus.focus();
+			}
+		}, "close");
+		let contentElem;
+		const root = dom.div(overlay, /* @__PURE__ */ __name(function keydown(e) {
+			if (e.key === "Escape") {
+				e.stopPropagation();
+				close();
+			}
+		}, "keydown"), /* @__PURE__ */ __name(function click(e) {
+			e.stopPropagation();
+			close();
+		}, "click"), contentElem = dom.div(attr.tabindex("0"), content, /* @__PURE__ */ __name(function click(e) {
+			e.stopPropagation();
+		}, "click"), kids));
+		document.body.appendChild(root);
+		contentElem.focus();
+		return close;
+	}, "popupStyled");
+	var popup = /* @__PURE__ */ __name((...kids) => popupStyled(style({ position: "fixed", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0, 0, 0, 0.1)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1" }), style(popupStyle), () => {
+	}, ...kids), "popup");
+	var check = /* @__PURE__ */ __name(async (elem, p) => {
+		try {
+			elem.disabled = true;
+			return await p;
+		} catch (err) {
+			console.log({ err });
+			window.alert("Error: " + errmsg(err));
+			throw err;
+		} finally {
+			elem.disabled = false;
+		}
+	}, "check");
+	var prewrap = /* @__PURE__ */ __name((...l) => dom.span(style({ whiteSpace: "pre-wrap" }), l), "prewrap");
+	var crumblink = /* @__PURE__ */ __name((text, path) => {
+		return {
+			text,
+			path
+		};
+	}, "crumblink");
+	var pageHeader = /* @__PURE__ */ __name((kind, version, client2, user, l) => {
+		const crumbs2 = l.map((e) => typeof e === "string" ? { text: productTitled(e, version), path: "" } : { text: productTitled(e.text, version), path: e.path });
+		document.title = crumbs2.map((e) => e.text).join(" - ");
+		return [
+			dom.div(style({ float: "right" }), user, " ", dom.clickbutton("Logout", attr.title("Logout, invalidating this session."), /* @__PURE__ */ __name(async function click(e) {
+				const b = e.target;
+				try {
+					b.disabled = true;
+					await client2.Logout();
+				} catch (err) {
+					console.log("logout", err);
+					window.alert("Error: " + errmsg(err));
+				} finally {
+					b.disabled = false;
+				}
+				localStorageRemove(kind + "address");
+				localStorageRemove(kind + "csrftoken");
+				window.location.reload();
+			}, "click"))),
+			dom.h1(crumbs2.map((e, index2) => [index2 === 0 ? [] : " / ", e.path ? dom.a(e.text, attr.href(e.path)) : prewrap(e.text)])),
+			dom.br()
+		];
+	}, "pageHeader");
+	var pageFooter = /* @__PURE__ */ __name((version, goos, goarch) => dom.div(style({ marginTop: "6ex", opacity: 0.75 }), productName(version) === "mox" ? [dom.a(attr.href("https://www.xmox.nl"), attr.rel("noopener noreferrer"), "mox"), " "] : [], version, " ", goos, "/", goarch, ", ", dom.a(attr.href("licenses.txt"), "licenses")), "pageFooter");
+	var second = 1e3 * 1e3 * 1e3;
+	var minute = 60 * second;
+	var hour = 60 * minute;
+	var day = 24 * hour;
+	var week = 7 * day;
+	var parseDuration = /* @__PURE__ */ __name((s) => {
+		if (!s) {
+			return 0;
+		}
+		const m = s.match(/^([0-9]+)([wdhms])$/);
+		if (!m) {
+			throw new Error('bad duration "' + s + '", expected a whole number and a unit, e.g. "3d"');
+		}
+		return parseInt(m[1]) * { w: week, d: day, h: hour, m: minute, s: second }[m[2]];
+	}, "parseDuration");
+	var formatDuration = /* @__PURE__ */ __name((v, goDuration) => {
+		if (v === 0) {
+			return "";
+		}
+		const is = /* @__PURE__ */ __name((period) => v > 0 && Math.round(v / period) === v / period, "is");
+		const format = /* @__PURE__ */ __name((period, s) => "" + v / period + s, "format");
+		if (!goDuration && is(week)) {
+			return format(week, "w");
+		}
+		if (!goDuration && is(day)) {
+			return format(day, "d");
+		}
+		if (is(hour)) {
+			return format(hour, "h");
+		}
+		if (is(minute)) {
+			return format(minute, "m");
+		}
+		return format(second, "s");
+	}, "formatDuration");
+	var randomPassword = /* @__PURE__ */ __name(() => {
+		const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_;:,<.>/";
+		const b = new Uint8Array(1);
+		let s = "";
+		while (s.length < 12) {
+			self.crypto.getRandomValues(b);
+			if (b[0] < 256 - 256 % chars.length) {
+				s += chars[b[0] % chars.length];
+			}
+		}
+		return s;
+	}, "randomPassword");
+	var domainName = /* @__PURE__ */ __name((d) => d.Unicode || d.ASCII, "domainName");
+	var domainString = /* @__PURE__ */ __name((d) => d.Unicode ? d.Unicode + " (" + d.ASCII + ")" : d.ASCII, "domainString");
+	var box = /* @__PURE__ */ __name((color, ...l) => [
+		dom.div(style({
+			display: "inline-block",
+			padding: ".125em .25em",
+			backgroundColor: color,
+			borderRadius: "3px",
+			margin: ".5ex 0"
+		}), l),
+		dom.br()
+	], "box");
+	var formatQuotaSize = /* @__PURE__ */ __name((v) => {
+		if (v === 0) {
+			return "0";
+		}
+		const m = 1024 * 1024;
+		const g = m * 1024;
+		const t = g * 1024;
+		if (Math.floor(v / t) * t === v) {
+			return "" + v / t + "t";
+		} else if (Math.floor(v / g) * g === v) {
+			return "" + v / g + "g";
+		} else if (Math.floor(v / m) * m === v) {
+			return "" + v / m + "m";
+		}
+		return "" + v;
+	}, "formatQuotaSize");
+	var routePages = /* @__PURE__ */ __name((elem, render) => {
+		let curhash;
+		let last = 0;
+		const hashChange = /* @__PURE__ */ __name(async () => {
+			const hash = window.location.hash;
+			if (curhash === hash) {
+				last++;
+				elem.classList.remove("loading");
+				return;
+			}
+			const n = ++last;
+			elem.classList.add("loading");
+			try {
+				const root = await render(hash.replace(/^#/, "").split("/").map(decodeURIComponent));
+				if (n !== last) {
+					return;
+				}
+				if (window.moxBeforeDisplay) {
+					window.moxBeforeDisplay(root);
+				}
+				dom._kids(elem, root);
+				curhash = hash;
+			} catch (err) {
+				console.log({ err });
+				if (n !== last) {
+					return;
+				}
+				window.alert("Error: " + errmsg(err));
+				window.location.hash = curhash || "";
+			}
+			elem.classList.remove("loading");
+		}, "hashChange");
+		window.addEventListener("hashchange", hashChange);
+		hashChange();
+	}, "routePages");
 
 	// .js/webaccount/api.js
 	var OutgoingEvent;
@@ -416,10 +694,7 @@
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// SetPassword saves a new password for the account, invalidating the previous
-		// password.
-		// 
-		// Sessions are not interrupted, and will keep working. New login attempts must use
-		// the new password.
+		// password. Other sessions and connections of the account end.
 		// 
 		// Password must be at least 8 characters.
 		// 
@@ -435,13 +710,13 @@
 			const params = [password, code];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
-		// GeneratePassword sets a new randomly generated password for the current account.
-		// Sessions are not interrupted, and will keep working.
-		async GeneratePassword() {
+		// GeneratePassword sets a new randomly generated password for the current
+		// account, as SetPassword does, with the same code.
+		async GeneratePassword(code) {
 			const fn = "GeneratePassword";
-			const paramTypes = [];
+			const paramTypes = [["string"]];
 			const returnTypes = [["string"]];
-			const params = [];
+			const params = [code];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// Account returns information about the account.
@@ -608,6 +883,8 @@
 			const params = [mailbox];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// TLSPublicKeys returns the TLS public keys for logging in to the account with a
+		// client certificate.
 		async TLSPublicKeys() {
 			const fn = "TLSPublicKeys";
 			const paramTypes = [];
@@ -615,6 +892,9 @@
 			const params = [];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// TLSPublicKeyAdd adds the public key of a certificate, for logging in to the
+		// account as loginAddress. An empty name is replaced with the common name of the
+		// certificate.
 		async TLSPublicKeyAdd(loginAddress, name, noIMAPPreauth, certPEM) {
 			const fn = "TLSPublicKeyAdd";
 			const paramTypes = [["string"], ["string"], ["bool"], ["string"]];
@@ -622,6 +902,8 @@
 			const params = [loginAddress, name, noIMAPPreauth, certPEM];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// TLSPublicKeyRemove removes a TLS public key, and closes the connections logged
+		// in with it.
 		async TLSPublicKeyRemove(fingerprint) {
 			const fn = "TLSPublicKeyRemove";
 			const paramTypes = [["string"]];
@@ -629,6 +911,8 @@
 			const params = [fingerprint];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// TLSPublicKeyUpdate changes the name, login address and NoIMAPPreauth of the TLS
+		// public key with the fingerprint of pubKey.
 		async TLSPublicKeyUpdate(pubKey) {
 			const fn = "TLSPublicKeyUpdate";
 			const paramTypes = [["TLSPublicKey"]];
@@ -636,6 +920,8 @@
 			const params = [pubKey];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// LoginAttempts returns recent login attempts of the account, most recent first,
+		// at most limit if above 0.
 		async LoginAttempts(limit) {
 			const fn = "LoginAttempts";
 			const paramTypes = [["int32"]];
@@ -643,6 +929,8 @@
 			const params = [limit];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// IMAPSave saves the IMAP capabilities, in upper case, that are not offered to
+		// clients of the account.
 		async IMAPSave(capabilitiesDisabled) {
 			const fn = "IMAPSave";
 			const paramTypes = [["[]", "string"]];
@@ -1057,130 +1345,7 @@
 	var moxversion;
 	var moxgoos;
 	var moxgoarch;
-	var login = /* @__PURE__ */ __name(async (reason) => {
-		return new Promise((resolve, _) => {
-			const origFocus = document.activeElement;
-			let reasonElem;
-			let fieldset;
-			let autosize;
-			let username;
-			let password;
-			let code;
-			let codeLabel;
-			let codeStep = false;
-			let sso;
-			const root = dom.div(style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }), dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(style({ marginBottom: "2ex", textAlign: "center" }), reason) : dom.div(), dom.div(style({ backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto", marginBottom: "20vh" }), dom.form(/* @__PURE__ */ __name(async function submit(e) {
-				e.preventDefault();
-				e.stopPropagation();
-				reasonElem.remove();
-				try {
-					fieldset.disabled = true;
-					const loginToken = await client.LoginPrep();
-					const token = await client.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
-					try {
-						window.localStorage.setItem("webaccountaddress", codeStep ? oidcCSRFTokenTake("webaccount") || "" : username.value);
-						window.localStorage.setItem("webaccountcsrftoken", token);
-					} catch (err) {
-						console.log("saving csrf token in localStorage", err);
-					}
-					if (codeStep) {
-						oidcCodeStepEnd();
-					}
-					root.remove();
-					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-						origFocus.focus();
-					}
-					resolve(token);
-				} catch (err) {
-					if (codeStep && err.code === "user:oidcExpired") {
-						window.alert("Error: " + errmsg(err));
-						oidcCodeStepEnd();
-						window.location.reload();
-						return;
-					}
-					if (err.code === "user:totpRequired") {
-						codeLabel.style.display = "block";
-						code.required = true;
-						code.focus();
-						return;
-					}
-					console.log("login error", err);
-					window.alert("Error: " + errmsg(err));
-				} finally {
-					fieldset.disabled = false;
-				}
-			}, "submit"), fieldset = dom.fieldset(dom.h1("Account"), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Email address", style({ marginBottom: ".5ex" })), autosize = dom.span(dom._class("autosize"), username = dom.input(attr.required(""), attr.autocomplete("email"), attr.placeholder("jane@example.org"), /* @__PURE__ */ __name(function change() {
-				autosize.dataset.value = username.value;
-			}, "change"), /* @__PURE__ */ __name(function input() {
-				autosize.dataset.value = username.value;
-			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
-			document.body.appendChild(root);
-			client.LoginOIDCEnabled().then((ok) => {
-				if (ok) {
-					sso.style.display = "";
-				}
-			}, (err) => console.log("checking single sign-on", err));
-			codeStep = oidcCodeStep(username, password, code);
-			if (codeStep) {
-				code.focus();
-			} else {
-				username.focus();
-			}
-		});
-	}, "login");
-	var popup = /* @__PURE__ */ __name((...kids) => {
-		const origFocus = document.activeElement;
-		const close = /* @__PURE__ */ __name(() => {
-			if (!root.parentNode) {
-				return;
-			}
-			root.remove();
-			if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-				origFocus.focus();
-			}
-		}, "close");
-		let content;
-		const root = dom.div(style({ position: "fixed", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0, 0, 0, 0.1)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1" }), /* @__PURE__ */ __name(function keydown(e) {
-			if (e.key === "Escape") {
-				e.stopPropagation();
-				close();
-			}
-		}, "keydown"), /* @__PURE__ */ __name(function click(e) {
-			e.stopPropagation();
-			close();
-		}, "click"), content = dom.div(attr.tabindex("0"), style({ backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" }), /* @__PURE__ */ __name(function click(e) {
-			e.stopPropagation();
-		}, "click"), kids));
-		document.body.appendChild(root);
-		content.focus();
-		return close;
-	}, "popup");
-	var localStorageGet = /* @__PURE__ */ __name((k) => {
-		try {
-			return window.localStorage.getItem(k);
-		} catch (err) {
-			return null;
-		}
-	}, "localStorageGet");
-	var localStorageRemove = /* @__PURE__ */ __name((k) => {
-		try {
-			return window.localStorage.removeItem(k);
-		} catch (err) {
-		}
-	}, "localStorageRemove");
-	var check = /* @__PURE__ */ __name(async (elem, p) => {
-		try {
-			elem.disabled = true;
-			return await p;
-		} catch (err) {
-			console.log({ err });
-			window.alert("Error: " + errmsg(err));
-			throw err;
-		} finally {
-			elem.disabled = false;
-		}
-	}, "check");
-	var prewrap = /* @__PURE__ */ __name((...l) => dom.span(style({ whiteSpace: "pre-wrap" }), l), "prewrap");
+	var login = /* @__PURE__ */ __name((reason) => loginForm("webaccount", "Account", client, reason), "login");
 	var oidcAddress = oidcCSRFTokenTake("webaccount");
 	if (oidcAddress) {
 		try {
@@ -1189,59 +1354,8 @@
 		}
 	}
 	var client = new Client().withOptions({ csrfHeader: "x-mox-csrf", login }).withAuthToken(localStorageGet("webaccountcsrftoken") || "");
-	var link = /* @__PURE__ */ __name((href, anchorOpt) => dom.a(attr.href(href), attr.rel("noopener noreferrer"), anchorOpt || href), "link");
-	var crumblink = /* @__PURE__ */ __name((text, path) => {
-		return {
-			text,
-			path
-		};
-	}, "crumblink");
-	var crumbs = /* @__PURE__ */ __name((...l) => {
-		l = l.map((e) => typeof e === "string" ? productTitled(e, moxversion) : { text: productTitled(e.text, moxversion), path: e.path });
-		const crumbtext = /* @__PURE__ */ __name((e) => typeof e === "string" ? e : e.text, "crumbtext");
-		document.title = l.map((e) => crumbtext(e)).join(" - ");
-		const crumblink2 = /* @__PURE__ */ __name((e) => typeof e === "string" ? prewrap(e) : dom.a(e.text, attr.href(e.path)), "crumblink");
-		return [
-			dom.div(style({ float: "right" }), localStorageGet("webaccountaddress") || "(unknown)", " ", dom.clickbutton("Logout", attr.title("Logout, invalidating this session."), /* @__PURE__ */ __name(async function click(e) {
-				const b = e.target;
-				try {
-					b.disabled = true;
-					await client.Logout();
-				} catch (err) {
-					console.log("logout", err);
-					window.alert("Error: " + errmsg(err));
-				} finally {
-					b.disabled = false;
-				}
-				localStorageRemove("webaccountaddress");
-				localStorageRemove("webaccountcsrftoken");
-				window.location.reload();
-			}, "click"))),
-			dom.h1(l.map((e, index2) => index2 === 0 ? crumblink2(e) : [" / ", crumblink2(e)])),
-			dom.br()
-		];
-	}, "crumbs");
-	var errmsg = /* @__PURE__ */ __name((err) => "" + (err.message || "(no error message)"), "errmsg");
-	var footer = /* @__PURE__ */ __name(() => dom.div(style({ marginTop: "6ex", opacity: 0.75 }), productName(moxversion) === "mox" ? [link("https://www.xmox.nl", "mox"), " "] : [], moxversion, moxgoos, "/", moxgoarch, ", ", dom.a(attr.href("licenses.txt"), "licenses")), "footer");
-	var domainName = /* @__PURE__ */ __name((d) => {
-		return d.Unicode || d.ASCII;
-	}, "domainName");
-	var domainString = /* @__PURE__ */ __name((d) => {
-		if (d.Unicode) {
-			return d.Unicode + " (" + d.ASCII + ")";
-		}
-		return d.ASCII;
-	}, "domainString");
-	var box = /* @__PURE__ */ __name((color, ...l) => [
-		dom.div(style({
-			display: "inline-block",
-			padding: ".125em .25em",
-			backgroundColor: color,
-			borderRadius: "3px",
-			margin: ".5ex 0"
-		}), l),
-		dom.br()
-	], "box");
+	var crumbs = /* @__PURE__ */ __name((...l) => pageHeader("webaccount", moxversion, client, localStorageGet("webaccountaddress") || "(unknown)", l), "crumbs");
+	var footer = /* @__PURE__ */ __name(() => pageFooter(moxversion, moxgoos, moxgoarch), "footer");
 	var yellow = "#ffe400";
 	var red = "#ff7443";
 	var blue = "#8bc8ff";
@@ -1254,12 +1368,12 @@
 			negative = "-";
 			t = -t;
 		}
-		const minute = 60;
-		const hour = 60 * minute;
-		const day = 24 * hour;
-		const month = 30 * day;
-		const year = 365 * day;
-		const periods = [year, month, day, hour, minute];
+		const minute2 = 60;
+		const hour2 = 60 * minute2;
+		const day2 = 24 * hour2;
+		const month = 30 * day2;
+		const year = 365 * day2;
+		const periods = [year, month, day2, hour2, minute2];
 		const suffix = ["y", "mo", "d", "h", "min"];
 		let s;
 		for (let i = 0; i < periods.length; i++) {
@@ -1277,22 +1391,6 @@
 		dom._kids(r, negative + s);
 		return r;
 	}, "age");
-	var formatQuotaSize = /* @__PURE__ */ __name((v) => {
-		if (v === 0) {
-			return "0";
-		}
-		const m = 1024 * 1024;
-		const g = m * 1024;
-		const t = g * 1024;
-		if (Math.floor(v / t) * t === v) {
-			return "" + v / t + "t";
-		} else if (Math.floor(v / g) * g === v) {
-			return "" + v / g + "g";
-		} else if (Math.floor(v / m) * m === v) {
-			return "" + v / m + "m";
-		}
-		return "" + v;
-	}, "formatQuotaSize");
 	var index = /* @__PURE__ */ __name(async () => {
 		const [[acc, storageUsed, storageLimit, suppressions], tlspubkeys0, recentLoginAttempts, appPasswords0, [totpEnabled0, totpRecoveryCodes0, singleSignOn]] = await Promise.all([
 			client.Account(),
@@ -1379,6 +1477,7 @@
 			}, "click")));
 		}, "renderTOTP");
 		renderTOTP();
+		const confirmPasswordChange = /* @__PURE__ */ __name(() => window.confirm("Changing your password removes all app passwords. Continue?"), "confirmPasswordChange");
 		let fullNameForm;
 		let fullNameFieldset;
 		let fullName;
@@ -1417,59 +1516,6 @@
 		let keepRetiredMessagePeriod;
 		let keepRetiredWebhookPeriod;
 		let fromIDLoginAddressesFieldset;
-		const second = 1e3 * 1e3 * 1e3;
-		const minute = 60 * second;
-		const hour = 60 * minute;
-		const day = 24 * hour;
-		const week = 7 * day;
-		const parseDuration = /* @__PURE__ */ __name((s) => {
-			if (!s) {
-				return 0;
-			}
-			const xparseint = /* @__PURE__ */ __name(() => {
-				const v = parseInt(s.substring(0, s.length - 1));
-				if (isNaN(v) || Math.round(v) !== v) {
-					throw new Error("bad number in duration");
-				}
-				return v;
-			}, "xparseint");
-			if (s.endsWith("w")) {
-				return xparseint() * week;
-			}
-			if (s.endsWith("d")) {
-				return xparseint() * day;
-			}
-			if (s.endsWith("h")) {
-				return xparseint() * hour;
-			}
-			if (s.endsWith("m")) {
-				return xparseint() * minute;
-			}
-			if (s.endsWith("s")) {
-				return xparseint() * second;
-			}
-			throw new Error("bad duration " + s);
-		}, "parseDuration");
-		const formatDuration = /* @__PURE__ */ __name((v) => {
-			if (v === 0) {
-				return "";
-			}
-			const is = /* @__PURE__ */ __name((period) => v > 0 && Math.round(v / period) === v / period, "is");
-			const format = /* @__PURE__ */ __name((period, s) => "" + v / period + s, "format");
-			if (is(week)) {
-				return format(week, "w");
-			}
-			if (is(day)) {
-				return format(day, "d");
-			}
-			if (is(hour)) {
-				return format(hour, "h");
-			}
-			if (is(minute)) {
-				return format(minute, "m");
-			}
-			return format(second, "s");
-		}, "formatDuration");
 		let importForm;
 		let importFieldset;
 		let mailboxFileHint;
@@ -1491,6 +1537,9 @@
 				eventSource.addEventListener("open", function(e) {
 					console.log("eventsource open", { e });
 					dom._kids(importConnection, dom.div("Waiting for updates, connected..."));
+					if (problems) {
+						dom._kids(problems);
+					}
 					dom._kids(importAbortBox, dom.clickbutton("Abort import", attr.title("If the import is not yet finished, it can be aborted and no messages will have been imported."), /* @__PURE__ */ __name(async function click() {
 						try {
 							await client.ImportAbort(token);
@@ -1502,7 +1551,12 @@
 				});
 				eventSource.addEventListener("error", function(e) {
 					console.log("eventsource error", { e });
+					if (eventSource.readyState !== window.EventSource.CLOSED) {
+						dom._kids(importConnection, box(yellow, "Connection lost, reconnecting..."));
+						return;
+					}
 					dom._kids(importConnection, box(red, "Connection error"));
+					dom._kids(importAbortBox);
 					reject({ message: "Connection error" });
 				});
 				eventSource.addEventListener("count", (e) => {
@@ -1557,11 +1611,15 @@
 			const close = popup(dom.form(/* @__PURE__ */ __name(function submit(e) {
 				e.preventDefault();
 				e.stopPropagation();
-				dest.value = "Basic " + window.btoa(username.value + ":" + password.value);
+				dest.value = "Basic " + window.btoa(String.fromCharCode(...new TextEncoder().encode(username.value + ":" + password.value)));
 				close();
 			}, "submit"), dom.p("Compose HTTP Basic authentication header"), dom.div(style({ marginBottom: "1ex" }), dom.div(dom.label("Username")), username = dom.input(attr.required(""))), dom.div(style({ marginBottom: "1ex" }), dom.div(dom.label("Password (shown in clear)")), password = dom.input(attr.required(""))), dom.div(style({ marginBottom: "1ex" }), dom.submitbutton("Set")), dom.div("A HTTP Basic authorization header contains the password in plain text, as base64.")));
 			username.focus();
 		}, "authorizationPopup");
+		const curlCommand = /* @__PURE__ */ __name((url, authorization, data) => {
+			const quote = /* @__PURE__ */ __name((s) => "'" + s.split("'").join("'\\''") + "'", "quote");
+			return "curl " + (authorization ? "-H " + quote("Authorization: " + authorization) + " " : "") + productHeaders("-H 'X-Mox-Webhook-ID: 1' -H 'X-Mox-Webhook-Attempt: 1'", moxversion) + " --json " + quote(JSON.stringify(data)) + " " + quote(url);
+		}, "curlCommand");
 		const popupTestOutgoing = /* @__PURE__ */ __name(() => {
 			let fieldset;
 			let event;
@@ -1591,6 +1649,14 @@
 				Extra: {}
 			};
 			const onchange = /* @__PURE__ */ __name(function change() {
+				let extraData;
+				try {
+					extraData = JSON.parse(extra.value);
+					extra.setCustomValidity("");
+				} catch (err) {
+					extra.setCustomValidity('Must be a JSON object, e.g. {"key": "value"}.');
+					return;
+				}
 				data = {
 					Version: 0,
 					Event: event.value,
@@ -1604,10 +1670,9 @@
 					SMTPCode: 0,
 					SMTPEnhancedCode: "",
 					Error: error.value,
-					Extra: JSON.parse(extra.value)
+					Extra: extraData
 				};
-				const curlStr = "curl " + (outgoingWebhookAuthorization.value ? "-H 'Authorization: " + outgoingWebhookAuthorization.value + "' " : "") + productHeaders("-H 'X-Mox-Webhook-ID: 1' -H 'X-Mox-Webhook-Attempt: 1'", moxversion) + " --json '" + JSON.stringify(data) + "' '" + outgoingWebhookURL.value + "'";
-				dom._kids(curl, style({ maxWidth: "45em", wordBreak: "break-all" }), curlStr);
+				dom._kids(curl, style({ maxWidth: "45em", wordBreak: "break-all" }), curlCommand(outgoingWebhookURL.value, outgoingWebhookAuthorization.value, data));
 				body.value = JSON.stringify(data, void 0, "	");
 			}, "change");
 			popup(dom.h1("Test webhook for outgoing delivery"), dom.form(/* @__PURE__ */ __name(async function submit(e) {
@@ -1663,14 +1728,16 @@
 				}
 			};
 			const onchange = /* @__PURE__ */ __name(function change() {
+				let data2;
 				try {
-					parser.Incoming(JSON.parse(body.value));
+					data2 = JSON.parse(body.value);
+					parser.Incoming(data2);
 				} catch (err) {
 					console.log({ err });
 					window.alert("Error parsing data: " + errmsg(err));
+					return;
 				}
-				const curlStr = "curl " + (incomingWebhookAuthorization.value ? "-H 'Authorization: " + incomingWebhookAuthorization.value + "' " : "") + productHeaders("-H 'X-Mox-Webhook-ID: 1' -H 'X-Mox-Webhook-Attempt: 1'", moxversion) + " --json '" + JSON.stringify(data) + "' '" + incomingWebhookURL.value + "'";
-				dom._kids(curl, style({ maxWidth: "45em", wordBreak: "break-all" }), curlStr);
+				dom._kids(curl, style({ maxWidth: "45em", wordBreak: "break-all" }), curlCommand(incomingWebhookURL.value, incomingWebhookAuthorization.value, data2));
 			}, "change");
 			popup(dom.h1("Test webhook for incoming delivery"), dom.form(/* @__PURE__ */ __name(async function submit(e) {
 				e.preventDefault();
@@ -1700,7 +1767,7 @@
 			dom.ul(Object.entries(acc.Destinations || {}).length === 0 ? dom.li("(None, login disabled)") : [], Object.entries(acc.Destinations || {}).sort().map((t) => dom.li(dom.a(prewrap(t[0]), attr.href("#destinations/" + encodeURIComponent(t[0]))), t[0].startsWith("@") ? " (catchall)" : []))),
 			dom.br(),
 			dom.h2("Aliases/lists"),
-			dom.table(dom.thead(dom.tr(dom.th("Alias address", attr.title("Messages sent to this address will be delivered to all members of the alias/list. A member does not receive a message if their address is in the message From header.")), dom.th("Subscription address", attr.title("Address subscribed to the alias/list.")), dom.th("Allowed senders", attr.title("Whether only members can send through the alias/list, or anyone.")), dom.th("Send as alias address", attr.title('If enabled, messages can be sent with the alias address in the message "From" header.')), dom.th())), (acc.Aliases || []).length === 0 ? dom.tr(dom.td(attr.colspan("5"), "None")) : [], (acc.Aliases || []).sort((a, b) => a.Alias.LocalpartStr < b.Alias.LocalpartStr ? -1 : domainName(a.Alias.Domain) < domainName(b.Alias.Domain) ? -1 : 1).map((a) => dom.tr(dom.td(prewrap(a.Alias.LocalpartStr, "@", domainName(a.Alias.Domain))), dom.td(prewrap(a.SubscriptionAddress)), dom.td(a.Alias.PostPublic ? "Anyone" : "Members only"), dom.td(a.Alias.AllowMsgFrom ? "Yes" : "No"), dom.td((a.MemberAddresses || []).length === 0 ? [] : dom.clickbutton("Show members", /* @__PURE__ */ __name(function click() {
+			dom.table(dom.thead(dom.tr(dom.th("Alias address", attr.title("Messages sent to this address will be delivered to all members of the alias/list. A member does not receive a message if their address is in the message From header.")), dom.th("Subscription address", attr.title("Address subscribed to the alias/list.")), dom.th("Allowed senders", attr.title("Whether only members can send through the alias/list, or anyone.")), dom.th("Send as alias address", attr.title('If enabled, messages can be sent with the alias address in the message "From" header.')), dom.th())), (acc.Aliases || []).length === 0 ? dom.tr(dom.td(attr.colspan("5"), "None")) : [], (acc.Aliases || []).sort((a, b) => a.Alias.LocalpartStr.localeCompare(b.Alias.LocalpartStr) || domainName(a.Alias.Domain).localeCompare(domainName(b.Alias.Domain))).map((a) => dom.tr(dom.td(prewrap(a.Alias.LocalpartStr, "@", domainName(a.Alias.Domain))), dom.td(prewrap(a.SubscriptionAddress)), dom.td(a.Alias.PostPublic ? "Anyone" : "Members only"), dom.td(a.Alias.AllowMsgFrom ? "Yes" : "No"), dom.td((a.MemberAddresses || []).length === 0 ? [] : dom.clickbutton("Show members", /* @__PURE__ */ __name(function click() {
 				popup(dom.h1("Members of alias ", prewrap(a.Alias.LocalpartStr, "@", domainName(a.Alias.Domain))), dom.ul((a.MemberAddresses || []).map((addr) => dom.li(prewrap(addr)))));
 			}, "click")))))),
 			dom.br(),
@@ -1710,22 +1777,22 @@
 			recentLoginAttempts && recentLoginAttempts.length >= 10 ? dom.p("See ", dom.a(attr.href("#loginattempts"), "all login attempts"), ".") : dom.br(),
 			dom.h2("Change password"),
 			acc.NoCustomPassword ? dom.div(dom.clickbutton("Generate and set new password", attr.title("Automatically generate a new password and set it for this account. Custom passwords risk reuse across services and are currently disabled for this account."), /* @__PURE__ */ __name(async function click(e) {
-				const password = await check(e.target, client.GeneratePassword());
+				if (appPasswords.length > 0 && !confirmPasswordChange()) {
+					return;
+				}
+				const code = totpEnabled ? window.prompt("Code from your authenticator app, or a recovery code, to change your password:") : "";
+				if (code === null) {
+					return;
+				}
+				const password = await check(e.target, client.GeneratePassword(code));
+				appPasswords.splice(0);
+				renderAppPasswords();
 				window.alert("New password: " + password + "\n\nStore it securely, for example in a password manager.");
 			}, "click"))) : passwordForm = dom.form(passwordFieldset = dom.fieldset(dom.label(style({ display: "inline-block" }), "New password", dom.br(), password1 = dom.input(attr.type("password"), attr.autocomplete("new-password"), attr.required(""), /* @__PURE__ */ __name(function focus() {
 				passwordHint.style.display = "";
 			}, "focus"))), " ", dom.label(style({ display: "inline-block" }), "New password repeat", dom.br(), password2 = dom.input(attr.type("password"), attr.autocomplete("new-password"), attr.required(""))), " ", passwordCodeLabel = dom.label(style({ display: totpEnabled ? "inline-block" : "none" }), "Two-factor code", dom.br(), passwordCode = dom.input(attr.autocomplete("one-time-code"), attr.size("10"))), " ", dom.submitbutton("Change password")), passwordHint = dom.div(style({ display: "none", marginTop: ".5ex" }), dom.clickbutton("Generate random password", /* @__PURE__ */ __name(function click(e) {
 				e.preventDefault();
-				let b = new Uint8Array(1);
-				let s = "";
-				const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_;:,<.>/";
-				while (s.length < 12) {
-					self.crypto.getRandomValues(b);
-					if (Math.ceil(b[0] / chars.length) * chars.length > 255) {
-						continue;
-					}
-					s += chars[b[0] % chars.length];
-				}
+				const s = randomPassword();
 				password1.type = "text";
 				password2.type = "text";
 				password1.value = s;
@@ -1737,7 +1804,7 @@
 					window.alert("Passwords do not match.");
 					return;
 				}
-				if (appPasswords.length > 0 && !window.confirm("Changing your password removes all app passwords. Continue?")) {
+				if (appPasswords.length > 0 && !confirmPasswordChange()) {
 					return;
 				}
 				await check(passwordFieldset, client.SetPassword(password1.value, passwordCode.value));
@@ -1793,9 +1860,6 @@
 						const close = popup(dom.div(style({ maxWidth: "45em" }), dom.h1("Add TLS public key"), dom.form(/* @__PURE__ */ __name(async function submit(e2) {
 							e2.preventDefault();
 							e2.stopPropagation();
-							if (file.files?.length !== 1) {
-								throw new Error("exactly 1 certificate required");
-							}
 							const certPEM = await new Promise((resolve, reject) => {
 								const fr = new window.FileReader();
 								fr.addEventListener("load", () => {
@@ -1959,12 +2023,13 @@ openssl pkcs12 \\
 						const input = dom.input(attr.required(""), attr.value(s));
 						inputs.push(input);
 						const x = dom.tr(dom.td(input), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(function click() {
+							acc.FromIDLoginAddresses = inputs.map((e2) => e2.value);
 							acc.FromIDLoginAddresses.splice(index2, 1);
 							render();
 						}, "click"))));
 						return x;
 					})), dom.tfoot(dom.tr(dom.td(), dom.td(dom.clickbutton("Add", /* @__PURE__ */ __name(function click() {
-						acc.FromIDLoginAddresses = (acc.FromIDLoginAddresses || []).concat([""]);
+						acc.FromIDLoginAddresses = [...inputs.map((e2) => e2.value), ""];
 						render();
 					}, "click")))), dom.tr(dom.td(attr.colspan("2"), dom.submitbutton("Save")))))));
 					if (elem) {
@@ -1988,7 +2053,7 @@ openssl pkcs12 \\
 			dom.table(dom.thead(dom.tr(dom.th("Address", attr.title('Address that caused this entry to be added to the list. The title (shown on hover) displays an address with a fictional simplified localpart, with lower-cased, dots removed, only first part before "+" or "-" (typicaly catchall separators). When checking if an address is on the suppression list, it is checked against this address.')), dom.th("Manual", attr.title("Whether suppression was added manually, instead of automatically based on bounces.")), dom.th("Reason"), dom.th("Since"), dom.th("Action"))), dom.tbody((suppressions || []).length === 0 ? dom.tr(dom.td(attr.colspan("5"), "(None)")) : [], (suppressions || []).map((s) => dom.tr(dom.td(prewrap(s.OriginalAddress), attr.title(s.BaseAddress)), dom.td(s.Manual ? "\u2713" : ""), dom.td(s.Reason), dom.td(age(s.Created)), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
 				await check(e.target, client.SuppressionRemove(s.OriginalAddress));
 				window.location.reload();
-			}, "click")))))), dom.tfoot(dom.tr(dom.td(suppressionAddress = dom.input(attr.type("required"), attr.form("suppressionAdd"))), dom.td(), dom.td(suppressionReason = dom.input(style({ width: "100%" }), attr.form("suppressionAdd"))), dom.td(), dom.td(dom.submitbutton("Add suppression", attr.form("suppressionAdd")))))),
+			}, "click")))))), dom.tfoot(dom.tr(dom.td(suppressionAddress = dom.input(attr.required(""), attr.form("suppressionAdd"))), dom.td(), dom.td(suppressionReason = dom.input(style({ width: "100%" }), attr.form("suppressionAdd"))), dom.td(), dom.td(dom.submitbutton("Add suppression", attr.form("suppressionAdd")))))),
 			dom.br(),
 			dom.h2("IMAP"),
 			dom.form(/* @__PURE__ */ __name(async function submit(e) {
@@ -2095,7 +2160,7 @@ openssl pkcs12 \\
 		return root;
 	}, "index");
 	var renderLoginAttempts = /* @__PURE__ */ __name((loginAttempts) => {
-		return dom.table(dom.thead(dom.tr(dom.th("Time"), dom.th("Result"), dom.th("Count"), dom.th("LoginAddress"), dom.th("Protocol"), dom.th("Mechanism"), dom.th("User Agent"), dom.th("Remote IP"), dom.th("Local IP"), dom.th("TLS"), dom.th("TLS pubkey fingerprint"), dom.th("First seen"))), dom.tbody(loginAttempts.length ? [] : dom.tr(dom.td(attr.colspan("11"), "No login attempts in past 30 days.")), loginAttempts.map((la) => dom.tr(dom.td(age(la.Last)), dom.td(la.Result === "ok" ? la.Result : box(red, la.Result)), dom.td("" + la.Count), dom.td(la.LoginAddress), dom.td(la.Protocol), dom.td(la.AuthMech), dom.td(la.UserAgent), dom.td(la.RemoteIP), dom.td(la.LocalIP), dom.td(la.TLS), dom.td(la.TLSPubKeyFingerprint), dom.td(age(la.First))))));
+		return dom.table(dom.thead(dom.tr(dom.th("Time"), dom.th("Result"), dom.th("Count"), dom.th("LoginAddress"), dom.th("Protocol"), dom.th("Mechanism"), dom.th("User Agent"), dom.th("Remote IP"), dom.th("Local IP"), dom.th("TLS"), dom.th("TLS pubkey fingerprint"), dom.th("First seen"))), dom.tbody(loginAttempts.length ? [] : dom.tr(dom.td(attr.colspan("12"), "No login attempts in past 30 days.")), loginAttempts.map((la) => dom.tr(dom.td(age(la.Last)), dom.td(la.Result === "ok" ? la.Result : box(red, la.Result)), dom.td("" + la.Count), dom.td(la.LoginAddress), dom.td(la.Protocol), dom.td(la.AuthMech), dom.td(la.UserAgent), dom.td(la.RemoteIP), dom.td(la.LocalIP), dom.td(la.TLS), dom.td(la.TLSPubKeyFingerprint), dom.td(age(la.First))))));
 	}, "renderLoginAttempts");
 	var loginattempts = /* @__PURE__ */ __name(async () => {
 		const loginAttempts = await client.LoginAttempts(0);
@@ -2176,6 +2241,7 @@ openssl pkcs12 \\
 		let smtpError;
 		let msgAuthRequiredSMTPError;
 		let saveButton;
+		const mobileconfigDomain = domainName(acc.DNSDomain) || name.substring(name.lastIndexOf("@") + 1);
 		const addresses = [name, ...Object.keys(acc.Destinations || {}).filter((a) => !a.startsWith("@") && a !== name)];
 		return dom.div(crumbs(crumblink("Mox Account", "#"), "Destination " + name), dom.div(dom.span("Default mailbox", attr.title("Default mailbox where email for this recipient is delivered to if it does not match any ruleset. Default is Inbox.")), dom.br(), defaultMailbox = dom.input(attr.value(dest.Mailbox), attr.placeholder("Inbox"))), dom.br(), dom.div(dom.span("Full name", attr.title("Name to use in From header when composing messages. If not set, the account default full name is used.")), dom.br(), fullName = dom.input(attr.value(dest.FullName))), dom.br(), dom.div(dom.span("Reject deliveries with SMTP Error", attr.title("If non-empty, incoming delivery attempts to this destination will be rejected during SMTP RCPT TO with this error response line. The response line must start with an error code. Currently the following error resonse codes are allowed: 421 (temporary local error), 550 (mailbox not found). If the line consists of only an error code, an appropriate error message is added. Rejecting messages with a 4xx code invites later retries by the remote, while 5xx codes should prevent further delivery attempts.")), dom.br(), smtpError = dom.input(attr.value(dest.SMTPError), attr.placeholder("421 or 550..."))), dom.br(), dom.div(dom.span("Reject messages without authenticated domain (aligned SPF/DKIM)", attr.title("If non-empty, an additional DMARC-like message authentication check is done for incoming messages, validating the domain in the From-header of the message. Messages without either an aligned SPF or aligned DKIM pass are rejected during the SMTP DATA command with a permanent error code followed by the message in this field. The domain in the message 'From' header is matched in relaxed or strict mode according to the domain's DMARC policy if present, or relaxed mode (organizational instead of exact domain match) otherwise. Useful for autoresponders that don't want to accept messages they don't want to send an automated reply to.")), dom.br(), msgAuthRequiredSMTPError = dom.input(attr.value(dest.MessageAuthRequiredSMTPError), attr.placeholder("messages must have aligned spf/dkim for domain authentication..."))), dom.br(), dom.h2("Rulesets"), dom.p("Incoming messages are checked against the rulesets. If a ruleset matches, the message is delivered to the mailbox configured for the ruleset instead of to the default mailbox."), dom.p('"Is Forward" does not affect matching, but changes prevents the sending mail server from being included in future junk classifications by clearing fields related to the forwarding email server (IP address, EHLO domain, MAIL FROM domain and a matching DKIM domain), and prevents DMARC rejects for forwarded messages.'), dom.p('"List allow domain" does not affect matching, but skips the regular spam checks if one of the verified domains is a (sub)domain of the domain mentioned here.'), dom.p('"Accept rejects to mailbox" does not affect matching, but causes messages classified as junk to be accepted and delivered to this mailbox, instead of being rejected during the SMTP transaction. Useful for incoming forwarded messages where rejecting incoming messages may cause the forwarding server to stop forwarding.'), dom.table(dom.thead(dom.tr(dom.th('SMTP "MAIL FROM" regexp', attr.title("Matches if this regular expression matches (a substring of) the SMTP MAIL FROM address (not the message From-header). E.g. user@example.org.")), dom.th('Message "From" address regexp', attr.title("Matches if this regular expression matches (a substring of) the single address in the message From header. The From address is not validated: anyone can send a message with any From address, so match on VerifiedDomain too if the ruleset should only apply to that sender, e.g. with AcceptRejectsToMailbox.")), dom.th("Verified domain", attr.title("Matches if this domain matches an SPF- and/or DKIM-verified (sub)domain.")), dom.th("Headers regexp", attr.title("Matches if these header field/value regular expressions all match (substrings of) the message headers. Header fields and valuees are converted to lower case before matching. Whitespace is trimmed from the value before matching. A header field can occur multiple times in a message, only one instance has to match. For mailing lists, you could match on ^list-id$ with the value typically the mailing list address in angled brackets with @ replaced with a dot, e.g. <name\\.lists\\.example\\.org>.")), dom.th("Is Forward", attr.title("Influences spam filtering only, this option does not change whether a message matches this ruleset. Can only be used together with SMTPMailFromRegexp and VerifiedDomain. SMTPMailFromRegexp must be set to the address used to deliver the forwarded message, e.g. '^user(|\\+.*)@forward\\.example$'. Changes to junk analysis: 1. Messages are not rejected for failing a DMARC policy, because a legitimate forwarded message without valid/intact/aligned DKIM signature would be rejected because any verified SPF domain will be 'unaligned', of the forwarding mail server. 2. The sending mail server IP address, and sending EHLO and MAIL FROM domains and matching DKIM domain aren't used in future reputation-based spam classifications (but other verified DKIM domains are) because the forwarding server is not a useful spam signal for future messages.")), dom.th("List allow domain", attr.title("Influences spam filtering only, this option does not change whether a message matches this ruleset. If this domain matches an SPF- and/or DKIM-verified (sub)domain, the message is accepted without further spam checks, such as a junk filter or DMARC reject evaluation. DMARC rejects should not apply for mailing lists that are not configured to rewrite the From-header of messages that don't have a passing DKIM signature of the From-domain. Otherwise, by rejecting messages, you may be automatically unsubscribed from the mailing list. The assumption is that mailing lists do their own spam filtering/moderation.")), dom.th("Allow rejects to mailbox", attr.title("Influences spam filtering only, this option does not change whether a message matches this ruleset. If a message is classified as spam, it isn't rejected during the SMTP transaction (the normal behaviour), but accepted during the SMTP transaction and delivered to the specified mailbox. The specified mailbox is not automatically cleaned up like the account global Rejects mailbox, unless set to that Rejects mailbox.")), dom.th("Mailbox", attr.title("Mailbox to deliver to if this ruleset matches.")), dom.th("Comment", attr.title("Free-form comments.")), dom.th("Action"))), rulesetsTbody, dom.tfoot(dom.tr(dom.td(attr.colspan("9")), dom.td(dom.clickbutton("Add ruleset", /* @__PURE__ */ __name(function click() {
 			addRulesetsRow({
@@ -2215,48 +2281,21 @@ openssl pkcs12 \\
 			};
 			await check(saveButton, client.DestinationSave(name, dest, newDest));
 			window.location.reload();
-		}, "click")), dom.br(), dom.br(), dom.br(), dom.p(`Apple's mail applications don't do account autoconfiguration, and when adding an account it can choose defaults that don't work with modern email servers. Adding an account through a "mobileconfig" profile file can be more convenient: It contains the IMAP/SMTP settings such as host name, port, TLS, authentication mechanism and user name. This profile does not contain a login password. Opening the profile in Safari adds it to the Files app on iOS. Opening the profile in the Files app then adds it under Profiles in System Preferences (macOS) or Settings (iOS), where you can install it. These profiles are not signed, so users will have to ignore the warnings about them being unsigned. `, dom.br(), dom.a(attr.href("https://autoconfig." + domainName(acc.DNSDomain) + "/profile.mobileconfig?addresses=" + encodeURIComponent(addresses.join(",")) + "&name=" + encodeURIComponent(dest.FullName)), attr.download(""), "Download .mobileconfig email account profile"), dom.br(), dom.a(attr.href("https://autoconfig." + domainName(acc.DNSDomain) + "/profile.mobileconfig.qrcode.png?addresses=" + encodeURIComponent(addresses.join(",")) + "&name=" + encodeURIComponent(dest.FullName)), attr.download(""), "Open QR-code with link to .mobileconfig profile")));
+		}, "click")), dom.br(), dom.br(), dom.br(), dom.p(`Apple's mail applications don't do account autoconfiguration, and when adding an account it can choose defaults that don't work with modern email servers. Adding an account through a "mobileconfig" profile file can be more convenient: It contains the IMAP/SMTP settings such as host name, port, TLS, authentication mechanism and user name. This profile does not contain a login password. Opening the profile in Safari adds it to the Files app on iOS. Opening the profile in the Files app then adds it under Profiles in System Preferences (macOS) or Settings (iOS), where you can install it. These profiles are not signed, so users will have to ignore the warnings about them being unsigned. `, dom.br(), dom.a(attr.href("https://autoconfig." + mobileconfigDomain + "/profile.mobileconfig?addresses=" + encodeURIComponent(addresses.join(",")) + "&name=" + encodeURIComponent(dest.FullName)), attr.download(""), "Download .mobileconfig email account profile"), dom.br(), dom.a(attr.href("https://autoconfig." + mobileconfigDomain + "/profile.mobileconfig.qrcode.png?addresses=" + encodeURIComponent(addresses.join(",")) + "&name=" + encodeURIComponent(dest.FullName)), attr.download(""), "Open QR-code with link to .mobileconfig profile")));
 	}, "destination");
 	var init = /* @__PURE__ */ __name(async () => {
-		let curhash;
 		[moxversion, moxgoos, moxgoarch] = await client.Version();
-		const hashChange = /* @__PURE__ */ __name(async () => {
-			if (curhash === window.location.hash) {
-				return;
+		routePages(page, async (t) => {
+			const h = t.join("/");
+			if (h === "") {
+				return await index();
+			} else if (h === "loginattempts") {
+				return await loginattempts();
+			} else if (t[0] === "destinations" && t.length === 2) {
+				return await destination(t[1]);
 			}
-			let h = decodeURIComponent(window.location.hash);
-			if (h !== "" && h.substring(0, 1) == "#") {
-				h = h.substring(1);
-			}
-			const t = h.split("/");
-			page.classList.add("loading");
-			try {
-				let root;
-				if (h === "") {
-					root = await index();
-				} else if (t[0] === "loginattempts" && t.length === 1) {
-					root = await loginattempts();
-				} else if (t[0] === "destinations" && t.length === 2) {
-					root = await destination(t[1]);
-				} else {
-					root = dom.div("page not found");
-				}
-				if (window.moxBeforeDisplay) {
-					moxBeforeDisplay(root);
-				}
-				dom._kids(page, root);
-			} catch (err) {
-				console.log({ err });
-				window.alert("Error: " + errmsg(err));
-				window.location.hash = curhash || "";
-				curhash = window.location.hash;
-				return;
-			}
-			curhash = window.location.hash;
-			page.classList.remove("loading");
-		}, "hashChange");
-		window.addEventListener("hashchange", hashChange);
-		hashChange();
+			return dom.div("page not found");
+		});
 	}, "init");
 	window.addEventListener("load", async () => {
 		try {

@@ -13,7 +13,7 @@ func ReferencedIDs(references []string, inReplyTo []string) ([]string, error) {
 	var refids []string // In thread-canonical form.
 
 	// parse and add 0 or 1 reference, returning the remaining refs string for a next attempt.
-	parse1 := func(refs string, one bool) string {
+	parse1 := func(refs string) string {
 		refs = strings.TrimLeft(refs, " \t\r\n")
 		if !strings.HasPrefix(refs, "<") {
 			// To make progress, we skip to next space or >.
@@ -46,7 +46,6 @@ func ReferencedIDs(references []string, inReplyTo []string) ([]string, error) {
 			t := strings.Split(ref, "@")
 			ref = addr.Localpart.String() + "@" + t[len(t)-1]
 		}
-		// log.Errorx("assigning threads: bad reference in references header, using raw value", err, mlog.Field("msgid", mid), mlog.Field("reference", ref))
 		if ref != "" {
 			refids = append(refids, ref)
 		}
@@ -57,13 +56,13 @@ func ReferencedIDs(references []string, inReplyTo []string) ([]string, error) {
 	// The direct parent is typically at the end of the list.
 	for _, refs := range references {
 		for refs != "" {
-			refs = parse1(refs, false)
+			refs = parse1(refs)
 		}
 	}
 	// We only look at the In-Reply-To header if we didn't find any References.
 	if len(refids) == 0 {
 		for _, s := range inReplyTo {
-			parse1(s, true)
+			parse1(s)
 			if len(refids) > 0 {
 				break
 			}

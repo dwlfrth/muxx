@@ -8,7 +8,7 @@ import (
 
 var LimiterFailedAuth *ratelimit.Limiter
 
-// LimitesrsInit initializes the failed auth rate limiter.
+// LimitersInit initializes the failed auth rate limiter.
 func LimitersInit() {
 	LimiterFailedAuth = &ratelimit.Limiter{
 		WindowLimits: []ratelimit.WindowLimit{

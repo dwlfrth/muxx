@@ -1,252 +1,28 @@
 /* Javascript is generated from typescript, do not modify generated javascript because changes will be overwritten. */
-import {dom, style, attr, prop, ElemArg, productName, productTitled, oidcCSRFTokenTake, oidcCodeStep, oidcCodeStepEnd} from '../lib'
+import {dom, style, attr, prop, ElemArg, productName, oidcCSRFTokenTake, loginForm, popup, localStorageGet, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, routePages, parseDuration, formatDuration, randomPassword} from '../lib'
 import * as api from './api'
 
 // From HTML.
 declare let page: HTMLElement
-// From customization script.
-declare let moxBeforeDisplay: (webmailroot: HTMLElement) => void
 
 let moxversion: string
 let moxgoos: string
 let moxgoarch: string
 
-const login = async (reason: string) => {
-	return new Promise<string>((resolve: (v: string) => void, _) => {
-		const origFocus = document.activeElement
-		let reasonElem: HTMLElement
-		let fieldset: HTMLFieldSetElement
-		let username: HTMLInputElement
-		let password: HTMLInputElement
-		let code: HTMLInputElement
-		let codeLabel: HTMLElement
-		let codeStep = false // Completing a login through single sign-on with the code.
-		let sso: HTMLElement
-		const root = dom.div(
-			style({position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: '#eee', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: '1', animation: 'fadein .15s ease-in'}),
-			dom.div(
-				style({display: 'flex', flexDirection: 'column', alignItems: 'center'}),
-				reasonElem=reason ? dom.div(style({marginBottom: '2ex', textAlign: 'center'}), reason) : dom.div(),
-				dom.div(
-					style({backgroundColor: 'white', borderRadius: '.25em', padding: '1em', boxShadow: '0 0 20px rgba(0, 0, 0, 0.1)', border: '1px solid #ddd', maxWidth: '95vw', overflowX: 'auto', maxHeight: '95vh', overflowY: 'auto', marginBottom: '20vh'}),
-					dom.form(
-						async function submit(e: SubmitEvent) {
-							e.preventDefault()
-							e.stopPropagation()
-
-							reasonElem.remove()
-
-							try {
-								fieldset.disabled = true
-								const loginToken = await client.LoginPrep()
-								const token = await client.Login(loginToken, codeStep ? '' : username.value, codeStep ? '' : password.value, code.value)
-								try {
-									window.localStorage.setItem('webadmincsrftoken', token)
-									if (codeStep) {
-										oidcCSRFTokenTake('webadmin') // Removes the cookie with the same token.
-									}
-								} catch (err) {
-									console.log('saving csrf token in localStorage', err)
-								}
-								if (codeStep) {
-									oidcCodeStepEnd()
-								}
-								root.remove()
-								if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-									origFocus.focus()
-								}
-								resolve(token)
-							} catch (err) {
-								if (codeStep && (err as {code?: string}).code === 'user:oidcExpired') {
-									window.alert('Error: ' + errmsg(err))
-									oidcCodeStepEnd()
-									window.location.reload()
-									return
-								}
-								if ((err as {code?: string}).code === 'user:totpRequired') {
-									codeLabel.style.display = 'block'
-									code.required = true
-									code.focus()
-									return
-								}
-								console.log('login error', err)
-								window.alert('Error: ' + errmsg(err))
-							} finally {
-								fieldset.disabled = false
-							}
-						},
-						fieldset=dom.fieldset(
-							dom.h1('Admin'),
-							dom.label(
-								style({display: 'block', marginBottom: '2ex'}),
-								dom.div('Email address of an account with admin rights', style({marginBottom: '.5ex'})),
-								username=dom.input(attr.autocomplete('email'), attr.placeholder('empty for the admin password')),
-							),
-							dom.label(
-								style({display: 'block', marginBottom: '2ex'}),
-								dom.div('Password', style({marginBottom: '.5ex'})),
-								password=dom.input(attr.type('password'), attr.autocomplete('current-password'), attr.required('')),
-							),
-							codeLabel=dom.label(
-								style({display: 'none', marginBottom: '2ex'}),
-								dom.div('Two-factor authentication code, or a recovery code', style({marginBottom: '.5ex'})),
-								code=dom.input(attr.autocomplete('one-time-code')),
-							),
-							dom.div(
-								style({textAlign: 'center'}),
-								dom.submitbutton('Login'),
-							),
-							sso=dom.div(
-								style({textAlign: 'center', marginTop: '1ex', display: 'none'}),
-								dom.a(attr.href('oidc/login'), 'Log in with single sign-on'),
-							),
-						),
-					)
-				)
-			)
-		)
-		document.body.appendChild(root)
-		client.LoginOIDCEnabled().then(ok => { if (ok) { sso.style.display = '' } }, err => console.log('checking single sign-on', err))
-		codeStep = oidcCodeStep(username, password, code)
-		if (codeStep) {
-			code.focus()
-		} else {
-			username.focus()
-		}
-	})
-}
-
-// Popup shows kids in a centered div with white background on top of a
-// transparent overlay on top of the window. Clicking the overlay or hitting
-// Escape closes the popup. Scrollbars are automatically added to the div with
-// kids. Returns a function that removes the popup.
-const popup = (...kids: ElemArg[]) => {
-	const origFocus = document.activeElement
-	const close = () => {
-		if (!root.parentNode) {
-			return
-		}
-		root.remove()
-		if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-			origFocus.focus()
-		}
-	}
-	let content: HTMLElement
-	const root = dom.div(
-		style({position: 'fixed', top: 0, right: 0, bottom: 0, left: 0, backgroundColor: 'rgba(0, 0, 0, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: '1'}),
-		function keydown(e: KeyboardEvent) {
-			if (e.key === 'Escape') {
-				e.stopPropagation()
-				close()
-			}
-		},
-		function click(e: MouseEvent) {
-			e.stopPropagation()
-			close()
-		},
-		content=dom.div(
-			attr.tabindex('0'),
-			style({backgroundColor: 'white', borderRadius: '.25em', padding: '1em', boxShadow: '0 0 20px rgba(0, 0, 0, 0.1)', border: '1px solid #ddd', maxWidth: '95vw', overflowX: 'auto', maxHeight: '95vh', overflowY: 'auto'}),
-			function click(e: MouseEvent) {
-				e.stopPropagation()
-			},
-			kids,
-		)
-	)
-	document.body.appendChild(root)
-	content.focus()
-	return close
-}
-
-const localStorageGet = (k: string): string | null => {
-	try {
-		return window.localStorage.getItem(k)
-	} catch (err) {
-		return null
-	}
-}
-
-const localStorageRemove = (k: string) => {
-	try {
-		return window.localStorage.removeItem(k)
-	} catch (err) {
-	}
-}
+const login = (reason: string): Promise<string> => loginForm('webadmin', 'Admin', client, reason)
 
 oidcCSRFTokenTake('webadmin')
 const client = new api.Client().withOptions({csrfHeader: 'x-mox-csrf', login: login}).withAuthToken(localStorageGet('webadmincsrftoken') || '')
 
-const check = async <T>(elem: {disabled: boolean}, p: Promise<T>): Promise<T> => {
-	try {
-		elem.disabled = true
-		return await p
-	} catch (err) {
-		console.log({err})
-		window.alert('Error: ' + errmsg(err))
-		throw err
-	} finally {
-		elem.disabled = false
-	}
-}
-
-// When white-space is relevant, e.g. for email addresses (e.g. "  "@example.org).
-const prewrap = (...l: string[]) => dom.span(style({whiteSpace: 'pre-wrap'}), l)
-
 const green = '#1dea20'
 const yellow = '#ffe400'
 const red = '#ff7443'
-// const blue = '#8bc8ff'
 
 const link = (href: string, anchorOpt?: string) => dom.a(attr.href(href), attr.rel('noopener noreferrer'), anchorOpt || href)
 
-const crumblink = (text: string, path: string) => {
-	return {
-		text: text,
-		path: path
-	}
-}
-const crumbs = (...l: ({text: string, path: string} | string)[]) => {
-	l = l.map(e => typeof e === 'string' ? productTitled(e, moxversion) : {text: productTitled(e.text, moxversion), path: e.path})
-	const crumbtext = (e: {text: string, path: string} | string) => typeof e === 'string' ? e : e.text
-	document.title = l.map(e => crumbtext(e)).join(' - ')
+const crumbs = (...l: Crumb[]) => pageHeader('webadmin', moxversion, client, [], l)
 
-	const crumblink = (e: {text: string, path: string} | string) =>
-		typeof e === 'string' ? prewrap(e) : dom.a(e.text, attr.href(e.path))
-	return [
-		dom.div(
-			style({float: 'right'}),
-			dom.clickbutton('Logout', attr.title('Logout, invalidating this session.'), async function click(e: MouseEvent) {
-				const b = e.target! as HTMLButtonElement
-				try {
-					b.disabled = true
-					await client.Logout()
-				} catch (err) {
-					console.log('logout', err)
-					window.alert('Error: ' + errmsg(err))
-				} finally {
-					b.disabled = false
-				}
-
-				localStorageRemove('webadmincsrftoken')
-				// Reload so all state is cleared from memory.
-				window.location.reload()
-			}),
-		),
-		dom.h1(l.map((e, index) => index === 0 ? crumblink(e) : [' / ', crumblink(e)])),
-		dom.br()
-	]
-}
-
-const errmsg = (err: unknown) => ''+((err as any).message || '(no error message)')
-
-const footer = () =>
-	dom.div(
-		style({marginTop: '6ex', opacity: 0.75}),
-		productName(moxversion) === 'mox' ? [link('https://www.xmox.nl', 'mox'), ' '] : [],
-		moxversion, ' ',
-		moxgoos, '/', moxgoarch,
-		', ', dom.a(attr.href('licenses.txt'), 'licenses')
-	)
+const footer = () => pageFooter(moxversion, moxgoos, moxgoarch)
 
 const age = (date: Date, future: boolean, nowSecs: number) => {
 	if (!nowSecs) {
@@ -284,87 +60,9 @@ const age = (date: Date, future: boolean, nowSecs: number) => {
 	return dom.span(attr.title(date.toString()), s)
 }
 
-const domainName = (d: api.Domain) => {
-	return d.Unicode || d.ASCII
-}
-
-const domainString = (d: api.Domain) => {
-	if (d.Unicode) {
-		return d.Unicode+" ("+d.ASCII+")"
-	}
-	return d.ASCII
-}
-
-// IP is encoded as base64 bytes, either 4 or 16.
-// It's a bit silly to encode this in JS, but it's convenient to simply pass on the
-// net.IP bytes from the backend.
-const formatIP = (s: string) => {
-	const buf = window.atob(s)
-	const bytes = Uint8Array.from(buf, (m) => m.codePointAt(0) || 0)
-	if (bytes.length === 4 || isIPv4MappedIPv6(bytes)) {
-		// Format last 4 bytes as IPv4 address.
-		return [bytes.at(-4), bytes.at(-3), bytes.at(-2), bytes.at(-1)].join('.')
-	}
-	return formatIPv6(bytes)
-}
-
-// See if b is of the form ::ffff:x.x.x.x
-const v4v6Prefix = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff])
-const isIPv4MappedIPv6 = (b: Uint8Array) => {
-	if (b.length !== 16) {
-		return false
-	}
-	for (let i = 0; i < v4v6Prefix.length; i++) {
-		if (b[i] !== v4v6Prefix[i]) {
-			return false
-		}
-	}
-	return true
-}
-
-const formatIPv6 = (b: Uint8Array) => {
-	const hexchars = "0123456789abcdef"
-	const hex = (v: number, skipzero: boolean) => (skipzero && ((v>>4) & 0xf) === 0 ? '' : hexchars[(v>>4) & 0xf]) + hexchars[v&0xf]
-
-	let zeroStart = 0, zeroEnd = 0
-
-	// Find largest run of zeroes.
-	let i = 0
-	while (i < 16) {
-		let j = i
-		while (j < 16 && b[j] === 0) {
-			j++
-		}
-		if (j-i > 2 && j-i > zeroEnd-zeroStart) {
-			zeroStart = i
-			zeroEnd = j
-			i = j
-		} else if (j > i) {
-			i = j
-		} else {
-			i++
-		}
-	}
-
-	let s = ''
-	for (let i = 0; i < 16; i++) {
-		if (i === zeroStart) {
-			s += '::'
-		} else if (i < zeroStart || i >= zeroEnd) {
-			if (i > 0 && i % 2 === 0 && !s.endsWith(':')) {
-				s += ':'
-			}
-			if (i % 2 === 1 || b[i] !== 0) {
-				s += hex(b[i], s === '' || s.endsWith(':'))
-			}
-		}
-	}
-	return s
-}
-
 const ipdomainString = (ipd: api.IPDomain) => {
 	if (ipd.IP !== '') {
-		return formatIP(ipd.IP)
+		return ipd.IP
 	}
 	return domainString(ipd.Domain)
 }
@@ -376,6 +74,21 @@ const formatSize = (n: number) => {
 		return Math.round(n/1024) + ' kb'
 	}
 	return n + ' bytes'
+}
+
+const accountPath = (name: string) => '#accounts/l/'+encodeURIComponent(name)
+
+const sourceIP = (ip: string) => {
+	const r = dom.span(ip, attr.title('Click to do a reverse lookup of the IP.'), style({cursor: 'pointer'}), async function click(e: MouseEvent) {
+		e.preventDefault()
+		try {
+			const rev = await client.LookupIP(ip)
+			r.innerText = ip + '\n' + (rev.Hostnames || []).join('\n')
+		} catch (err) {
+			r.innerText = ip + '\nerror: ' +errmsg(err)
+		}
+	})
+	return r
 }
 
 const index = async () => {
@@ -452,7 +165,7 @@ const index = async () => {
 				e.preventDefault()
 				e.stopPropagation()
 				await check(fieldset, client.DomainAdd(disabled.checked, domain.value, account.value, localpart.value))
-				window.location.hash = '#domains/' + domain.value
+				window.location.hash = '#domains/' + domainName(await client.ParseDomain(domain.value))
 			},
 			fieldset=dom.fieldset(
 				dom.label(
@@ -558,7 +271,7 @@ const config = async () => {
 const loglevels = async () => {
 	const loglevels = await client.LogLevels()
 
-	const levels = ['error', 'warn', 'info', 'debug', 'trace', 'traceauth', 'tracedata']
+	const levels = ['print', 'fatal', 'error', 'warn', 'info', 'debug', 'trace', 'traceauth', 'tracedata']
 
 	let form: HTMLFormElement
 	let fieldset: HTMLFieldSetElement
@@ -635,24 +348,11 @@ const loglevels = async () => {
 				dom.submitbutton('Add'),
 			),
 			dom.br(),
-			dom.p('Suggestions for packages: autotls dkim dmarc dmarcdb dns dnsbl dsn http imapserver iprev junk message metrics mox moxio mtasts mtastsdb publicsuffix queue sendmail serve smtpserver spf store subjectpass tlsrpt tlsrptdb updates'),
+			dom.p('Suggestions for packages: autotls dkim dmarc dmarcdb dns dnsbl dsn http imapserver iprev junk message metrics mox moxio mtasts mtastsdb publicsuffix queue sendmail serve smtpserver spf store subjectpass tlsrpt tlsrptdb'),
 		),
 	)
 }
 
-const box = (color: string, ...l: ElemArg[]) => [
-	dom.div(
-		style({
-			display: 'inline-block',
-			padding: '.125em .25em',
-			backgroundColor: color,
-			borderRadius: '3px',
-			margin: '.5ex 0',
-		}),
-		l,
-	),
-	dom.br(),
-]
 const inlineBox = (color: string, ...l: ElemArg[]) =>
 	dom.span(
 		style({
@@ -685,7 +385,7 @@ const accounts = async () => {
 		dom.h2('Accounts'),
 		(accounts || []).length === 0 ? dom.p('No accounts') :
 		dom.ul(
-			(accounts || []).map(s => dom.li(dom.a(attr.href('#accounts/l/'+s), s), accountsDisabled?.includes(s) ? ' (disabled)' : '')),
+			(accounts || []).map(s => dom.li(dom.a(attr.href(accountPath(s)), s), accountsDisabled?.includes(s) ? ' (disabled)' : '')),
 		),
 		dom.br(),
 		dom.h2('Add account'),
@@ -694,7 +394,7 @@ const accounts = async () => {
 				e.preventDefault()
 				e.stopPropagation()
 				await check(fieldset, client.AccountAdd(account.value, localpart.value+'@'+domain.value))
-				window.location.hash = '#accounts/l/'+account.value
+				window.location.hash = accountPath(account.value)
 			},
 			fieldset=dom.fieldset(
 				dom.p('Start with the initial email address for the account. The localpart is the account name too by default, but the account name can be changed.'),
@@ -758,7 +458,7 @@ const accountloginattempts = async (accountName: string) => {
 		crumbs(
 			crumblink('Mox Admin', '#'),
 			crumblink('Accounts', '#accounts'),
-			['(admin)', '-'].includes(accountName) ? accountName : crumblink(accountName, '#accounts/l/'+accountName),
+			['(admin)', '-'].includes(accountName) ? accountName : crumblink(accountName, accountPath(accountName)),
 			'Login attempts',
 		),
 		dom.h2('Login attempts'),
@@ -796,7 +496,7 @@ const renderLoginAttempts = (accountLinks: boolean, loginAttempts: api.LoginAtte
 					dom.td(age(la.Last, false, nowSecs)),
 					dom.td(la.Result === 'ok' ? la.Result : box(red, la.Result)),
 					dom.td(''+la.Count),
-					dom.td(accountLinks ? dom.a(attr.href('#accounts/l/'+la.AccountName+'/loginattempts'), la.AccountName) : la.AccountName),
+					dom.td(accountLinks ? dom.a(attr.href(accountPath(la.AccountName)+'/loginattempts'), la.AccountName) : la.AccountName),
 					dom.td(la.LoginAddress),
 					dom.td(la.Protocol),
 					dom.td(la.AuthMech),
@@ -810,23 +510,6 @@ const renderLoginAttempts = (accountLinks: boolean, loginAttempts: api.LoginAtte
 			),
 		),
 	)
-}
-
-const formatQuotaSize = (v: number) => {
-	if (v === 0) {
-		return '0'
-	}
-	const m = 1024*1024
-	const g = m*1024
-	const t = g*1024
-	if (Math.floor(v/t)*t === v) {
-		return ''+(v/t)+'t'
-	} else if (Math.floor(v/g)*g === v) {
-		return ''+(v/g)+'g'
-	} else if (Math.floor(v/m)*m === v) {
-		return ''+(v/m)+'m'
-	}
-	return ''+v
 }
 
 const RoutesEditor = (kind: string, transports: { [key: string]: api.Transport }, routes: api.Route[], save: (routes: api.Route[]) => Promise<void>) => {
@@ -1187,18 +870,8 @@ const account = async (name: string) => {
 				style({display: 'none', marginTop: '.5ex'}),
 				dom.clickbutton('Generate random password', function click(e: MouseEvent) {
 					e.preventDefault()
-					let b = new Uint8Array(1)
-					let s = ''
-					const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_;:,<.>/'
-					while (s.length < 12) {
-						self.crypto.getRandomValues(b)
-						if (Math.ceil(b[0]/chars.length)*chars.length > 255) {
-							continue // Prevent bias.
-						}
-						s += chars[b[0]%chars.length]
-					}
 					password.type = 'text'
-					password.value = s
+					password.value = randomPassword()
 				}),
 				dom.div(dom._class('text'),
 					box(yellow, 'Important: Bots will try to bruteforce your password. Connections with failed authentication attempts will be rate limited but attackers WILL find passwords reused at other services and weak passwords. If your account is compromised, spammers are likely to abuse your system, spamming your address and the wider internet in your name. So please pick a random, unguessable password, preferrably at least 12 characters.'),
@@ -1313,7 +986,7 @@ const account = async (name: string) => {
 		dom.h2('Recent login attempts', attr.title('Login attempts are stored for 30 days. At most 10000 failed login attempts are stored per account to prevent unlimited growth of the database.')),
 		renderLoginAttempts(false, loginAttempts || []),
 		dom.br(),
-		loginAttempts && loginAttempts.length >= 10 ? dom.p('See ', dom.a(attr.href('#accounts/l/'+name+'/loginattempts'), 'all login attempts'), ' for this account.') : [],
+		loginAttempts && loginAttempts.length >= 10 ? dom.p('See ', dom.a(attr.href(accountPath(name)+'/loginattempts'), 'all login attempts'), ' for this account.') : [],
 		dom.br(),
 		dom.clickbutton('Remove account', async function click(e: MouseEvent) {
 			e.preventDefault()
@@ -1326,38 +999,58 @@ const account = async (name: string) => {
 	)
 }
 
-const second = 1000*1000*1000
-const minute = 60*second
-const hour = 60*minute
-const day = 24*hour
-const week = 7*day
-const parseDuration = (s: string) => {
-	if (!s) { return 0 }
-	const xparseint = () => {
-		const v = parseInt(s.substring(0, s.length-1))
-		if (isNaN(v) || Math.round(v) !== v) {
-			throw new Error('bad number in duration')
-		}
-		return v
-	}
-	if (s.endsWith('w')) { return xparseint()*week }
-	if (s.endsWith('d')) { return xparseint()*day }
-	if (s.endsWith('h')) { return xparseint()*hour }
-	if (s.endsWith('m')) { return xparseint()*minute }
-	if (s.endsWith('s')) { return xparseint()*second }
-	throw new Error('bad duration '+s)
-}
-const formatDuration = (v: number, goDuration?: boolean) => {
-	if (v === 0) {
-		return ''
-	}
-	const is = (period: number) => v > 0 && Math.round(v/period) === v/period
-	const format = (period: number, s: string) => ''+(v/period)+s
-	if (!goDuration && is(week)) { return format(week, 'w') }
-	if (!goDuration && is(day)) { return format(day, 'd') }
-	if (is(hour)) { return format(hour, 'h') }
-	if (is(minute)) { return format(minute, 'm') }
-	return format(second, 's')
+// Form for the address of a domain that receives DMARC or TLSRPT reports, sent by others.
+const reportAddressForm = (kind: string, recommended: string, address: {Localpart: string, Domain: string, Account?: string, Mailbox?: string} | null | undefined, accounts: string[], accountsDisabled: string[], save: (localpart: string, domain: string, account: string, mailbox: string) => Promise<void>) => {
+	let fieldset: HTMLFieldSetElement
+	let localpart: HTMLInputElement
+	let domain: HTMLInputElement
+	let account: HTMLSelectElement
+	let mailbox: HTMLInputElement
+
+	return dom.form(
+		style({marginTop: '1ex'}),
+		async function submit(e: SubmitEvent) {
+			e.preventDefault()
+			e.stopPropagation()
+			if (!localpart.value) {
+				domain.value = ''
+				account.value = ''
+				mailbox.value = ''
+			}
+			await check(fieldset, save(localpart.value, domain.value, account.value, mailbox.value))
+			if (localpart.value !== (address?.Localpart || '') || domain.value !== (address?.Domain || '')) {
+				window.alert('Do not forget to update the DNS records with the updated reporting address (rua).')
+			}
+			address = {Localpart: localpart.value, Domain: domain.value}
+		},
+		fieldset=dom.fieldset(
+			style({display: 'flex', gap: '1em'}),
+			dom.label(
+				attr.title('Address-part before the @ that accepts '+kind+' reports. Must be non-internationalized. Recommended value: '+recommended+'.'),
+				dom.div('Localpart'),
+				localpart=dom.input(attr.value(address?.Localpart || '')),
+			),
+			dom.label(
+				attr.title("Alternative domain for reporting address, for incoming reports. Typically empty, causing this domain to be used. Can be used to receive reports for domains that aren't fully hosted on this server. Configure such a domain as a hosted domain without making all the DNS changes, and configure this field with a domain that is fully hosted on this server, so the localpart and the domain of this field form a reporting address. Then only update the "+kind+" DNS record for the hosted domain, ensuring the reporting address is specified in its \"rua\" field as shown in the DNS settings for this domain. Unicode name."),
+				dom.div('Alternative domain (optional)'),
+				domain=dom.input(attr.value(address?.Domain || '')),
+			),
+			dom.label(
+				attr.title('Account to deliver to.'),
+				dom.div('Account'),
+				account=dom.select(
+					dom.option(''),
+					accounts.map(s => dom.option(attr.value(s), s + (accountsDisabled.includes(s) ? ' (disabled)' : ''), s === address?.Account ? attr.selected('') : [])),
+				),
+			),
+			dom.label(
+				attr.title('Mailbox to deliver to, e.g. '+kind+'.'),
+				dom.div('Mailbox'),
+				mailbox=dom.input(attr.value(address?.Mailbox || '')),
+			),
+			dom.div(dom.span('\u00a0'), dom.div(dom.submitbutton('Save'))),
+		),
+	)
 }
 
 const domain = async (d: string) => {
@@ -1393,17 +1086,7 @@ const domain = async (d: string) => {
 	let localpartFieldset: HTMLFieldSetElement
 	let localpartCaseSensitive: HTMLInputElement
 
-	let dmarcFieldset: HTMLFieldSetElement
-	let dmarcLocalpart: HTMLInputElement
-	let dmarcDomain: HTMLInputElement
-	let dmarcAccount: HTMLSelectElement
-	let dmarcMailbox: HTMLInputElement
 
-	let tlsrptFieldset: HTMLFieldSetElement
-	let tlsrptLocalpart: HTMLInputElement
-	let tlsrptDomain: HTMLInputElement
-	let tlsrptAccount: HTMLSelectElement
-	let tlsrptMailbox: HTMLInputElement
 
 	let mtastsFieldset: HTMLFieldSetElement
 	let mtastsPolicyID: HTMLInputElement
@@ -1591,7 +1274,7 @@ const domain = async (d: string) => {
 				Object.entries(localpartAccounts).map(t =>
 					dom.tr(
 						dom.td(prewrap(t[0]) || '(catchall)'),
-						dom.td(dom.a(t[1], attr.href('#accounts/l/'+t[1]))),
+						dom.td(dom.a(t[1], attr.href(accountPath(t[1])))),
 						dom.td(
 							dom.clickbutton('Remove', async function click(e: MouseEvent) {
 								e.preventDefault()
@@ -1801,107 +1484,11 @@ const domain = async (d: string) => {
 		dom.br(),
 
 		dom.h2('DMARC reporting address'),
-		dom.form(
-			style({marginTop: '1ex'}),
-			async function submit(e: SubmitEvent) {
-				e.preventDefault()
-				e.stopPropagation()
-				if (!dmarcLocalpart.value) {
-					dmarcDomain.value = ''
-					dmarcAccount.value = ''
-					dmarcMailbox.value = ''
-				}
-				const needChange = (dmarcLocalpart.value === '') !== (domainConfig.DMARC === null) || domainConfig.DMARC && (domainConfig.DMARC.Localpart !== dmarcLocalpart.value || domainConfig.DMARC?.Domain !== dmarcDomain.value)
-				await check(dmarcFieldset, client.DomainDMARCAddressSave(d, dmarcLocalpart.value, dmarcDomain.value, dmarcAccount.value, dmarcMailbox.value))
-				if (needChange) {
-					window.alert('Do not forget to update the DNS records with the updated reporting address (rua).')
-					if (dmarcLocalpart.value) {
-						domainConfig.DMARC = {Localpart: dmarcLocalpart.value, Domain: dmarcDomain.value, Account: dmarcAccount.value, Mailbox: dmarcMailbox.value, ParsedLocalpart: '', DNSDomain: {ASCII: '', Unicode: ''}}
-					} else {
-						domainConfig.DMARC = null
-					}
-				}
-			},
-			dmarcFieldset=dom.fieldset(
-				style({display: 'flex', gap: '1em'}),
-				dom.label(
-					attr.title('Address-part before the @ that accepts DMARC reports. Must be non-internationalized. Recommended value: dmarcreports.'),
-					dom.div('Localpart'),
-					dmarcLocalpart=dom.input(attr.value(domainConfig.DMARC?.Localpart || '')),
-				),
-				dom.label(
-					attr.title("Alternative domain for reporting address, for incoming reports. Typically empty, causing this domain to be used. Can be used to receive reports for domains that aren't fully hosted on this server. Configure such a domain as a hosted domain without making all the DNS changes, and configure this field with a domain that is fully hosted on this server, so the localpart and the domain of this field form a reporting address. Then only update the DMARC DNS record for the hosted domain, ensuring the reporting address is specified in its \"rua\" field as shown in the DNS settings for this domain. Unicode name."),
-					dom.div('Alternative domain (optional)'),
-					dmarcDomain=dom.input(attr.value(domainConfig.DMARC?.Domain || '')),
-				),
-				dom.label(
-					attr.title('Account to deliver to.'),
-					dom.div('Account'),
-					dmarcAccount=dom.select(
-						dom.option(''),
-						(accounts || []).map(s => dom.option(attr.value(s), s + (accountsDisabled?.includes(s) ? ' (disabled)' : ''), s === domainConfig.DMARC?.Account ? attr.selected('') : [])),
-					),
-				),
-				dom.label(
-					attr.title('Mailbox to deliver to, e.g. DMARC.'),
-					dom.div('Mailbox'),
-					dmarcMailbox=dom.input(attr.value(domainConfig.DMARC?.Mailbox || '')),
-				),
-				dom.div(dom.span('\u00a0'), dom.div(dom.submitbutton('Save'))),
-			),
-		),
+		reportAddressForm('DMARC', 'dmarcreports', domainConfig.DMARC, accounts || [], accountsDisabled || [], (...args) => client.DomainDMARCAddressSave(d, ...args)),
 		dom.br(),
 
 		dom.h2('TLS reporting address'),
-		dom.form(
-			style({marginTop: '1ex'}),
-			async function submit(e: SubmitEvent) {
-				e.preventDefault()
-				e.stopPropagation()
-				if (!tlsrptLocalpart.value) {
-					tlsrptDomain.value = ''
-					tlsrptAccount.value = ''
-					tlsrptMailbox.value = ''
-				}
-				const needChange = (tlsrptLocalpart.value === '') !== (domainConfig.TLSRPT === null) || domainConfig.TLSRPT && (domainConfig.TLSRPT.Localpart !== tlsrptLocalpart.value || domainConfig.TLSRPT?.Domain !== tlsrptDomain.value)
-				await check(tlsrptFieldset, client.DomainTLSRPTAddressSave(d, tlsrptLocalpart.value, tlsrptDomain.value, tlsrptAccount.value, tlsrptMailbox.value))
-				if (needChange) {
-					window.alert('Do not forget to update the DNS records with the updated reporting address (rua).')
-					if (tlsrptLocalpart.value) {
-						domainConfig.TLSRPT = {Localpart: tlsrptLocalpart.value, Domain: tlsrptDomain.value, Account: tlsrptAccount.value, Mailbox: tlsrptMailbox.value, ParsedLocalpart: '', DNSDomain: {ASCII: '', Unicode: ''}}
-					} else {
-						domainConfig.TLSRPT = null
-					}
-				}
-			},
-			tlsrptFieldset=dom.fieldset(
-				style({display: 'flex', gap: '1em'}),
-				dom.label(
-					attr.title('Address-part before the @ that accepts TLSRPT reports. Must be non-internationalized. Recommended value: tlsrpt-reports.'),
-					dom.div('Localpart'),
-					tlsrptLocalpart=dom.input(attr.value(domainConfig.TLSRPT?.Localpart || '')),
-				),
-				dom.label(
-					attr.title("Alternative domain for reporting address, for incoming reports. Typically empty, causing the domain wherein this config exists to be used. Can be used to receive reports for domains that aren't fully hosted on this server. Configure such a domain as a hosted domain without making all the DNS changes, and configure this field with a domain that is fully hosted on this server, so the localpart and the domain of this field form a reporting address. Then only update the TLSRPT DNS record for the not fully hosted domain, ensuring the reporting address is specified in its \"rua\" field as shown in the suggested DNS settings. Unicode name."),
-					dom.div('Alternative domain (optional)'),
-					tlsrptDomain=dom.input(attr.value(domainConfig.TLSRPT?.Domain || '')),
-				),
-				dom.label(
-					attr.title('Account to deliver to.'),
-					dom.div('Account'),
-					tlsrptAccount=dom.select(
-						dom.option(''),
-						(accounts || []).map(s => dom.option(attr.value(s), s + (accountsDisabled?.includes(s) ? ' (disabled)' : ''), s === domainConfig.TLSRPT?.Account ? attr.selected('') : [])),
-					),
-				),
-				dom.label(
-					attr.title('Mailbox to deliver to, e.g. TLSRPT.'),
-					dom.div('Mailbox'),
-					tlsrptMailbox=dom.input(attr.value(domainConfig.TLSRPT?.Mailbox || '')),
-				),
-				dom.div(dom.span('\u00a0'), dom.div(dom.submitbutton('Save'))),
-			),
-		),
+		reportAddressForm('TLSRPT', 'tlsrpt-reports', domainConfig.TLSRPT, accounts || [], accountsDisabled || [], (...args) => client.DomainTLSRPTAddressSave(d, ...args)),
 		dom.br(),
 
 		dom.h2('MTA-STS policy', attr.title("MTA-STS is a mechanism that allows publishing a policy with requirements for WebPKI-verified SMTP STARTTLS connections for email delivered to a domain. Existence of a policy is announced in a DNS TXT record (often unprotected/unverified, MTA-STS's weak spot). If a policy exists, it is fetched with a WebPKI-verified HTTPS request. The policy can indicate that WebPKI-verified SMTP STARTTLS is required, and which MX hosts (optionally with a wildcard pattern) are allowd. MX hosts to deliver to are still taken from DNS (again, not necessarily protected/verified), but messages will only be delivered to domains matching the MX hosts from the published policy. Mail servers look up the MTA-STS policy when first delivering to a domain, then keep a cached copy, periodically checking the DNS record if a new policy is available, and fetching and caching it if so. To update a policy, first serve a new policy with an updated policy ID, then update the DNS record (not the other way around). To remove an enforced policy, publish an updated policy with mode \"none\" for a long enough period so all cached policies have been refreshed (taking DNS TTL and policy max age into account), then remove the policy from DNS, wait for TTL to expire, and stop serving the policy.")),
@@ -2152,12 +1739,14 @@ const domain = async (d: string) => {
 				box(yellow, 'Domain is currently disabled.'),
 				dom.clickbutton('Enable domain', async function click(e: {target: HTMLButtonElement}) {
 					if (window.confirm('Are you sure you want to enable this domain? Incoming/outgoing messages involving this domain will be accepted, and ACME for new TLS certificates will be enabled.')) {
-						check(e.target, client.DomainDisabledSave(d, false))
+						await check(e.target, client.DomainDisabledSave(d, false))
+						window.location.reload()
 					}
 				})
 			] : dom.clickbutton('Disable domain', async function click(e: {target: HTMLButtonElement}) {
 				if (window.confirm('Are you sure you want to disable this domain? Incoming/outgoing messages involving this domain will be rejected with a temporary error code, and ACME for new TLS certificates will be disabled.')) {
-					check(e.target, client.DomainDisabledSave(d, true))
+					await check(e.target, client.DomainDisabledSave(d, true))
+					window.location.reload()
 				}
 			}),
 		),
@@ -2239,7 +1828,7 @@ const domainAlias = async (d: string, aliasLocalpart: string) => {
 					const pa = (alias.ParsedAddresses || [])[index]
 					return dom.tr(
 						dom.td(prewrap(address)),
-						dom.td(dom.a(pa.AccountName, attr.href('#accounts/l/'+pa.AccountName))),
+						dom.td(dom.a(pa.AccountName, attr.href(accountPath(pa.AccountName)))),
 						dom.td(
 							dom.clickbutton('Remove', async function click(e: MouseEvent) {
 								await check(e.target! as HTMLButtonElement, client.AliasAddressesRemove(aliasLocalpart, d, [address]))
@@ -2541,6 +2130,82 @@ const renderDMARCSummaries = (summaries: api.DMARCSummary[]) => {
 	]
 }
 
+// List of reporting addresses that no reports are sent to, with a form to add one.
+const suppressions = (addresses: (api.SuppressAddress)[], add: (address: string, until: Date, comment: string) => Promise<void>, remove: (id: number) => Promise<void>, extend: (id: number, until: Date) => Promise<void>) => {
+	let fieldset: HTMLFieldSetElement
+	let reportingAddress: HTMLInputElement
+	let until: HTMLInputElement
+	let comment: HTMLInputElement
+	const nextmonth = new Date(new Date().getTime()+31*24*3600*1000)
+
+	return [
+		dom.form(
+			async function submit(e: SubmitEvent) {
+				e.stopPropagation()
+				e.preventDefault()
+				await check(fieldset, add(reportingAddress.value, new Date(until.value), comment.value))
+				window.location.reload() // todo: add the address to the list, or only reload the list
+			},
+			fieldset=dom.fieldset(
+				dom.label(
+					style({display: 'inline-block'}),
+					'Reporting address',
+					dom.br(),
+					reportingAddress=dom.input(attr.required('')),
+				),
+				' ',
+				dom.label(
+					style({display: 'inline-block'}),
+					'Until',
+					dom.br(),
+					until=dom.input(attr.type('date'), attr.required(''), attr.value(nextmonth.toISOString().substring(0, 10))),
+				),
+				' ',
+				dom.label(
+					style({display: 'inline-block'}),
+					dom.span('Comment (optional)'),
+					dom.br(),
+					comment=dom.input(),
+				),
+				' ',
+				dom.submitbutton('Add', attr.title('Outgoing reports to this reporting address will be suppressed until the end time.')),
+			),
+		),
+		dom.br(),
+		dom.table(dom._class('hover'),
+			dom.thead(
+				dom.tr(
+					dom.th('Reporting address'),
+					dom.th('Until'),
+					dom.th('Comment'),
+					dom.th('Action'),
+				),
+			),
+			dom.tbody(
+				addresses.length === 0 ? dom.tr(dom.td(attr.colspan('4'), 'No suppressed reporting addresses.')) : [],
+				addresses.map(ba =>
+					dom.tr(
+						dom.td(prewrap(ba.ReportingAddress)),
+						dom.td(ba.Until.toISOString()),
+						dom.td(ba.Comment),
+						dom.td(
+							dom.clickbutton('Remove', async function click(e: MouseEvent) {
+								await check(e.target! as HTMLButtonElement, remove(ba.ID))
+								window.location.reload() // todo: only reload the list
+							}),
+							' ',
+							dom.clickbutton('Extend for 1 month', async function click(e: MouseEvent) {
+								await check(e.target! as HTMLButtonElement, extend(ba.ID, new Date(new Date().getTime() + 31*24*3600*1000)))
+								window.location.reload() // todo: only reload the list
+							}),
+						),
+					)
+				),
+			),
+		),
+	]
+}
+
 const dmarcEvaluations = async () => {
 	const [evalStats, suppressAddresses] = await Promise.all([
 		client.DMARCEvaluationStats(),
@@ -2553,13 +2218,6 @@ const dmarcEvaluations = async () => {
 		}
 		return true
 	}
-
-	let fieldset: HTMLFieldSetElement
-	let reportingAddress: HTMLInputElement
-	let until: HTMLInputElement
-	let comment: HTMLInputElement
-
-	const nextmonth = new Date(new Date().getTime()+31*24*3600*1000)
 
 	return dom.div(
 		crumbs(
@@ -2586,77 +2244,14 @@ const dmarcEvaluations = async () => {
 						dom.td(style({textAlign: 'right'}), t[1].SendReport ? '✓' : ''),
 					),
 				),
-				isEmpty(evalStats) ? dom.tr(dom.td(attr.colspan('3'), 'No evaluations.')) : [],
+				isEmpty(evalStats) ? dom.tr(dom.td(attr.colspan('4'), 'No evaluations.')) : [],
 			),
 		),
 		dom.br(),
 		dom.br(),
 		dom.h2('Suppressed reporting addresses'),
 		dom.p('In practice, sending a DMARC report to a reporting address can cause DSN to be sent back. Such addresses can be added to a suppression list for a period, to reduce noise in the postmaster mailbox.'),
-		dom.form(
-			async function submit(e: SubmitEvent) {
-				e.stopPropagation()
-				e.preventDefault()
-				await check(fieldset, client.DMARCSuppressAdd(reportingAddress.value, new Date(until.value), comment.value))
-				window.location.reload() // todo: add the address to the list, or only reload the list
-			},
-			fieldset=dom.fieldset(
-				dom.label(
-					style({display: 'inline-block'}),
-					'Reporting address',
-					dom.br(),
-					reportingAddress=dom.input(attr.required('')),
-				),
-				' ',
-				dom.label(
-					style({display: 'inline-block'}),
-					'Until',
-					dom.br(),
-					until=dom.input(attr.type('date'), attr.required(''), attr.value(nextmonth.getFullYear()+'-'+(1+nextmonth.getMonth())+'-'+nextmonth.getDate())),
-				),
-				' ',
-				dom.label(
-					style({display: 'inline-block'}),
-					dom.span('Comment (optional)'),
-					dom.br(),
-					comment=dom.input(),
-				),
-				' ',
-				dom.submitbutton('Add', attr.title('Outgoing reports to this reporting address will be suppressed until the end time.')),
-			),
-		),
-		dom.br(),
-		dom.table(dom._class('hover'),
-			dom.thead(
-				dom.tr(
-					dom.th('Reporting address'),
-					dom.th('Until'),
-					dom.th('Comment'),
-					dom.th('Action'),
-				),
-			),
-			dom.tbody(
-				(suppressAddresses || []).length === 0 ? dom.tr(dom.td(attr.colspan('4'), 'No suppressed reporting addresses.')) : [],
-				(suppressAddresses || []).map(ba =>
-					dom.tr(
-						dom.td(prewrap(ba.ReportingAddress)),
-						dom.td(ba.Until.toISOString()),
-						dom.td(ba.Comment),
-						dom.td(
-							dom.clickbutton('Remove', async function click(e: MouseEvent) {
-								await check(e.target! as HTMLButtonElement, client.DMARCSuppressRemove(ba.ID))
-								window.location.reload() // todo: only reload the list
-							}),
-							' ',
-							dom.clickbutton('Extend for 1 month', async function click(e: MouseEvent) {
-								await check(e.target! as HTMLButtonElement, client.DMARCSuppressExtend(ba.ID, new Date(new Date().getTime() + 31*24*3600*1000)))
-								window.location.reload() // todo: only reload the list
-							}),
-						),
-					)
-				),
-			),
-		),
+		suppressions(suppressAddresses || [], (...args) => client.DMARCSuppressAdd(...args), id => client.DMARCSuppressRemove(id), (id, until) => client.DMARCSuppressExtend(id, until)),
 	)
 }
 
@@ -2688,18 +2283,6 @@ const dmarcEvaluationsDomain = async (domain: string) => {
 	const formatDKIMResults = (results: api.DKIMAuthResult[]) => results.map(r => dom.div('selector '+r.Selector+(r.Domain !== domain ? ', domain '+r.Domain : '') + ': ', inlineBox(r.Result === "pass" ? '' : yellow, r.Result)))
 	const formatSPFResults = (alignedpass: boolean, results: api.SPFAuthResult[]) => results.map(r => dom.div(''+r.Scope+(r.Domain !== domain ? ', domain '+r.Domain : '') + ': ', inlineBox(r.Result === "pass" && alignedpass ? '' : yellow, r.Result)))
 
-	const sourceIP = (ip: string) => {
-		const r = dom.span(ip, attr.title('Click to do a reverse lookup of the IP.'), style({cursor: 'pointer'}), async function click(e: MouseEvent) {
-			e.preventDefault()
-			try {
-				const rev = await client.LookupIP(ip)
-				r.innerText = ip + '\n' + (rev.Hostnames || []).join('\n')
-			} catch (err) {
-				r.innerText = ip + '\nerror: ' +errmsg(err)
-			}
-		})
-		return r
-	}
 
 	return dom.div(
 		crumbs(
@@ -2800,7 +2383,7 @@ const period = (start: Date, end: Date) => {
 const domainDMARC = async (d: string) => {
 	const end = new Date()
 	const start = new Date(new Date().getTime() - 30*24*3600*1000)
-	const [reports, dnsdomain] = await Promise.all([
+	const [[reports, more], dnsdomain] = await Promise.all([
 		client.DMARCReports(start, end, d),
 		client.Domain(d),
 	])
@@ -2815,6 +2398,7 @@ const domainDMARC = async (d: string) => {
 		),
 		dom.p('DMARC reports are periodically sent by other mail servers that received an email message with a "From" header with our domain. Domains can have a DMARC DNS record that asks other mail servers to send these aggregate reports for analysis.'),
 		dom.p('Below the DMARC aggregate reports for the past 30 days.'),
+		more ? dom.p(box(yellow, 'Too many reports to show, only the most recent are listed.')) : [],
 		(reports || []).length === 0 ? dom.div('No DMARC reports for domain.') :
 		dom.table(dom._class('hover'),
 			dom.thead(
@@ -2859,23 +2443,12 @@ const domainDMARC = async (d: string) => {
 						policy.push('' + r.PolicyPublished.Percentage + '%')
 					}
 
-					const sourceIP = (ip: string) => {
-						const r = dom.span(ip, attr.title('Click to do a reverse lookup of the IP.'), style({cursor: 'pointer'}), async function click(e: MouseEvent) {
-							e.preventDefault()
-							try {
-								const rev = await client.LookupIP(ip)
-								r.innerText = ip + '\n' + (rev.Hostnames || []).join('\n')
-							} catch (err) {
-								r.innerText = ip + '\nerror: ' +errmsg(err)
-							}
-						})
-						return r
-					}
 
+					// A record without results also gets a row.
+					const resultRows = (record: api.ReportRecord) => Math.max(1, (record.AuthResults.DKIM || []).length + (record.AuthResults.SPF || []).length)
 					let authResults = 0
 					for (const record of (r.Records || [])) {
-						authResults += (record.AuthResults.DKIM || []).length
-						authResults += (record.AuthResults.SPF || []).length
+						authResults += resultRows(record)
 					}
 					const reportRowspan = attr.rowspan('' + authResults)
 					return (r.Records || []).map((record, recordIndex) => {
@@ -2885,7 +2458,7 @@ const domainDMARC = async (d: string) => {
 						const dkims = record.AuthResults.DKIM || []
 						const spfs = record.AuthResults.SPF || []
 
-						const recordRowspan = attr.rowspan('' + (dkims.length+spfs.length))
+						const recordRowspan = attr.rowspan('' + resultRows(record))
 						const valignTop = style({verticalAlign: 'top'})
 
 						const dmarcStatuses: {[k: string]: string} = {
@@ -2960,6 +2533,9 @@ const domainDMARC = async (d: string) => {
 								dom.span(spf.Domain),
 							)
 						}
+						if (rows.length === 0) {
+							addRow('(none)')
+						}
 						return rows
 					})
 				}),
@@ -3010,12 +2586,6 @@ const tlsrptResults = async () => {
 	])
 
 	// todo: add a view where results are grouped by policy domain+dayutc. now each recipient domain gets a row.
-
-	let fieldset: HTMLFieldSetElement
-	let reportingAddress: HTMLInputElement
-	let until: HTMLInputElement
-	let comment: HTMLInputElement
-	const nextmonth = new Date(new Date().getTime()+31*24*3600*1000)
 
 	return dom.div(
 		crumbs(
@@ -3082,70 +2652,7 @@ const tlsrptResults = async () => {
 		dom.br(),
 		dom.h2('Suppressed reporting addresses'),
 		dom.p('In practice, sending a TLS report to a reporting address can cause DSN to be sent back. Such addresses can be added to a suppress list for a period, to reduce noise in the postmaster mailbox.'),
-		dom.form(
-			async function submit(e: SubmitEvent) {
-				e.stopPropagation()
-				e.preventDefault()
-				await check(fieldset, client.TLSRPTSuppressAdd(reportingAddress.value, new Date(until.value), comment.value))
-				window.location.reload() // todo: add the address to the list, or only reload the list
-			},
-			fieldset=dom.fieldset(
-				dom.label(
-					style({display: 'inline-block'}),
-					'Reporting address',
-					dom.br(),
-					reportingAddress=dom.input(attr.required('')),
-				),
-				' ',
-				dom.label(
-					style({display: 'inline-block'}),
-					'Until',
-					dom.br(),
-					until=dom.input(attr.type('date'), attr.required(''), attr.value(nextmonth.getFullYear()+'-'+(1+nextmonth.getMonth())+'-'+nextmonth.getDate())),
-				),
-				' ',
-				dom.label(
-					style({display: 'inline-block'}),
-					dom.span('Comment (optional)'),
-					dom.br(),
-					comment=dom.input(),
-				),
-				' ',
-				dom.submitbutton('Add', attr.title('Outgoing reports to this reporting address will be suppressed until the end time.')),
-			),
-		),
-		dom.br(),
-		dom.table(dom._class('hover'),
-			dom.thead(
-				dom.tr(
-					dom.th('Reporting address'),
-					dom.th('Until'),
-					dom.th('Comment'),
-					dom.th('Action'),
-				),
-			),
-			dom.tbody(
-				(suppressAddresses || []).length === 0 ? dom.tr(dom.td(attr.colspan('4'), 'No suppressed reporting addresses.')) : [],
-				(suppressAddresses || []).map(ba =>
-					dom.tr(
-						dom.td(prewrap(ba.ReportingAddress)),
-						dom.td(ba.Until.toISOString()),
-						dom.td(ba.Comment),
-						dom.td(
-							dom.clickbutton('Remove', async function click(e: MouseEvent) {
-								await check(e.target! as HTMLButtonElement, client.TLSRPTSuppressRemove(ba.ID))
-								window.location.reload() // todo: only reload the list
-							}),
-							' ',
-							dom.clickbutton('Extend for 1 month', async function click(e: MouseEvent) {
-								await check(e.target! as HTMLButtonElement, client.TLSRPTSuppressExtend(ba.ID, new Date(new Date().getTime() + 31*24*3600*1000)))
-								window.location.reload() // todo: only reload the list
-							}),
-						),
-					)
-				),
-			),
-		),
+		suppressions(suppressAddresses || [], (...args) => client.TLSRPTSuppressAdd(...args), id => client.TLSRPTSuppressRemove(id), (id, until) => client.TLSRPTSuppressExtend(id, until)),
 	)
 }
 
@@ -3254,7 +2761,7 @@ const renderTLSRPTSummaries = (summaries: api.TLSRPTSummary[]) => {
 const domainTLSRPT = async (d: string) => {
 	const end = new Date()
 	const start = new Date(new Date().getTime() - 30*24*3600*1000)
-	const [records, dnsdomain] = await Promise.all([
+	const [[records, more], dnsdomain] = await Promise.all([
 		client.TLSReports(start, end, d),
 		client.ParseDomain(d),
 	])
@@ -3279,6 +2786,7 @@ const domainTLSRPT = async (d: string) => {
 		),
 		dom.p('TLSRPT (TLS reporting) is a mechanism to request feedback from other mail servers about TLS connections to your mail server. If is typically used along with MTA-STS and/or DANE to enforce that SMTP connections are protected with TLS. Mail servers implementing TLSRPT will typically send a daily report with both successful and failed connection counts, including details about failures.'),
 		dom.p('Below the TLS reports for the past 30 days.'),
+		more ? dom.p(box(yellow, 'Too many reports to show, only the most recent are listed.')) : [],
 		(records || []).length === 0 ? dom.div('No TLS reports for domain.') :
 		dom.table(dom._class('hover'),
 			dom.thead(
@@ -3489,7 +2997,7 @@ const dnsbl = async () => {
 				e.preventDefault()
 				e.stopPropagation()
 				await check(fieldset, client.MonitorDNSBLsSave(monitorTextarea.value))
-				dnsbl() // Render page again.
+				window.location.reload()
 			},
 			fieldset=dom.fieldset(
 				dom.div('One per line'),
@@ -3506,6 +3014,77 @@ const dnsbl = async () => {
 			),
 		),
 	)
+}
+
+// loadList returns the result of loading a list, showing that it is loading.
+const loadList = async <T>(tbody: HTMLElement, elem: {disabled: boolean}, p: Promise<T[] | null>): Promise<T[]> => {
+	tbody.classList.add('loadstart')
+	try {
+		return await check(elem, p) || []
+	} finally {
+		tbody.classList.remove('loadstart')
+	}
+}
+
+const popupMessage = (m: api.Msg | api.MsgRetired) => {
+	const nowSecs = new Date().getTime()/1000
+	popup(
+		dom.h1('Details'),
+		dom.table(
+			dom.tr(dom.td('Message subject'), dom.td(m.Subject)),
+		),
+		dom.br(),
+		dom.h2('Results'),
+		dom.table(
+			dom.thead(
+				dom.tr(
+					dom.th('Start'), dom.th('Duration'), dom.th('Success'), dom.th('Code'), dom.th('Secode'), dom.th('Error'),
+				),
+			),
+			dom.tbody(
+				(m.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan('6'), 'No results.')) : [],
+				(m.Results || []).map(r =>
+					dom.tr(
+						dom.td(age(r.Start, false, nowSecs)),
+						dom.td(Math.round(r.Duration/1000000)+'ms'),
+						dom.td(r.Success ? '✓' : ''),
+						dom.td(''+ (r.Code || '')),
+						dom.td(r.Secode),
+						dom.td(r.Error),
+					)
+				),
+			),
+		),
+	)
+}
+
+// Buttons to schedule the next delivery attempt of the selected messages or webhooks.
+// Functions set and add throw an error if none is selected.
+const nextAttemptButtons = (what: string, set: (minutes: number) => Promise<number>, add: (minutes: number) => Promise<number>) => {
+	const button = (text: string, minutes: number, fn: (minutes: number) => Promise<number>) => dom.clickbutton(text, async function click(e: MouseEvent) {
+		const n = await check(e.target! as HTMLButtonElement, (async () => await fn(minutes))())
+		window.alert(''+n+' '+what+' updated')
+		window.location.reload() // todo: reload less
+	})
+	const buttons = (fn: (minutes: number) => Promise<number>) => {
+		const l: [string, number][] = [['1m', 1], ['5m', 5], ['30m', 30], ['1h', 60], ['2h', 2*60], ['4h', 4*60], ['8h', 8*60], ['16h', 16*60]]
+		return dom.div(l.map(t => [button(t[0], t[1], fn), ' ']))
+	}
+	return [
+		button('Now', 0, set), ' ',
+		dom.clickbutton('More...', function click(e: MouseEvent) {
+			(e.target! as HTMLButtonElement).replaceWith(
+				dom.div(
+					dom.br(),
+					dom.div('Scheduled time plus'),
+					buttons(add),
+					dom.br(),
+					dom.div('Now plus'),
+					buttons(set),
+				)
+			)
+		}),
+	]
 }
 
 const queueList = async () => {
@@ -3544,6 +3123,7 @@ const queueList = async () => {
 
 	let requiretlsFieldset: HTMLFieldSetElement
 	let requiretls: HTMLSelectElement
+	let transportFieldset: HTMLFieldSetElement
 	let transport: HTMLSelectElement
 
 	// Message ID to checkbox.
@@ -3568,38 +3148,6 @@ const queueList = async () => {
 			throw new Error('No messages selected.')
 		}
 		return f
-	}
-
-	const popupDetails = (m: api.Msg) => {
-		const nowSecs = new Date().getTime()/1000
-		popup(
-			dom.h1('Details'),
-			dom.table(
-				dom.tr(dom.td('Message subject'), dom.td(m.Subject)),
-			),
-			dom.br(),
-			dom.h2('Results'),
-			dom.table(
-				dom.thead(
-					dom.tr(
-						dom.th('Start'), dom.th('Duration'), dom.th('Success'), dom.th('Code'), dom.th('Secode'), dom.th('Error'),
-					),
-				),
-				dom.tbody(
-					(m.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan('6'), 'No results.')) : [],
-					(m.Results || []).map(r =>
-						dom.tr(
-							dom.td(age(r.Start, false, nowSecs)),
-							dom.td(Math.round(r.Duration/1000000)+'ms'),
-							dom.td(r.Success ? '✓' : ''),
-							dom.td(''+ (r.Code || '')),
-							dom.td(r.Secode),
-							dom.td(r.Error),
-						)
-					),
-				),
-			),
-		)
 	}
 
 	let tbody = dom.tbody()
@@ -3631,7 +3179,7 @@ const queueList = async () => {
 					dom.td(m.RequireTLS === true ? 'Yes' : (m.RequireTLS === false ? 'No' : '')),
 					dom.td(
 						dom.clickbutton('Details', function click() {
-							popupDetails(m)
+							popupMessage(m)
 						}),
 					),
 				)
@@ -3641,18 +3189,6 @@ const queueList = async () => {
 		tbody = ntbody
 	}
 	render()
-
-	const buttonNextAttemptSet = (text: string, minutes: number) => dom.clickbutton(text, async function click(e: MouseEvent) {
-		// note: awkward client call because gatherIDs() can throw an exception.
-		const n = await check(e.target! as HTMLButtonElement, (async () => await client.QueueNextAttemptSet(gatherIDs(), minutes))())
-		window.alert(''+n+' message(s) updated')
-		window.location.reload() // todo: reload less
-	})
-	const buttonNextAttemptAdd = (text: string, minutes: number) => dom.clickbutton(text, async function click(e: MouseEvent) {
-		const n = await check(e.target! as HTMLButtonElement, (async () => await client.QueueNextAttemptAdd(gatherIDs(), minutes))())
-		window.alert(''+n+' message(s) updated')
-		window.location.reload() // todo: reload less
-	})
 
 	return dom.div(
 		crumbs(
@@ -3760,8 +3296,7 @@ const queueList = async () => {
 					Last: null,
 					Asc: sortElem.value.endsWith('asc'),
 				}
-				tbody.classList.add('loadstart')
-				msgs = await check({disabled: false}, client.QueueList(filter, sort)) || []
+				msgs = await loadList(tbody, {disabled: false}, client.QueueList(filter, sort))
 				render()
 			},
 		),
@@ -3869,8 +3404,7 @@ const queueList = async () => {
 									sort.Last = lm.NextAttempt
 								}
 							}
-							tbody.classList.add('loadstart')
-							const l = await check(e.target! as HTMLButtonElement, client.QueueList(filter, sort)) || []
+							const l = await loadList(tbody, e.target! as HTMLButtonElement, client.QueueList(filter, sort))
 							msgs.push(...l)
 							render()
 						}),
@@ -3902,37 +3436,7 @@ const queueList = async () => {
 				),
 				dom.div(
 					dom.div('Schedule next delivery attempt'),
-					buttonNextAttemptSet('Now', 0), ' ',
-					dom.clickbutton('More...', function click(e: MouseEvent) {
-						(e.target! as HTMLButtonElement).replaceWith(
-							dom.div(
-								dom.br(),
-								dom.div('Scheduled time plus'),
-								dom.div(
-									buttonNextAttemptAdd('1m', 1), ' ',
-									buttonNextAttemptAdd('5m', 5), ' ',
-									buttonNextAttemptAdd('30m', 30), ' ',
-									buttonNextAttemptAdd('1h', 60), ' ',
-									buttonNextAttemptAdd('2h', 2*60), ' ',
-									buttonNextAttemptAdd('4h', 4*60), ' ',
-									buttonNextAttemptAdd('8h', 8*60), ' ',
-									buttonNextAttemptAdd('16h', 16*60), ' ',
-								),
-								dom.br(),
-								dom.div('Now plus'),
-								dom.div(
-									buttonNextAttemptSet('1m', 1), ' ',
-									buttonNextAttemptSet('5m', 5), ' ',
-									buttonNextAttemptSet('30m', 30), ' ',
-									buttonNextAttemptSet('1h', 60), ' ',
-									buttonNextAttemptSet('2h', 2*60), ' ',
-									buttonNextAttemptSet('4h', 4*60), ' ',
-									buttonNextAttemptSet('8h', 8*60), ' ',
-									buttonNextAttemptSet('16h', 16*60), ' ',
-								)
-							)
-						)
-					}),
+					nextAttemptButtons('message(s)', minutes => client.QueueNextAttemptSet(gatherIDs(), minutes), minutes => client.QueueNextAttemptAdd(gatherIDs(), minutes)),
 				),
 				dom.div(
 					dom.form(
@@ -3959,7 +3463,7 @@ const queueList = async () => {
 				dom.div(
 					dom.form(
 						dom.label('Transport'),
-						dom.fieldset(
+						transportFieldset=dom.fieldset(
 							transport=dom.select(
 								attr.title('Transport to use for delivery attempts. The default is direct delivery, connecting to the MX hosts of the domain.'),
 								dom.option('(default)', attr.value('')),
@@ -3971,7 +3475,7 @@ const queueList = async () => {
 						async function submit(e: SubmitEvent) {
 							e.preventDefault()
 							e.stopPropagation()
-							const n = await check(e.target! as HTMLButtonElement, (async () => await client.QueueTransportSet(gatherIDs(), transport.value))())
+							const n = await check(transportFieldset, (async () => await client.QueueTransportSet(gatherIDs(), transport.value))())
 							window.alert(''+n+' message(s) updated')
 							window.location.reload() // todo: only refresh the list
 						}
@@ -4028,38 +3532,6 @@ const retiredList = async () => {
 	let filterTransport: HTMLSelectElement
 	let filterSuccess: HTMLSelectElement
 
-	const popupDetails = (m: api.MsgRetired) => {
-		const nowSecs = new Date().getTime()/1000
-		popup(
-			dom.h1('Details'),
-			dom.table(
-				dom.tr(dom.td('Message subject'), dom.td(m.Subject)),
-			),
-			dom.br(),
-			dom.h2('Results'),
-			dom.table(
-				dom.thead(
-					dom.tr(
-						dom.th('Start'), dom.th('Duration'), dom.th('Success'), dom.th('Code'), dom.th('Secode'), dom.th('Error'),
-					),
-				),
-				dom.tbody(
-					(m.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan('6'), 'No results.')) : [],
-					(m.Results || []).map(r =>
-						dom.tr(
-							dom.td(age(r.Start, false, nowSecs)),
-							dom.td(Math.round(r.Duration/1000000)+'ms'),
-							dom.td(r.Success ? '✓' : ''),
-							dom.td(''+ (r.Code || '')),
-							dom.td(r.Secode),
-							dom.td(r.Error),
-						)
-					),
-				),
-			),
-		)
-	}
-
 	let tbody = dom.tbody()
 
 	const render = () => {
@@ -4083,7 +3555,7 @@ const retiredList = async () => {
 					dom.td(m.RequireTLS === true ? 'Yes' : (m.RequireTLS === false ? 'No' : '')),
 					dom.td(
 						dom.clickbutton('Details', function click() {
-							popupDetails(m)
+							popupMessage(m)
 						}),
 					),
 				)
@@ -4125,8 +3597,7 @@ const retiredList = async () => {
 					Last: null,
 					Asc: sortElem.value.endsWith('asc'),
 				}
-				tbody.classList.add('loadstart')
-				retired = await check({disabled: false}, client.RetiredList(filter, sort)) || []
+				retired = await loadList(tbody, {disabled: false}, client.RetiredList(filter, sort))
 				render()
 			},
 		),
@@ -4203,8 +3674,8 @@ const retiredList = async () => {
 					dom.th('Attempts'),
 					dom.th('Last attempt'),
 					dom.th('Last error'),
-					dom.th('Require TLS'),
 					dom.th('Transport'),
+					dom.th('Require TLS'),
 					dom.th('Actions'),
 				),
 			),
@@ -4226,8 +3697,7 @@ const retiredList = async () => {
 									sort.Last = lm.LastActivity
 								}
 							}
-							tbody.classList.add('loadstart')
-							const l = await check(e.target! as HTMLButtonElement, client.RetiredList(filter, sort)) || []
+							const l = await loadList(tbody, e.target! as HTMLButtonElement, client.RetiredList(filter, sort))
 							retired.push(...l)
 							render()
 						}),
@@ -4243,6 +3713,50 @@ const formatExtra = (extra: { [key: string]: string; } | undefined) => {
 		return ''
 	}
 	return Object.entries(extra).sort((a, b) => a[0] < b[0] ? -1 : 1).map(t => t[0]+': '+t[1]).join('; ')
+}
+
+const popupHook = (h: api.Hook | api.HookRetired) => {
+	const nowSecs = new Date().getTime()/1000
+	popup(
+		dom.h1('Details'),
+		dom.div(
+			dom._class('twocols'),
+			dom.div(
+				dom.table(
+					dom.tr(dom.td('Message subject'), dom.td(h.Subject)),
+					'SupersededByID' in h && h.SupersededByID !== 0 ? dom.tr(dom.td('Superseded by webhook ID'), dom.td(''+h.SupersededByID)) : [],
+				),
+				dom.br(),
+				dom.h2('Results'),
+				dom.table(
+					dom.thead(
+						dom.tr(
+							dom.th('Start'), dom.th('Duration'), dom.th('Success'), dom.th('Code'), dom.th('Error'), dom.th('URL'), dom.th('Response'),
+						),
+					),
+					dom.tbody(
+						(h.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan('7'), 'No results.')) : [],
+						(h.Results || []).map(r =>
+							dom.tr(
+								dom.td(age(r.Start, false, nowSecs)),
+								dom.td(Math.round(r.Duration/1000000)+'ms'),
+								dom.td(r.Success ? '✓' : ''),
+								dom.td(''+ (r.Code || '')),
+								dom.td(r.Error),
+								dom.td(r.URL),
+								dom.td(r.Response),
+							)
+						),
+					),
+				),
+				dom.br(),
+			),
+			dom.div(
+				dom.h2('Webhook JSON body'),
+				dom.pre(dom._class('literal'), JSON.stringify(JSON.parse(h.Payload), undefined, '\t')),
+			),
+		),
+	)
 }
 
 const hooksList = async () => {
@@ -4281,49 +3795,6 @@ const hooksList = async () => {
 		return f
 	}
 
-	const popupDetails = (h: api.Hook) => {
-		const nowSecs = new Date().getTime()/1000
-		popup(
-			dom.h1('Details'),
-			dom.div(
-				dom._class('twocols'),
-				dom.div(
-					dom.table(
-						dom.tr(dom.td('Message subject'), dom.td(h.Subject)),
-					),
-					dom.br(),
-					dom.h2('Results'),
-					dom.table(
-						dom.thead(
-							dom.tr(
-								dom.th('Start'), dom.th('Duration'), dom.th('Success'), dom.th('Code'), dom.th('Error'), dom.th('URL'), dom.th('Response'),
-							),
-						),
-						dom.tbody(
-							(h.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan('7'), 'No results.')) : [],
-							(h.Results || []).map(r =>
-								dom.tr(
-									dom.td(age(r.Start, false, nowSecs)),
-									dom.td(Math.round(r.Duration/1000000)+'ms'),
-									dom.td(r.Success ? '✓' : ''),
-									dom.td(''+ (r.Code || '')),
-									dom.td(r.Error),
-									dom.td(r.URL),
-									dom.td(r.Response),
-								)
-							),
-						),
-					),
-					dom.br(),
-				),
-				dom.div(
-					dom.h2('Webhook JSON body'),
-					dom.pre(dom._class('literal'), JSON.stringify(JSON.parse(h.Payload), undefined, '\t')),
-				),
-			),
-		)
-	}
-
 	let tbody = dom.tbody()
 
 	const render = () => {
@@ -4353,7 +3824,7 @@ const hooksList = async () => {
 					dom.td(h.URL),
 					dom.td(
 						dom.clickbutton('Details', function click() {
-							popupDetails(h)
+							popupHook(h)
 						}),
 					),
 				)
@@ -4363,18 +3834,6 @@ const hooksList = async () => {
 		tbody = ntbody
 	}
 	render()
-
-	const buttonNextAttemptSet = (text: string, minutes: number) => dom.clickbutton(text, async function click(e: MouseEvent) {
-		// note: awkward client call because gatherIDs() can throw an exception.
-		const n = await check(e.target! as HTMLButtonElement, (async () => await client.HookNextAttemptSet(gatherIDs(), minutes))())
-		window.alert(''+n+' hook(s) updated')
-		window.location.reload() // todo: reload less
-	})
-	const buttonNextAttemptAdd = (text: string, minutes: number) => dom.clickbutton(text, async function click(e: MouseEvent) {
-		const n = await check(e.target! as HTMLButtonElement, (async () => await client.HookNextAttemptAdd(gatherIDs(), minutes))())
-		window.alert(''+n+' hook(s) updated')
-		window.location.reload() // todo: reload less
-	})
 
 	return dom.div(
 		crumbs(
@@ -4401,7 +3860,7 @@ const hooksList = async () => {
 								filterForm.requestSubmit()
 							},
 							dom.option(''),
-							// note: outgoing hook events are in ../webhook/webhook.go, ../mox-/config.go ../webadmin/admin.ts and ../webapi/gendoc.sh. keep in sync.
+							// note: outgoing hook events are in ../webhook/webhook.go, ../mox-/configdynamic.go ../webadmin/admin.ts and ../webapi/gendoc.sh. keep in sync.
 							['incoming', 'delivered', 'suppressed', 'delayed', 'failed', 'relayed', 'expanded', 'canceled', 'unrecognized'].map(s => dom.option(s)),
 						),
 					),
@@ -4475,8 +3934,7 @@ const hooksList = async () => {
 								}
 							}
 
-							tbody.classList.add('loadstart')
-							const l = await check(e.target! as HTMLButtonElement, client.HookList(filter, sort)) || []
+							const l = await loadList(tbody, e.target! as HTMLButtonElement, client.HookList(filter, sort))
 							hooks.push(...l)
 							render()
 						}),
@@ -4506,8 +3964,7 @@ const hooksList = async () => {
 					Last: null,
 					Asc: sortElem.value.endsWith('asc'),
 				}
-				tbody.classList.add('loadstart')
-				hooks = await check({disabled: false}, client.HookList(filter, sort)) || []
+				hooks = await loadList(tbody, {disabled: false}, client.HookList(filter, sort))
 				render()
 			},
 		),
@@ -4521,37 +3978,7 @@ const hooksList = async () => {
 				style({display: 'flex', gap: '2em'}),
 				dom.div(
 					dom.div('Schedule next delivery attempt'),
-					buttonNextAttemptSet('Now', 0), ' ',
-					dom.clickbutton('More...', function click(e: MouseEvent) {
-						(e.target! as HTMLButtonElement).replaceWith(
-							dom.div(
-								dom.br(),
-								dom.div('Scheduled time plus'),
-								dom.div(
-									buttonNextAttemptAdd('1m', 1), ' ',
-									buttonNextAttemptAdd('5m', 5), ' ',
-									buttonNextAttemptAdd('30m', 30), ' ',
-									buttonNextAttemptAdd('1h', 60), ' ',
-									buttonNextAttemptAdd('2h', 2*60), ' ',
-									buttonNextAttemptAdd('4h', 4*60), ' ',
-									buttonNextAttemptAdd('8h', 8*60), ' ',
-									buttonNextAttemptAdd('16h', 16*60), ' ',
-								),
-								dom.br(),
-								dom.div('Now plus'),
-								dom.div(
-									buttonNextAttemptSet('1m', 1), ' ',
-									buttonNextAttemptSet('5m', 5), ' ',
-									buttonNextAttemptSet('30m', 30), ' ',
-									buttonNextAttemptSet('1h', 60), ' ',
-									buttonNextAttemptSet('2h', 2*60), ' ',
-									buttonNextAttemptSet('4h', 4*60), ' ',
-									buttonNextAttemptSet('8h', 8*60), ' ',
-									buttonNextAttemptSet('16h', 16*60), ' ',
-								)
-							)
-						)
-					}),
+					nextAttemptButtons('hook(s)', minutes => client.HookNextAttemptSet(gatherIDs(), minutes), minutes => client.HookNextAttemptAdd(gatherIDs(), minutes)),
 				),
 				dom.div(
 					dom.div('Delivery'),
@@ -4584,50 +4011,6 @@ const hooksRetiredList = async () => {
 	let filterEvent: HTMLSelectElement
 	let filterLastActivity: HTMLInputElement
 
-	const popupDetails = (h: api.HookRetired) => {
-		const nowSecs = new Date().getTime()/1000
-		popup(
-			dom.h1('Details'),
-			dom.div(
-				dom._class('twocols'),
-				dom.div(
-					dom.table(
-						dom.tr(dom.td('Message subject'), dom.td(h.Subject)),
-						h.SupersededByID != 0 ? dom.tr(dom.td('Superseded by webhook ID'), dom.td(''+h.SupersededByID)) : [],
-					),
-					dom.br(),
-					dom.h2('Results'),
-					dom.table(
-						dom.thead(
-							dom.tr(
-								dom.th('Start'), dom.th('Duration'), dom.th('Success'), dom.th('Code'), dom.th('Error'), dom.th('URL'), dom.th('Response'),
-							),
-						),
-						dom.tbody(
-							(h.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan('7'), 'No results.')) : [],
-							(h.Results || []).map(r =>
-								dom.tr(
-									dom.td(age(r.Start, false, nowSecs)),
-									dom.td(Math.round(r.Duration/1000000)+'ms'),
-									dom.td(r.Success ? '✓' : ''),
-									dom.td(''+ (r.Code || '')),
-									dom.td(r.Error),
-									dom.td(r.URL),
-									dom.td(r.Response),
-								)
-							),
-						),
-					),
-					dom.br(),
-				),
-				dom.div(
-					dom.h2('Webhook JSON body'),
-					dom.pre(dom._class('literal'), JSON.stringify(JSON.parse(h.Payload), undefined, '\t')),
-				),
-			),
-		)
-	}
-
 	let tbody = dom.tbody()
 
 	// todo future: add selection + button to reschedule old retired webhooks.
@@ -4653,7 +4036,7 @@ const hooksRetiredList = async () => {
 					dom.td(h.URL),
 					dom.td(
 						dom.clickbutton('Details', function click() {
-							popupDetails(h)
+							popupHook(h)
 						}),
 					),
 				)
@@ -4691,7 +4074,7 @@ const hooksRetiredList = async () => {
 								filterForm.requestSubmit()
 							},
 							dom.option(''),
-							// note: outgoing hook events are in ../webhook/webhook.go, ../mox-/config.go ../webadmin/admin.ts and ../webapi/gendoc.sh. keep in sync.
+							// note: outgoing hook events are in ../webhook/webhook.go, ../mox-/configdynamic.go ../webadmin/admin.ts and ../webapi/gendoc.sh. keep in sync.
 							['incoming', 'delivered', 'suppressed', 'delayed', 'failed', 'relayed', 'expanded', 'canceled', 'unrecognized'].map(s => dom.option(s)),
 						),
 					),
@@ -4707,8 +4090,8 @@ const hooksRetiredList = async () => {
 							function change() {
 								filterForm.requestSubmit()
 							},
-							dom.option('Last activity ↓', attr.value('nextattempt-desc')),
-							dom.option('Last activity ↑', attr.value('nextattempt-asc')),
+							dom.option('Last activity ↓', attr.value('lastactivity-desc')),
+							dom.option('Last activity ↑', attr.value('lastactivity-asc')),
 							dom.option('Submitted ↓', attr.value('submitted-desc')),
 							dom.option('Submitted ↑', attr.value('submitted-asc')),
 						), ' ',
@@ -4754,8 +4137,7 @@ const hooksRetiredList = async () => {
 									sort.Last = last.LastActivity
 								}
 							}
-							tbody.classList.add('loadstart')
-							const l = await check(e.target! as HTMLButtonElement, client.HookRetiredList(filter, sort)) || []
+							const l = await loadList(tbody, e.target! as HTMLButtonElement, client.HookRetiredList(filter, sort))
 							hooks.push(...l)
 							render()
 						}),
@@ -4784,8 +4166,7 @@ const hooksRetiredList = async () => {
 					Last: null,
 					Asc: sortElem.value.endsWith('asc'),
 				}
-				tbody.classList.add('loadstart')
-				hooks = await check({disabled: false}, client.HookRetiredList(filter, sort)) || []
+				hooks = await loadList(tbody, {disabled: false}, client.HookRetiredList(filter, sort))
 				render()
 			},
 		),
@@ -4955,6 +4336,15 @@ const webserver = async () => {
 
 		let moveButtons: HTMLElement
 
+		// Selects the type of handler, showing its fields.
+		const typeSelect = (selected: string) => dom.select(
+			attr.required(''),
+			['Static', 'Redirect', 'Forward', 'Internal'].map(s => dom.option(s, s === selected ? attr.selected('') : [])),
+			function change(e: MouseEvent) {
+				makeType((e.target! as HTMLSelectElement).value)
+			},
+		)
+
 		const makeWebStatic = (ws: api.WebStatic) => {
 			let view: WebStaticView
 
@@ -5003,16 +4393,7 @@ const webserver = async () => {
 				),
 				dom.tr(
 					dom.td(
-						dom.select(
-							attr.required(''),
-							dom.option('Static', attr.selected('')),
-							dom.option('Redirect'),
-							dom.option('Forward'),
-							dom.option('Internal'),
-							function change(e: MouseEvent) {
-								makeType((e.target! as HTMLSelectElement).value)
-							},
-						),
+						typeSelect('Static'),
 					),
 					dom.td(
 						stripPrefix=dom.input(attr.value(ws.StripPrefix || '')),
@@ -5073,16 +4454,7 @@ const webserver = async () => {
 				),
 				dom.tr(
 					dom.td(
-						dom.select(
-							attr.required(''),
-							dom.option('Static'),
-							dom.option('Redirect', attr.selected('')),
-							dom.option('Forward'),
-							dom.option('Internal'),
-							function change(e: MouseEvent) {
-								makeType((e.target! as HTMLSelectElement).value)
-							},
-						),
+						typeSelect('Redirect'),
 					),
 					dom.td(
 						baseURL=dom.input(attr.placeholder('empty or https://target/path?q=1#frag or //target/...'), attr.value(wr.BaseURL || '')),
@@ -5125,7 +4497,7 @@ const webserver = async () => {
 					),
 					dom.td(
 						'URL',
-						attr.title("URL to forward HTTP requests to, e.g. http://127.0.0.1:8123/base. If StripPath is false the full request path is added to the URL. Host headers are sent unmodified. New X-Forwarded-{For,Host,Proto} headers are set. Any query string in the URL is ignored. Requests are made using Go's net/http.DefaultTransport that takes environment variables HTTP_PROXY and HTTPS_PROXY into account. Websocket connections are forwarded and data is copied between client and backend without looking at the framing. The websocket 'version' and 'key'/'accept' headers are verified during the handshake, but other websocket headers, including 'origin', 'protocol' and 'extensions' headers, are not inspected and the backend is responsible for verifying/interpreting them."),
+						attr.title("URL to forward HTTP requests to, e.g. http://127.0.0.1:8123/base. If StripPath is false the full request path is added to the URL. Host headers are sent unmodified. New X-Forwarded-{For,Host,Proto} headers are set. A query string in the URL is added to that of the request. Requests are made using Go's net/http.DefaultTransport that takes environment variables HTTP_PROXY and HTTPS_PROXY into account. Websocket connections are forwarded and data is copied between client and backend without looking at the framing. The websocket 'version' and 'key'/'accept' headers are verified during the handshake, but other websocket headers, including 'origin', 'protocol' and 'extensions' headers, are not inspected and the backend is responsible for verifying/interpreting them."),
 					),
 					dom.td(
 						dom.span(
@@ -5138,16 +4510,7 @@ const webserver = async () => {
 				),
 				dom.tr(
 					dom.td(
-						dom.select(
-							attr.required(''),
-							dom.option('Static', ),
-							dom.option('Redirect'),
-							dom.option('Forward', attr.selected('')),
-							dom.option('Internal'),
-							function change(e: MouseEvent) {
-								makeType((e.target! as HTMLSelectElement).value)
-							},
-						),
+						typeSelect('Forward'),
 					),
 					dom.td(
 						stripPath=dom.input(attr.type('checkbox'), wf.StripPath || wf.StripPath === undefined ? attr.checked('') : []),
@@ -5189,16 +4552,7 @@ const webserver = async () => {
 				),
 				dom.tr(
 					dom.td(
-						dom.select(
-							attr.required(''),
-							dom.option('Static', ),
-							dom.option('Redirect'),
-							dom.option('Forward'),
-							dom.option('Internal', attr.selected('')),
-							function change(e: MouseEvent) {
-								makeType((e.target! as HTMLSelectElement).value)
-							},
-						),
+						typeSelect('Internal'),
 					),
 					dom.td(
 						basePath=dom.input(attr.value(wi.BasePath), attr.required(''), attr.placeholder('/.../')),
@@ -5426,7 +4780,8 @@ const webserver = async () => {
 					DNSDomain: {ASCII: '', Unicode: ''},
 				}
 				const row = handlerRow(nwh)
-				handlersTbody.appendChild(row.root)
+				// Before the row shown without handlers: moving a handler goes by position.
+				handlersTbody.insertBefore(row.root, nohandler)
 				nohandler.style.display = handlerRows.length ? 'none' : ''
 			}),
 			' ',
@@ -5464,7 +4819,7 @@ const webserver = async () => {
 						),
 					),
 					redirectsTbody=dom.tbody(
-						(conf.WebDNSDomainRedirects || []).sort().map(t => redirectRow([t![0], t![1]])),
+						(conf.WebDNSDomainRedirects || []).map(t => redirectRow([t![0], t![1]])),
 						noredirect=dom.tr(
 							style({display: redirectRows.length ? 'none' : ''}),
 							dom.td(attr.colspan('3'), 'No redirects.'),
@@ -5508,102 +4863,76 @@ const webserver = async () => {
 }
 
 const init = async () => {
-	let curhash: string | undefined
-
 	[moxversion, moxgoos, moxgoarch] = await client.Version()
 
-	const hashChange = async () => {
-		if (curhash === window.location.hash) {
-			return
+	routePages(page, async (t: string[]) => {
+		const h = t.join('/')
+		if (h === '') {
+			return await index()
+		} else if (h === 'config') {
+			return await config()
+		} else if (h === 'loglevels') {
+			return await loglevels()
+		} else if (h === 'accounts') {
+			return await accounts()
+		} else if (h === 'accounts/loginattempts') {
+			return await loginattempts()
+		} else if (t[0] === 'accounts' && t.length === 3 && t[1] === 'l') {
+			return await account(t[2])
+		} else if (t[0] === 'accounts' && t.length === 4 && t[1] === 'l' && t[3] === 'loginattempts') {
+			return await accountloginattempts(t[2])
+		} else if (t[0] === 'domains' && t.length === 2) {
+			return await domain(t[1])
+		} else if (t[0] === 'domains' && t.length === 4 && t[2] === 'alias') {
+			return await domainAlias(t[1], t[3])
+		} else if (t[0] === 'domains' && t.length === 3 && t[2] === 'dmarc') {
+			return await domainDMARC(t[1])
+		} else if (t[0] === 'domains' && t.length === 4 && t[2] === 'dmarc' && parseInt(t[3])) {
+			return await domainDMARCReport(t[1], parseInt(t[3]))
+		} else if (t[0] === 'domains' && t.length === 3 && t[2] === 'dnscheck') {
+			return await domainDNSCheck(t[1])
+		} else if (t[0] === 'domains' && t.length === 3 && t[2] === 'dnsrecords') {
+			return await domainDNSRecords(t[1])
+		} else if (h === 'queue') {
+			return await queueList()
+		} else if (h === 'queue/retired') {
+			return await retiredList()
+		} else if (h === 'webhookqueue') {
+			return await hooksList()
+		} else if (h === 'webhookqueue/retired') {
+			return await hooksRetiredList()
+		} else if (h === 'tlsrpt') {
+			return await tlsrptIndex()
+		} else if (h === 'tlsrpt/reports') {
+			return await tlsrptReports()
+		} else if (t[0] === 'tlsrpt' && t[1] === 'reports' && t.length === 3) {
+			return await domainTLSRPT(t[2])
+		} else if (t[0] === 'tlsrpt' && t[1] === 'reports' && t.length === 4 && parseInt(t[3])) {
+			return await domainTLSRPTID(t[2], parseInt(t[3]))
+		} else if (h === 'tlsrpt/results') {
+			return await tlsrptResults()
+		} else if (t[0] === 'tlsrpt' && t[1] === 'results' && (t[2] === 'rcptdom' || t[2] === 'host') && t.length === 4) {
+			return await tlsrptResultsPolicyDomain(t[2] === 'rcptdom', t[3])
+		} else if (h === 'dmarc') {
+			return await dmarcIndex()
+		} else if (h === 'dmarc/reports') {
+			return await dmarcReports()
+		} else if (h === 'dmarc/evaluations') {
+			return await dmarcEvaluations()
+		} else if (t[0] === 'dmarc' && t[1] === 'evaluations' && t.length === 3) {
+			return await dmarcEvaluationsDomain(t[2])
+		} else if (h === 'mtasts') {
+			return await mtasts()
+		} else if (h === 'dnsbl') {
+			return await dnsbl()
+		} else if (h === 'routes') {
+			return await globalRoutes()
+		} else if (h === 'webserver') {
+			return await webserver()
+		} else {
+			return dom.div('page not found')
 		}
-		let h = decodeURIComponent(window.location.hash)
-		if (h !== '' && h.substring(0, 1) == '#') {
-			h = h.substring(1)
-		}
-		const t = h.split('/')
-		page.classList.add('loading')
-		try {
-			let root: HTMLElement
-			if (h == '') {
-				root = await index()
-			} else if (h === 'config') {
-				root = await config()
-			} else if (h === 'loglevels') {
-				root = await loglevels()
-			} else if (h === 'accounts') {
-				root = await accounts()
-			} else if (h === 'accounts/loginattempts') {
-				root = await loginattempts()
-			} else if (t[0] === 'accounts' && t.length === 3 && t[1] === 'l') {
-				root = await account(t[2])
-			} else if (t[0] === 'accounts' && t.length === 4 && t[1] === 'l' && t[3] === 'loginattempts') {
-				root = await accountloginattempts(t[2])
-			} else if (t[0] === 'domains' && t.length === 2) {
-				root = await domain(t[1])
-			} else if (t[0] === 'domains' && t.length === 4 && t[2] === 'alias') {
-				root = await domainAlias(t[1], t[3])
-			} else if (t[0] === 'domains' && t.length === 3 && t[2] === 'dmarc') {
-				root = await domainDMARC(t[1])
-			} else if (t[0] === 'domains' && t.length === 4 && t[2] === 'dmarc' && parseInt(t[3])) {
-				root = await domainDMARCReport(t[1], parseInt(t[3]))
-			} else if (t[0] === 'domains' && t.length === 3 && t[2] === 'dnscheck') {
-				root = await domainDNSCheck(t[1])
-			} else if (t[0] === 'domains' && t.length === 3 && t[2] === 'dnsrecords') {
-				root = await domainDNSRecords(t[1])
-			} else if (h === 'queue') {
-				root = await queueList()
-			} else if (h === 'queue/retired') {
-				root = await retiredList()
-			} else if (h === 'webhookqueue') {
-				root = await hooksList()
-			} else if (h === 'webhookqueue/retired') {
-				root = await hooksRetiredList()
-			} else if (h === 'tlsrpt') {
-				root = await tlsrptIndex()
-			} else if (h === 'tlsrpt/reports') {
-				root = await tlsrptReports()
-			} else if (t[0] === 'tlsrpt' && t[1] === 'reports' && t.length === 3) {
-				root = await domainTLSRPT(t[2])
-			} else if (t[0] === 'tlsrpt' && t[1] === 'reports' && t.length === 4 && parseInt(t[3])) {
-				root = await domainTLSRPTID(t[2], parseInt(t[3]))
-			} else if (h === 'tlsrpt/results') {
-				root = await tlsrptResults()
-			} else if (t[0] == 'tlsrpt' && t[1] == 'results' && (t[2] === 'rcptdom' || t[2] == 'host') && t.length === 4) {
-				root = await tlsrptResultsPolicyDomain(t[2] === 'rcptdom', t[3])
-			} else if (h === 'dmarc') {
-				root = await dmarcIndex()
-			} else if (h === 'dmarc/reports') {
-				root = await dmarcReports()
-			} else if (h === 'dmarc/evaluations') {
-				root = await dmarcEvaluations()
-			} else if (t[0] == 'dmarc' && t[1] == 'evaluations' && t.length === 3) {
-				root = await dmarcEvaluationsDomain(t[2])
-			} else if (h === 'mtasts') {
-				root = await mtasts()
-			} else if (h === 'dnsbl') {
-				root = await dnsbl()
-			} else if (h === 'routes') {
-				root = await globalRoutes()
-			} else if (h === 'webserver') {
-				root = await webserver()
-			} else {
-				root = dom.div('page not found')
-			}
-			if ((window as any).moxBeforeDisplay) {
-				moxBeforeDisplay(root)
-			}
-			dom._kids(page, root)
-		} catch (err) {
-			console.log('error', err)
-			window.alert('Error: ' + errmsg(err))
-			curhash = window.location.hash
-			return
-		}
-		curhash = window.location.hash
-		page.classList.remove('loading')
-	}
-	window.addEventListener('hashchange', hashChange)
-	hashChange()
+	})
 }
 
 window.addEventListener('load', init)

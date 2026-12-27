@@ -23,7 +23,7 @@ CURL_CA_BUNDLE=/integration/tls/ca.pem curl --retry 30 --retry-delay 1 --retry-c
 mox -checkconsistency serve &
 while true; do
 	if test -e data/ctl; then
-		echo -n accountpass1234 | mox setaccountpassword moxtest1
+		printf %s accountpass1234 | mox setaccountpassword moxtest1
 		break
 	fi
 	sleep 0.1

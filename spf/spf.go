@@ -478,7 +478,7 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 			for _, rname := range rnames {
 				rd, err := dns.ParseDomain(strings.TrimSuffix(rname, "."))
 				if err != nil {
-					log.Errorx("bad address in ptr record", err, slog.String("address", rname))
+					log.Debugx("bad address in ptr record", err, slog.String("address", rname))
 					continue
 				}
 				// ../rfc/7208-eid4751 ../rfc/7208:1323

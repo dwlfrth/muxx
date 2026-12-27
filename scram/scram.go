@@ -269,9 +269,7 @@ func (s *Server) ServerFirst(iterations int, salt []byte) (string, error) {
 
 // Finish takes the final client message, and the salted password (probably
 // from server storage), verifies the client, and returns a message to return
-// to the client. If err is nil, authentication was successful. If the
-// authorization requested is not acceptable, the server should call
-// FinishError instead.
+// to the client. If err is nil, authentication was successful.
 func (s *Server) Finish(clientFinal []byte, saltedPassword []byte) (serverFinal string, rerr error) {
 	p := newParser(clientFinal)
 	defer p.recover(&rerr)
@@ -314,12 +312,6 @@ func (s *Server) Finish(clientFinal []byte, saltedPassword []byte) (serverFinal 
 	serverKey := hmac0(s.h, saltedPassword, "Server Key")
 	serverSig := hmac0(s.h, serverKey, authMsg)
 	return fmt.Sprintf("v=%s", base64.StdEncoding.EncodeToString(serverSig)), nil
-}
-
-// FinishError returns an error message to write to the client for the final
-// server message.
-func (s *Server) FinishError(err Error) string {
-	return "e=" + string(err)
 }
 
 // Client represents the client-side of a SCRAM-SHA-* authentication.
@@ -444,6 +436,9 @@ func (c *Client) ServerFirst(serverFirst []byte, password string) (clientFinal s
 	}
 	if iterations < 2048 {
 		return "", fmt.Errorf("%w: too few iterations", ErrUnsafe)
+	} else if iterations > 1000*1000 {
+		// Servers use 4096 up to a few 100,000. The maximum of 2^31 would take minutes of CPU.
+		return "", fmt.Errorf("%w: too many iterations", ErrUnsafe)
 	}
 
 	// We send our channel binding data if present. If the server has different values,

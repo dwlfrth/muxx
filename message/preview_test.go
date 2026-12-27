@@ -7,10 +7,14 @@ import (
 	"log/slog"
 	"mime/multipart"
 	"net/textproto"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dwlfrth/muxx/mlog"
+
+	"golang.org/x/net/html"
 )
 
 func TestPreviewText(t *testing.T) {
@@ -156,4 +160,38 @@ link1 text wordword2.
 col1 col2
 row2
 `)
+}
+
+// TestPreviewHTMLCost checks that the preview of a large HTML part takes time and
+// memory linear in its size, as each delivery makes one: many small elements took
+// quadratic time, and each line in nested quotes was prefixed once per level.
+func TestPreviewHTMLCost(t *testing.T) {
+	// Compared with only parsing the HTML, not a fixed time: machines differ in speed.
+	doc := strings.Repeat("<p>a", 256*1024)
+	start := time.Now()
+	_, err := html.Parse(strings.NewReader(doc))
+	parse := time.Since(start)
+	tcheck(t, err, "parsing many elements")
+	start = time.Now()
+	_, err = previewHTML(strings.NewReader(doc))
+	tcheck(t, err, "preview of many elements")
+	if d := time.Since(start); d > 10*parse {
+		t.Fatalf("preview of 1 MB with many elements took %s, only parsing it %s", d, parse)
+	}
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err = previewHTML(strings.NewReader(strings.Repeat("<blockquote>", 400) + strings.Repeat("a\n", 128*1024)))
+	tcheck(t, err, "preview of nested quotes")
+	runtime.ReadMemStats(&after)
+	if n := after.TotalAlloc - before.TotalAlloc; n > 256*1024*1024 {
+		t.Fatalf("preview of 256 KB in nested quotes allocated %d MB", n/1024/1024)
+	}
+
+	// Text after a long quote is still found.
+	s, err := previewHTML(strings.NewReader("<blockquote>" + strings.Repeat("<p>old</p>", 2000) + "</blockquote><div>new <b>text</b></div>"))
+	tcheck(t, err, "preview after quote")
+	if !strings.Contains(s, "new text") {
+		t.Fatalf("text after a long quote missing from preview")
+	}
 }

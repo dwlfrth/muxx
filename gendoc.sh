@@ -1,4 +1,8 @@
-#!/usr/bin/env sh
+#!/bin/sh
+set -eu
+
+# Without the binary, the generated docs would be empty.
+test -x ./muxx
 
 # ./doc.go
 (
@@ -100,9 +104,9 @@ config example <name>". Below are all examples included in mox.
 EOF
 
 for ex in $(./muxx config example); do
-	echo '# Example '$ex
+	echo "# Example $ex"
 	echo
-	./muxx config example $ex | sed 's/^/	/'
+	./muxx config example "$ex" | sed 's/^/	/'
 	echo
 done
 

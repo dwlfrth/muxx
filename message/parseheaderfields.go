@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/mail"
 	"net/textproto"
+	"slices"
 )
 
 // ParseHeaderFields parses only the header fields in "fields" from the complete
@@ -18,56 +19,30 @@ func ParseHeaderFields(header []byte, scratch []byte, fields [][]byte) (textprot
 	// headers. Put them in a byte slice and only parse those headers. For now, use
 	// mail.ReadMessage without letting it do allocations for all headers.
 	scratch = scratch[:0]
-	var keepcontinuation bool
+	var keep bool // Whether the current field, with its continuation lines, is kept.
 	for len(header) > 0 {
-		if header[0] == ' ' || header[0] == '\t' {
-			// Continuation.
-			i := bytes.IndexByte(header, '\n')
-			if i < 0 {
-				i = len(header)
-			} else {
-				i++
-			}
-			if keepcontinuation {
-				scratch = append(scratch, header[:i]...)
-			}
-			header = header[i:]
-			continue
+		line := header
+		if i := bytes.IndexByte(header, '\n'); i >= 0 {
+			line = header[:i+1]
 		}
-		i := bytes.IndexByte(header, ':')
-		if i < 0 || i > 0 && (header[i-1] == ' ' || header[i-1] == '\t') {
-			i = bytes.IndexByte(header, '\n')
-			if i < 0 {
-				break
-			}
-			header = header[i+1:]
-			keepcontinuation = false
-			continue
+		header = header[len(line):]
+		if line[0] != ' ' && line[0] != '\t' {
+			k, _, ok := bytes.Cut(line, []byte(":"))
+			keep = ok && slices.ContainsFunc(fields, func(f []byte) bool { return bytes.EqualFold(k, f) })
 		}
-		k := header[:i]
-		keepcontinuation = false
-		for _, f := range fields {
-			if bytes.EqualFold(k, f) {
-				keepcontinuation = true
-				break
-			}
+		if keep {
+			scratch = append(scratch, line...)
 		}
-		i = bytes.IndexByte(header, '\n')
-		if i < 0 {
-			i = len(header)
-		} else {
-			i++
-		}
-		if keepcontinuation {
-			scratch = append(scratch, header[:i]...)
-		}
-		header = header[i:]
 	}
 
 	if len(scratch) == 0 {
 		return nil, nil
 	}
 
+	if scratch[len(scratch)-1] != '\n' {
+		// Message that ends in its header, without newline.
+		scratch = append(scratch, "\r\n"...)
+	}
 	scratch = append(scratch, "\r\n"...)
 
 	msg, err := mail.ReadMessage(bytes.NewReader(scratch))

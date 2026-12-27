@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/textproto"
 	"net/url"
+	"slices"
 	"strings"
 
 	"golang.org/x/text/encoding/ianaindex"
@@ -15,10 +16,8 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
-	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
-	"slices"
 )
 
 // todo: we should have all needed information for messageItem in store.Message (perhaps some data in message.Part) for fast access, not having to parse the on-disk message file.
@@ -40,36 +39,6 @@ var wordDecoder = mime.WordDecoder{
 	},
 }
 
-// Attempt q/b-word-decode name, coming from Content-Type "name" field or
-// Content-Disposition "filename" field.
-//
-// RFC 2231 specify an encoding for non-ascii values in mime header parameters. But
-// it appears common practice to instead just q/b-word encode the values.
-// Thunderbird and gmail.com do this for the Content-Type "name" parameter.
-// gmail.com also does that for the Content-Disposition "filename" parameter, where
-// Thunderbird uses the RFC 2231-defined encoding. Go's mime.ParseMediaType parses
-// the mechanism specified in RFC 2231 only. The value for "name" we get here would
-// already be decoded properly for standards-compliant headers, like
-// "filename*0*=UTF-8”%...; filename*1*=%.... We'll look for Q/B-word encoding
-// markers ("=?"-prefix or "?="-suffix) and try to decode if present. This would
-// only cause trouble for filenames having this prefix/suffix.
-func tryDecodeParam(log mlog.Log, name string) string {
-	if name == "" || !strings.HasPrefix(name, "=?") && !strings.HasSuffix(name, "?=") {
-		return name
-	}
-	// todo: find where this is allowed. it seems quite common. perhaps we should remove the pedantic check?
-	if mox.Pedantic {
-		log.Debug("attachment contains rfc2047 q/b-word-encoded mime parameter instead of rfc2231-encoded", slog.String("name", name))
-		return name
-	}
-	s, err := wordDecoder.DecodeHeader(name)
-	if err != nil {
-		log.Debugx("q/b-word decoding mime parameter", err, slog.String("name", name))
-		return name
-	}
-	return s
-}
-
 // todo: mime.FormatMediaType does not wrap long lines. should do it ourselves, and split header into several parts (if commonly supported).
 
 func messageItemMoreHeaders(moreHeaders []string, pm ParsedMessage) (l [][2]string) {
@@ -82,6 +51,7 @@ func messageItemMoreHeaders(moreHeaders []string, pm ParsedMessage) (l [][2]stri
 	return l
 }
 
+// messageItem returns the data for m in the message list.
 func messageItem(log mlog.Log, m store.Message, state *msgState, moreHeaders []string) (MessageItem, error) {
 	headers := len(moreHeaders) > 0
 	pm, err := parsedMessage(log, &m, state, false, true, headers)
@@ -99,6 +69,8 @@ func messageItem(log mlog.Log, m store.Message, state *msgState, moreHeaders []s
 	return MessageItem{m, pm.envelope, pm.attachments, pm.isSigned, pm.isEncrypted, true, l}, nil
 }
 
+// parsedMessage parses m, only as far as needed: full for viewing the message, msgitem
+// for the message list, msgitemHeaders for a message list with extra headers.
 func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgitem, msgitemHeaders bool) (pm ParsedMessage, rerr error) {
 	pm.ViewMode = store.ModeText // Valid default, in case this makes it to frontend.
 
@@ -130,8 +102,8 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 		r := make([]MessageAddress, len(l))
 		for i, a := range l {
 			d, err := dns.ParseDomain(a.Host)
-			log.Check(err, "parsing domain")
 			if err != nil {
+				log.Debugx("parsing domain of address", err)
 				d = dns.Domain{ASCII: a.Host}
 			}
 			r[i] = MessageAddress{a.Name, a.User, d}
@@ -190,6 +162,18 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 	// todo: how should we handle messages where a user prefers html, and we want to show it, but it's a DSN that also has textual-only parts? e.g. gmail's dsn where the first part is multipart/related with multipart/alternative, and second part is the regular message/delivery-status. we want to display both the html and the text.
 
 	var usePart func(p message.Part, index int, parent *message.Part, path []int, parentMixed bool)
+	addText := func(p message.Part, path []int, maxSize int64) {
+		if !full {
+			return
+		}
+		text, err := readText(p.ReaderUTF8OrBinary(), maxSize)
+		if err != nil {
+			rerr = fmt.Errorf("reading text part: %v", err)
+			return
+		}
+		pm.Texts = append(pm.Texts, text)
+		pm.TextPaths = append(pm.TextPaths, path)
+	}
 	usePart = func(p message.Part, index int, parent *message.Part, path []int, parentMixed bool) {
 		mt := p.MediaType + "/" + p.MediaSubType
 		newParentMixed := mt == "MULTIPART/MIXED"
@@ -201,35 +185,20 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 		}
 		switch mt {
 		case "TEXT/PLAIN", "/":
-			// Don't include if Content-Disposition attachment.
-			if full || msgitem {
-				disp, name, err := p.DispositionFilename()
-				if err != nil && errors.Is(err, message.ErrParamEncoding) {
-					log.Debugx("parsing disposition/filename", err)
-				} else if err != nil {
-					rerr = fmt.Errorf("reading disposition/filename: %v", err)
-					return
-				}
-				if strings.EqualFold(disp, "attachment") {
-					addAttachment(Attachment{path, name, p}, parentMixed)
-					return
-				}
+			if attached, name := attachment(log, p); attached {
+				addAttachment(Attachment{path, name, p}, parentMixed)
+				return
 			}
-
-			if full {
-				text, err := readText(p.ReaderUTF8OrBinary(), 2*1024*1024)
-				if err != nil {
-					rerr = fmt.Errorf("reading text part: %v", err)
-					return
-				}
-				pm.Texts = append(pm.Texts, text)
-				pm.TextPaths = append(pm.TextPaths, slices.Clone(path))
-			}
+			addText(p, path, 2*1024*1024)
 
 		case "TEXT/HTML":
+			if attached, name := attachment(log, p); attached {
+				addAttachment(Attachment{path, name, p}, parentMixed)
+				return
+			}
 			pm.HasHTML = true
 			if full && pm.HTMLPath == nil {
-				pm.HTMLPath = slices.Clone(path)
+				pm.HTMLPath = path
 			}
 
 		default:
@@ -249,27 +218,11 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 
 				// Recognize DSNs.
 				if parentct == "MULTIPART/REPORT" && index == 1 && (mt == "MESSAGE/GLOBAL-DELIVERY-STATUS" || mt == "MESSAGE/DELIVERY-STATUS") {
-					if full {
-						text, err := readText(p.ReaderUTF8OrBinary(), 1024*1024)
-						if err != nil {
-							rerr = fmt.Errorf("reading text part: %v", err)
-							return
-						}
-						pm.Texts = append(pm.Texts, text)
-						pm.TextPaths = append(pm.TextPaths, slices.Clone(path))
-					}
+					addText(p, path, 1024*1024)
 					return
 				}
 				if parentct == "MULTIPART/REPORT" && index == 2 && (mt == "MESSAGE/GLOBAL-HEADERS" || mt == "TEXT/RFC822-HEADERS") {
-					if full {
-						text, err := readText(p.ReaderUTF8OrBinary(), 1024*1024)
-						if err != nil {
-							rerr = fmt.Errorf("reading text part: %v", err)
-							return
-						}
-						pm.Texts = append(pm.Texts, text)
-						pm.TextPaths = append(pm.TextPaths, slices.Clone(path))
-					}
+					addText(p, path, 1024*1024)
 					return
 				}
 				if parentct == "MULTIPART/REPORT" && index == 2 && (mt == "MESSAGE/GLOBAL" || mt == "TEXT/RFC822") {
@@ -277,17 +230,16 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 					return
 				}
 
-				name := tryDecodeParam(log, p.ContentTypeParams["name"])
-				if name == "" && (full || msgitem) {
-					// todo: should have this, and perhaps all content-* headers, preparsed in message.Part?
+				_, name := attachment(log, p)
+				if name == "" && p.ContentDisposition == nil && (full || msgitem) {
+					// Messages parsed by old versions don't have the disposition stored.
 					h, err := p.Header()
-					log.Check(err, "parsing attachment headers", slog.Int64("msgid", m.ID))
-					cp := h.Get("Content-Disposition")
-					if cp != "" {
-						_, params, err := mime.ParseMediaType(cp)
-						log.Check(err, "parsing content-disposition", slog.String("cp", cp))
-						name = tryDecodeParam(log, params["filename"])
+					if err != nil {
+						log.Debugx("parsing attachment headers", err, slog.Int64("msgid", m.ID))
 					}
+					cd := h.Get("Content-Disposition")
+					p.ContentDisposition = &cd
+					_, name = attachment(log, p)
 				}
 				addAttachment(Attachment{path, name, p}, parentMixed)
 			}
@@ -305,7 +257,18 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 	return
 }
 
-// parses List-Post header, returning an address if it could be found, and nil otherwise.
+// attachment returns whether the part is marked as attachment, and its filename: the
+// same as when it is downloaded, so a file cannot be shown under another name
+// than it is saved with.
+func attachment(log mlog.Log, p message.Part) (attached bool, filename string) {
+	disp, filename, err := p.DispositionFilename()
+	if err != nil {
+		log.Debugx("parsing disposition/filename", err)
+	}
+	return strings.EqualFold(disp, "attachment"), filename
+}
+
+// parseListPostAddress parses a List-Post header, returning an address if it could be found, and nil otherwise.
 func parseListPostAddress(s string) *MessageAddress {
 	/*
 		Examples:

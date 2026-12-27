@@ -173,6 +173,12 @@ possibly making them potentially no longer readable by the previous version.
 		db, err := bstore.Open(ctxbg, dbpath, &opts, queue.DBTypes...)
 		checkf(err, dbpath, "opening queue database to check messages")
 		if err == nil {
+			defer func() {
+				if err := db.Close(); err != nil {
+					log.Printf("closing database file: %v", err)
+				}
+			}()
+
 			err := bstore.QueryDB[queue.Msg](ctxbg, db).ForEach(func(m queue.Msg) error {
 				mp := store.MessagePath(m.ID)
 				seen[mp] = struct{}{}
@@ -249,6 +255,12 @@ possibly making them potentially no longer readable by the previous version.
 		db, err := bstore.Open(ctxbg, dbpath, &opts, store.DBTypes...)
 		checkf(err, dbpath, "opening account database to check messages")
 		if err == nil {
+			defer func() {
+				if err := db.Close(); err != nil {
+					log.Printf("closing database file: %v", err)
+				}
+			}()
+
 			uidvalidity := store.NextUIDValidity{ID: 1}
 			if err := db.Get(ctxbg, &uidvalidity); err != nil {
 				checkf(err, dbpath, "missing nextuidvalidity")
@@ -346,7 +358,7 @@ possibly making them potentially no longer readable by the previous version.
 				err := db.Get(ctxbg, &du)
 				if err == nil {
 					if du.MessageSize != totalSize {
-						checkf(errors.New(`wrong total message size, see mox recalculatemailboxcounts"`), dbpath, "account has wrong total message size %d, should be %d", du.MessageSize, totalSize)
+						checkf(errors.New(`wrong total message size, see "mox recalculatemailboxcounts"`), dbpath, "account has wrong total message size %d, should be %d", du.MessageSize, totalSize)
 					}
 				} else if !errors.Is(err, bstore.ErrAbsent) {
 					checkf(err, dbpath, "get disk usage")

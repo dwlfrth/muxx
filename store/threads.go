@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"runtime"
 	"slices"
-	"sort"
 	"time"
 
 	"github.com/mjl-/bstore"
@@ -52,21 +52,20 @@ func assignThread(log mlog.Log, tx *bstore.Tx, m *Message, part *message.Part) e
 
 	h, err := part.Header()
 	if err != nil {
-		log.Errorx("assigning threads: parsing references/in-reply-to headers, not matching by message-id", err, slog.Int64("msgid", m.ID))
+		log.Infox("assigning threads: parsing references/in-reply-to headers, not matching by message-id", err, slog.Int64("msgid", m.ID))
 	}
 	messageIDs, err := message.ReferencedIDs(h.Values("References"), h.Values("In-Reply-To"))
 	if err != nil {
-		log.Errorx("assigning threads: parsing references/in-reply-to headers, not matching by message-id", err, slog.Int64("msgid", m.ID))
+		log.Infox("assigning threads: parsing references/in-reply-to headers, not matching by message-id", err, slog.Int64("msgid", m.ID))
 	}
-	for _, messageID := range slices.Backward(messageIDs) {
-
+	for _, messageID := range slices.Backward(lastReferences(messageIDs)) {
 		if messageID == m.MessageID {
 			continue
 		}
-		tm, _, err := lookupThreadMessage(tx, m.ID, messageID, m.SubjectBase, m.DSN)
+		tm, err := lookupThreadMessage(tx, m, messageID)
 		if err != nil {
 			return fmt.Errorf("looking up thread message for new message: %v", err)
-		} else if tm != nil {
+		} else if tm != nil && tm.ThreadID != 0 {
 			assignParent(m, *tm, true)
 			return nil
 		}
@@ -77,7 +76,7 @@ func assignThread(log mlog.Log, tx *bstore.Tx, m *Message, part *message.Part) e
 	}
 
 	var isResp bool
-	if part != nil && part.Envelope != nil {
+	if part.Envelope != nil {
 		m.SubjectBase, isResp = message.ThreadSubject(part.Envelope.Subject, false)
 	}
 	if !isResp || m.SubjectBase == "" {
@@ -91,6 +90,15 @@ func assignThread(log mlog.Log, tx *bstore.Tx, m *Message, part *message.Part) e
 		assignParent(m, *tm, true)
 	}
 	return nil
+}
+
+// maxThreadReferences is how many of the last ids in References are looked up in the
+// database for the parent of a message. The direct parent is last. A header has
+// room for tens of thousands.
+const maxThreadReferences = 100
+
+func lastReferences(ids []string) []string {
+	return ids[max(0, len(ids)-maxThreadReferences):]
 }
 
 // assignParent assigns threading fields to m that make it a child of parent message pm.
@@ -229,8 +237,8 @@ func (a *Account) ResetThreading(ctx context.Context, log mlog.Log, batchSize in
 //
 // Messages are processed in order of ID, so when added to the account, not
 // necessarily by received/date. Most threaded messages can immediately be matched
-// to their parent message. If not, we keep track of the missing message-id and
-// resolve as soon as we encounter it. At the end, we resolve all remaining
+// to their parent message. If not, we keep track of the parent and resolve as soon
+// as it has a thread. At the end, we resolve all remaining
 // messages, they start with a cycle.
 //
 // Does not set Seen flag for muted threads.
@@ -248,266 +256,52 @@ func (a *Account) AssignThreads(ctx context.Context, log mlog.Log, txOpt *bstore
 	// xprogressWriter can call panic on write errors, when assigning threads through a
 	// ctl command.
 
-	type childMsg struct {
-		ID                int64  // This message will be fetched and updated with the threading fields once the parent is resolved.
-		MessageID         string // Of child message. Once child is resolved, its own children can be resolved too.
-		ThreadMissingLink bool
+	ta := threadAssigner{
+		log:      log,
+		tx:       txOpt,
+		parent:   map[int64]int64{},
+		children: map[int64][]pendingChild{},
 	}
-	// Messages that have a References/In-Reply-To that we want to set as parent, but
-	// where the parent doesn't have a ThreadID yet are added to pending. The key is
-	// the normalized MessageID of the parent, and the value is a list of messages that
-	// can get resolved once the parent gets its ThreadID. The kids will get the same
-	// ThreadIDs, and they themselves may be parents to kids, and so on.
-	// For duplicate messages (messages with identical Message-ID), the second
-	// Message-ID to be added to pending is added under its own message-id, so it gets
-	// its original as parent.
-	pending := map[string][]childMsg{}
 
-	// Current tx. If not equal to txOpt, we clean it up before we leave.
-	var tx *bstore.Tx
+	// Clean up our own transaction before we leave.
 	defer func() {
-		if tx != nil && tx != txOpt {
-			err := tx.Rollback()
+		if ta.tx != nil && ta.tx != txOpt {
+			err := ta.tx.Rollback()
 			log.Check(err, "rolling back transaction")
 		}
 	}()
-
-	// Set thread-related fields for a single message. Caller must save the message,
-	// only if not an error and not added to the pending list.
-	assign := func(m *Message, references, inReplyTo []string, subject string) (pend bool, rerr error) {
-		if m.MessageID != "" {
-			// Attempt to match against existing different message with same Message-ID that
-			// already has a threadid.
-			// If there are multiple messages for a message-id a future call to assign may use
-			// its threadid, or it may end up in pending and we resolve it when we need to.
-			q := bstore.QueryTx[Message](tx)
-			q.FilterNonzero(Message{MessageID: m.MessageID})
-			if !m.DSN {
-				q.FilterEqual("SubjectBase", m.SubjectBase) // As in assignThread.
-			}
-			q.FilterEqual("Expunged", false)
-			q.FilterLess("ID", m.ID)
-			q.SortAsc("ID")
-			q.Limit(1)
-			em, err := q.Get()
-			if err != nil && err != bstore.ErrAbsent {
-				return false, fmt.Errorf("looking up existing message with message-id: %v", err)
-			} else if err == nil {
-				if em.ThreadID == 0 {
-					pending[em.MessageID] = append(pending[em.MessageID], childMsg{m.ID, m.MessageID, true})
-					return true, nil
-				} else {
-					assignParent(m, em, false)
-					return false, nil
-				}
-			}
+	begin := func() (err error) {
+		if txOpt == nil {
+			ta.tx, err = a.DB.Begin(ctx, true)
 		}
-
-		refids, err := message.ReferencedIDs(references, inReplyTo)
-		if err != nil {
-			log.Errorx("assigning threads: parsing references/in-reply-to headers, not matching by message-id", err, slog.Int64("msgid", m.ID))
-		}
-
-		for i, messageID := range slices.Backward(refids) {
-
-			if messageID == m.MessageID {
-				continue
-			}
-			tm, exists, err := lookupThreadMessage(tx, m.ID, messageID, m.SubjectBase, m.DSN)
-			if err != nil {
-				return false, fmt.Errorf("lookup up thread by message-id %s for message id %d: %w", messageID, m.ID, err)
-			} else if tm != nil {
-				assignParent(m, *tm, false)
-				return false, nil
-			} else if exists {
-				pending[messageID] = append(pending[messageID], childMsg{m.ID, m.MessageID, i < len(refids)-1})
-				return true, nil
-			}
-		}
-
-		var subjectBase string
-		var isResp bool
-		if subject != "" {
-			subjectBase, isResp = message.ThreadSubject(subject, false)
-		}
-		if len(refids) > 0 || !isResp || subjectBase == "" {
-			m.ThreadID = m.ID
-			m.ThreadMissingLink = len(refids) > 0
-			return false, nil
-		}
-
-		// No references to use. If this is a reply/forward (based on subject), we'll match
-		// against base subject, at most 4 weeks back so we don't match against ancient
-		// messages and 1 day ahead so we can match against delayed deliveries.
-		tm, err := lookupThreadMessageSubject(tx, *m, subjectBase)
-		if err != nil {
-			return false, fmt.Errorf("looking up recent messages by base subject %q: %w", subjectBase, err)
-		} else if tm != nil {
-			m.ThreadID = tm.ThreadID
-			m.ThreadParentIDs = []int64{tm.ThreadID} // Always under root message with subject-match.
-			m.ThreadMissingLink = true
-			m.ThreadMuted = tm.ThreadMuted
-			m.ThreadCollapsed = tm.ThreadCollapsed
-		} else {
-			m.ThreadID = m.ID
-		}
-		return false, nil
+		return err
 	}
-
-	npendingResolved := 0
-
-	// Resolve pending messages that wait on m.MessageID to be resolved, recursively.
-	var resolvePending func(tm Message, cyclic bool) error
-	resolvePending = func(tm Message, cyclic bool) error {
-		if tm.MessageID == "" {
-			return nil
+	commit := func() (err error) {
+		if txOpt == nil {
+			err = ta.tx.Commit()
+			ta.tx = nil
 		}
-		l := pending[tm.MessageID]
-		delete(pending, tm.MessageID)
-		for _, mi := range l {
-			m := Message{ID: mi.ID}
-			if err := tx.Get(&m); err != nil {
-				return fmt.Errorf("get message %d for resolving pending thread for message-id %s, %d: %w", mi.ID, tm.MessageID, tm.ID, err)
-			} else if m.Expunged {
-				return fmt.Errorf("message %d marked as expunged", mi.ID)
-			}
-			if m.ThreadID != 0 {
-				// ThreadID already set because this is a cyclic message. If we would assign a
-				// parent again, we would create a cycle.
-				if m.MessageID != tm.MessageID && !cyclic {
-					panic(fmt.Sprintf("threadid already set (%d) while handling non-cyclic message id %d/%q and with different message-id %q as parent message id %d", m.ThreadID, m.ID, m.MessageID, tm.MessageID, tm.ID))
-				}
-				continue
-			}
-			assignParent(&m, tm, false)
-			m.ThreadMissingLink = mi.ThreadMissingLink
-			if err := tx.Update(&m); err != nil {
-				return fmt.Errorf("update message %d for resolving pending thread for message-id %s, %d: %w", mi.ID, tm.MessageID, tm.ID, err)
-			}
-			if err := resolvePending(m, cyclic); err != nil {
-				return err
-			}
-			npendingResolved++
-		}
-		return nil
-	}
-
-	// Output of the worker goroutines.
-	type threadPrep struct {
-		references []string
-		inReplyTo  []string
-		subject    string
-	}
-
-	// Single allocation.
-	threadingFields := [][]byte{
-		[]byte("references"),
-		[]byte("in-reply-to"),
-		[]byte("subject"),
-	}
-
-	// Worker goroutine function. We start with a reasonably large buffer for reading
-	// the header into. And we have scratch space to copy the needed headers into. That
-	// means we normally won't allocate any more buffers.
-	prepareMessages := func(in, out chan moxio.Work[Message, threadPrep]) {
-		headerbuf := make([]byte, 8*1024)
-		scratch := make([]byte, 4*1024)
-		for {
-			w, ok := <-in
-			if !ok {
-				return
-			}
-
-			m := w.In
-			var partialPart struct {
-				HeaderOffset int64
-				BodyOffset   int64
-			}
-			if err := json.Unmarshal(m.ParsedBuf, &partialPart); err != nil {
-				w.Err = fmt.Errorf("unmarshal part: %v", err)
-			} else {
-				size := partialPart.BodyOffset - partialPart.HeaderOffset
-				if int(size) > len(headerbuf) {
-					headerbuf = make([]byte, size)
-				}
-				if size > 0 {
-					buf := headerbuf[:int(size)]
-					err := func() error {
-						mr := a.MessageReader(m)
-						defer func() {
-							err := mr.Close()
-							log.Check(err, "closing message reader")
-						}()
-
-						// ReadAt returns whole buffer or error. Single read should be fast.
-						n, err := mr.ReadAt(buf, partialPart.HeaderOffset)
-						if err != nil || n != len(buf) {
-							return fmt.Errorf("read header: %v", err)
-						}
-						return nil
-					}()
-					if err != nil {
-						w.Err = err
-					} else if h, err := message.ParseHeaderFields(buf, scratch, threadingFields); err != nil {
-						w.Err = err
-					} else {
-						w.Out.references = h["References"]
-						w.Out.inReplyTo = h["In-Reply-To"]
-						l := h["Subject"]
-						if len(l) > 0 {
-							w.Out.subject = l[0]
-						}
-					}
-				}
-			}
-
-			out <- w
-		}
+		return err
 	}
 
 	// Assign threads to messages, possibly in batches.
 	nassigned := 0
 	for {
-		n := 0
-		tx = txOpt
-		if tx == nil {
-			var err error
-			tx, err = a.DB.Begin(ctx, true)
-			if err != nil {
-				return fmt.Errorf("begin transaction: %w", err)
-			}
-		}
-
-		processMessage := func(m Message, prep threadPrep) error {
-			pend, err := assign(&m, prep.references, prep.inReplyTo, prep.subject)
-			if err != nil {
-				return fmt.Errorf("for msgid %d: %w", m.ID, err)
-			} else if pend {
-				return nil
-			}
-			if m.ThreadID == 0 {
-				panic(fmt.Sprintf("no threadid after assign of message id %d/%q", m.ID, m.MessageID))
-			}
-			// Fields have been set, store in database and resolve messages waiting for this MessageID.
-			if slices.Contains(m.ThreadParentIDs, m.ID) {
-				panic(fmt.Sprintf("message id %d/%q contains itself in parent ids %v", m.ID, m.MessageID, m.ThreadParentIDs))
-			}
-			if err := tx.Update(&m); err != nil {
-				return err
-			}
-			if err := resolvePending(m, false); err != nil {
-				return fmt.Errorf("resolving pending message-id: %v", err)
-			}
-			return nil
+		if err := begin(); err != nil {
+			return fmt.Errorf("begin transaction: %w", err)
 		}
 
 		// Use multiple worker goroutines to parse headers from on-disk messages.
 		procs := runtime.GOMAXPROCS(0)
-		wq := moxio.NewWorkQueue[Message, threadPrep](2*procs, 4*procs, prepareMessages, processMessage)
+		prepare := func(in, out chan moxio.Work[Message, threadHeaders]) {
+			a.readThreadHeaders(log, in, out)
+		}
+		wq := moxio.NewWorkQueue(2*procs, 4*procs, prepare, ta.process)
 
 		// We assign threads in order by ID, so messages delivered in between our
 		// transaction will get assigned threads too: they'll have the highest id's.
-		q := bstore.QueryTx[Message](tx)
+		n := 0
+		q := bstore.QueryTx[Message](ta.tx)
 		q.FilterGreaterEqual("ID", startMessageID)
 		q.FilterEqual("Expunged", false)
 		q.SortAsc("ID")
@@ -530,10 +324,8 @@ func (a *Account) AssignThreads(ctx context.Context, log mlog.Log, txOpt *bstore
 			err = wq.Finish()
 		}
 		wq.Stop()
-
-		if err == nil && txOpt == nil {
-			err = tx.Commit()
-			tx = nil
+		if err == nil {
+			err = commit()
 		}
 		if err != nil {
 			return fmt.Errorf("assigning threads: %w", err)
@@ -543,7 +335,7 @@ func (a *Account) AssignThreads(ctx context.Context, log mlog.Log, txOpt *bstore
 		}
 		nassigned += n
 		if nassigned%100000 == 0 {
-			log.Debug("assigning threads, progress", slog.Int("count", nassigned), slog.Int("unresolved", len(pending)))
+			log.Debug("assigning threads, progress", slog.Int("count", nassigned), slog.Int("unresolved", len(ta.parent)))
 			if _, err := fmt.Fprintf(xprogressWriter, "assigning threads, progress: %d messages\n", nassigned); err != nil {
 				return fmt.Errorf("writing progress: %v", err)
 			}
@@ -553,169 +345,315 @@ func (a *Account) AssignThreads(ctx context.Context, log mlog.Log, txOpt *bstore
 		return fmt.Errorf("writing progress: %v", err)
 	}
 
-	log.Debug("assigning threads, mostly done, finishing with resolving of cyclic messages", slog.Int("count", nassigned), slog.Int("unresolved", len(pending)))
+	log.Debug("assigning threads, mostly done, finishing with resolving of cyclic messages", slog.Int("count", nassigned), slog.Int("unresolved", len(ta.parent)))
 
-	if _, err := fmt.Fprintf(xprogressWriter, "assigning threads, resolving %d cyclic pending message-ids\n", len(pending)); err != nil {
+	if _, err := fmt.Fprintf(xprogressWriter, "assigning threads, resolving %d messages in or below a cycle\n", len(ta.parent)); err != nil {
 		return fmt.Errorf("writing progress: %v", err)
 	}
 
-	// Remaining messages in pending have cycles and possibly tails. The cycle is at
-	// the head of the thread. Once we resolve that, the rest of the thread can be
-	// resolved too. Ignoring self-references (duplicate messages), there can only be
-	// one cycle, and it is at the head. So we look for cycles, ignoring
-	// self-references, and resolve a message as soon as we see the cycle.
-
-	parent := map[string]string{} // Child Message-ID pointing to the parent Message-ID, excluding self-references.
-	pendlist := []string{}
-	for pmsgid, l := range pending {
-		pendlist = append(pendlist, pmsgid)
-		for _, k := range l {
-			if k.MessageID == pmsgid {
-				// No self-references for duplicate messages.
-				continue
-			}
-			if _, ok := parent[k.MessageID]; !ok {
-				parent[k.MessageID] = pmsgid
-			}
-			// else, this message should be resolved by following pending.
-		}
+	if err := begin(); err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
 	}
-	sort.Strings(pendlist)
-
-	tx = txOpt
-	if tx == nil {
-		var err error
-		tx, err = a.DB.Begin(ctx, true)
-		if err != nil {
-			return fmt.Errorf("begin transaction: %w", err)
-		}
-	}
-
-	// We walk through all messages of pendlist, but some will already have been
-	// resolved by the time we get to them.
-	done := map[string]bool{}
-	for _, msgid := range pendlist {
-		if done[msgid] {
-			continue
-		}
-
-		// We walk up to parent, until we see a message-id we've already seen, a cycle.
-		seen := map[string]bool{}
-		for {
-			pmsgid, ok := parent[msgid]
-			if !ok {
-				panic(fmt.Sprintf("missing parent message-id %q, not a cycle?", msgid))
-			}
-			if !seen[pmsgid] {
-				seen[pmsgid] = true
-				msgid = pmsgid
-				continue
-			}
-
-			// Cycle detected. Make this message-id the thread root.
-			q := bstore.QueryTx[Message](tx)
-			q.FilterNonzero(Message{MessageID: msgid})
-			q.FilterEqual("ThreadID", int64(0))
-			q.FilterEqual("Expunged", false)
-			q.SortAsc("ID")
-			l, err := q.List()
-			if err == nil && len(l) == 0 {
-				err = errors.New("no messages")
-			}
-			if err != nil {
-				return fmt.Errorf("list message by message-id for cyclic thread root: %v", err)
-			}
-			for i, m := range l {
-				m.ThreadID = l[0].ID
-				m.ThreadMissingLink = true
-				if i == 0 {
-					m.ThreadParentIDs = nil
-					l[0] = m // For resolvePending below.
-				} else {
-					assignParent(&m, l[0], false)
-				}
-				if slices.Contains(m.ThreadParentIDs, m.ID) {
-					panic(fmt.Sprintf("message id %d/%q contains itself in parents %v", m.ID, m.MessageID, m.ThreadParentIDs))
-				}
-				if err := tx.Update(&m); err != nil {
-					return fmt.Errorf("assigning threadid to cyclic thread root: %v", err)
-				}
-			}
-
-			// Mark all children as done so we don't process these messages again.
-			walk := map[string]struct{}{msgid: {}}
-			for len(walk) > 0 {
-				for msgid := range walk {
-					delete(walk, msgid)
-					if done[msgid] {
-						continue
-					}
-					done[msgid] = true
-					for _, mi := range pending[msgid] {
-						if !done[mi.MessageID] {
-							walk[mi.MessageID] = struct{}{}
-						}
-					}
-				}
-			}
-
-			// Resolve all messages in this thread.
-			if err := resolvePending(l[0], true); err != nil {
-				return fmt.Errorf("resolving cyclic children of cyclic thread root: %v", err)
-			}
-
-			break
-		}
+	if err := ta.resolveCycles(); err != nil {
+		return fmt.Errorf("resolving cyclic messages: %w", err)
 	}
 
 	// Check that there are no more messages without threadid.
-	q := bstore.QueryTx[Message](tx)
+	q := bstore.QueryTx[Message](ta.tx)
 	q.FilterEqual("ThreadID", int64(0))
 	q.FilterEqual("Expunged", false)
-	l, err := q.List()
-	if err == nil && len(l) > 0 {
-		err = errors.New("found messages without threadid")
-	}
-	if err != nil {
-		return fmt.Errorf("listing messages without threadid: %v", err)
+	if exists, err := q.Exists(); err != nil {
+		return fmt.Errorf("looking for messages without threadid: %v", err)
+	} else if exists {
+		return errors.New("found messages without threadid")
 	}
 
-	if txOpt == nil {
-		err := tx.Commit()
-		tx = nil
+	if err := commit(); err != nil {
+		return fmt.Errorf("commit resolving cyclic thread roots: %v", err)
+	}
+	return nil
+}
+
+// threadHeaders are the headers of a message needed for assigning it to a thread.
+type threadHeaders struct {
+	references []string
+	inReplyTo  []string
+	subject    string
+}
+
+// readThreadHeaders is a worker goroutine that reads the threading headers of
+// messages from disk. We start with a reasonably large buffer for reading the
+// header into. And we have scratch space to copy the needed headers into. That
+// means we normally won't allocate any more buffers.
+func (a *Account) readThreadHeaders(log mlog.Log, in, out chan moxio.Work[Message, threadHeaders]) {
+	fields := [][]byte{
+		[]byte("references"),
+		[]byte("in-reply-to"),
+		[]byte("subject"),
+	}
+	headerbuf := make([]byte, 8*1024)
+	scratch := make([]byte, 4*1024)
+
+	read := func(m Message) (th threadHeaders, rerr error) {
+		var part struct {
+			HeaderOffset int64
+			BodyOffset   int64
+		}
+		if err := json.Unmarshal(m.ParsedBuf, &part); err != nil {
+			return th, fmt.Errorf("unmarshal part: %v", err)
+		}
+		size := part.BodyOffset - part.HeaderOffset
+		if size <= 0 {
+			return th, nil
+		}
+		if int(size) > len(headerbuf) {
+			headerbuf = make([]byte, size)
+		}
+		buf := headerbuf[:int(size)]
+
+		mr := a.MessageReader(m)
+		defer func() {
+			err := mr.Close()
+			log.Check(err, "closing message reader")
+		}()
+		// ReadAt returns whole buffer or error. Single read should be fast.
+		if n, err := mr.ReadAt(buf, part.HeaderOffset); err != nil || n != len(buf) {
+			return th, fmt.Errorf("read header: %v", err)
+		}
+		h, err := message.ParseHeaderFields(buf, scratch, fields)
 		if err != nil {
-			return fmt.Errorf("commit resolving cyclic thread roots: %v", err)
+			return th, err
+		}
+		return threadHeaders{h["References"], h["In-Reply-To"], h.Get("Subject")}, nil
+	}
+
+	for w := range in {
+		var err error
+		w.Out, err = read(w.In)
+		if err != nil {
+			// One bad message must not keep all others from getting a thread.
+			log.Infox("assigning threads: reading headers, not matching by references or subject", err, slog.Int64("msgid", w.In.ID))
+		}
+		out <- w
+	}
+}
+
+// pendingChild is a message waiting for its parent to be assigned to a thread. It
+// is fetched and updated with the threading fields once that happens.
+type pendingChild struct {
+	id          int64
+	missingLink bool // For ThreadMissingLink.
+}
+
+// threadAssigner assigns messages to threads, for AssignThreads.
+type threadAssigner struct {
+	log mlog.Log
+	tx  *bstore.Tx
+
+	// Messages whose parent is known, but doesn't have a ThreadID yet. Once it does,
+	// its children get the same ThreadID, and then their children, and so on. A
+	// duplicate message (with the same Message-ID) is a child of its original.
+	parent   map[int64]int64 // From child to parent.
+	children map[int64][]pendingChild
+}
+
+// process assigns a message to a thread, and the messages waiting for it, or adds
+// it to the messages waiting for their parent.
+func (ta *threadAssigner) process(m Message, h threadHeaders) error {
+	parentID, missingLink, err := ta.assign(&m, h)
+	if err != nil {
+		return fmt.Errorf("for msgid %d: %w", m.ID, err)
+	}
+	if parentID != 0 {
+		ta.parent[m.ID] = parentID
+		ta.children[parentID] = append(ta.children[parentID], pendingChild{m.ID, missingLink})
+		return nil
+	}
+	return ta.resolve(m)
+}
+
+// assign sets the thread-related fields of a message. If its parent does not have
+// a thread yet, the parent's ID is returned and the message is unchanged.
+func (ta *threadAssigner) assign(m *Message, h threadHeaders) (pendingParentID int64, missingLink bool, rerr error) {
+	if m.MessageID != "" {
+		// Match against the first message with the same Message-ID.
+		q := bstore.QueryTx[Message](ta.tx)
+		q.FilterNonzero(Message{MessageID: m.MessageID})
+		if !m.DSN {
+			q.FilterEqual("SubjectBase", m.SubjectBase) // As in assignThread.
+		}
+		q.FilterEqual("Expunged", false)
+		q.FilterLess("ID", m.ID)
+		q.SortAsc("ID")
+		q.Limit(1)
+		em, err := q.Get()
+		if err != nil && err != bstore.ErrAbsent {
+			return 0, false, fmt.Errorf("looking up existing message with message-id: %v", err)
+		} else if err == nil {
+			if em.ThreadID == 0 {
+				return em.ID, true, nil
+			}
+			assignParent(m, em, false)
+			return 0, false, nil
+		}
+	}
+
+	refids, err := message.ReferencedIDs(h.references, h.inReplyTo)
+	if err != nil {
+		ta.log.Infox("assigning threads: parsing references/in-reply-to headers, not matching by message-id", err, slog.Int64("msgid", m.ID))
+	}
+	refids = lastReferences(refids)
+	for i, messageID := range slices.Backward(refids) {
+		if messageID == m.MessageID {
+			continue
+		}
+		tm, err := lookupThreadMessage(ta.tx, m, messageID)
+		if err != nil {
+			return 0, false, fmt.Errorf("lookup up thread by message-id %s for message id %d: %w", messageID, m.ID, err)
+		} else if tm != nil && tm.ThreadID == 0 {
+			return tm.ID, i < len(refids)-1, nil
+		} else if tm != nil {
+			assignParent(m, *tm, false)
+			return 0, false, nil
+		}
+	}
+
+	var subjectBase string
+	var isResp bool
+	if h.subject != "" {
+		subjectBase, isResp = message.ThreadSubject(h.subject, false)
+	}
+	m.ThreadID = m.ID
+	if len(refids) > 0 || !isResp || subjectBase == "" {
+		m.ThreadMissingLink = len(refids) > 0
+		return 0, false, nil
+	}
+
+	// No references to use. If this is a reply/forward (based on subject), we'll match
+	// against base subject, at most 4 weeks back so we don't match against ancient
+	// messages and 1 day ahead so we can match against delayed deliveries.
+	tm, err := lookupThreadMessageSubject(ta.tx, *m, subjectBase)
+	if err != nil {
+		return 0, false, fmt.Errorf("looking up recent messages by base subject %q: %w", subjectBase, err)
+	} else if tm != nil {
+		m.ThreadID = tm.ThreadID
+		m.ThreadParentIDs = []int64{tm.ThreadID} // Always under root message with subject-match.
+		m.ThreadMissingLink = true
+		m.ThreadMuted = tm.ThreadMuted
+		m.ThreadCollapsed = tm.ThreadCollapsed
+	}
+	return 0, false, nil
+}
+
+// resolve saves a message that was assigned to a thread, and assigns all messages
+// waiting for it, directly or through another message, to the same thread.
+func (ta *threadAssigner) resolve(m Message) error {
+	todo := []Message{m}
+	for len(todo) > 0 {
+		m := todo[len(todo)-1]
+		todo = todo[:len(todo)-1]
+
+		delete(ta.parent, m.ID)
+		if err := ta.tx.Update(&m); err != nil {
+			return fmt.Errorf("storing thread of message %d: %w", m.ID, err)
+		}
+
+		l := ta.children[m.ID]
+		delete(ta.children, m.ID)
+		for _, c := range l {
+			if _, ok := ta.parent[c.id]; !ok {
+				// Already has a thread: the root of a cycle.
+				continue
+			}
+			cm := Message{ID: c.id}
+			if err := ta.tx.Get(&cm); err != nil {
+				return fmt.Errorf("get message %d for resolving pending thread for message %d: %w", c.id, m.ID, err)
+			} else if cm.Expunged {
+				// Removed between two of our transactions. Its children become roots.
+				delete(ta.parent, c.id)
+				continue
+			}
+			assignParent(&cm, m, false)
+			cm.ThreadMissingLink = c.missingLink
+			todo = append(todo, cm)
 		}
 	}
 	return nil
 }
 
-// lookupThreadMessage tries to find the parent message with messageID, that must
-// have a matching subjectBase (unless it is a DSN).
-//
-// If the message isn't present (with a valid thread id), a nil message and nil
-// error is returned. The bool return value indicates if a message with the
-// message-id exists at all.
-func lookupThreadMessage(tx *bstore.Tx, mID int64, messageID, subjectBase string, isDSN bool) (*Message, bool, error) {
-	q := bstore.QueryTx[Message](tx)
-	q.FilterNonzero(Message{MessageID: messageID})
-	if !isDSN {
-		q.FilterEqual("SubjectBase", subjectBase)
-	}
-	q.FilterEqual("Expunged", false)
-	q.FilterNotEqual("ID", mID)
-	q.SortAsc("ID")
-	l, err := q.List()
-	if err != nil {
-		return nil, false, fmt.Errorf("message-id %s: %w", messageID, err)
-	}
-	exists := len(l) > 0
-	for _, tm := range l {
-		if tm.ThreadID != 0 {
-			return &tm, true, nil
+// resolveCycles assigns threads to the remaining messages. Each has a parent
+// without a thread, so following the parents ends in a cycle, or at a message
+// whose parent was removed between two of our transactions. The first message of
+// the cycle, or the one with the removed parent, becomes the root of the thread.
+func (ta *threadAssigner) resolveCycles() error {
+	for _, id := range slices.Sorted(maps.Keys(ta.parent)) {
+		// More than once if the root found was removed.
+		for {
+			parentID, ok := ta.parent[id]
+			if !ok {
+				break // Has a thread now.
+			}
+
+			root := id
+			seen := map[int64]bool{}
+			for ok && !seen[root] {
+				seen[root] = true
+				if _, ok = ta.parent[parentID]; ok {
+					root, parentID = parentID, ta.parent[parentID]
+				}
+			}
+			if ok {
+				// In a cycle: take its first message.
+				for p := parentID; p != root; p = ta.parent[p] {
+					parentID = min(parentID, p)
+				}
+				root = min(root, parentID)
+			}
+
+			m := Message{ID: root}
+			if err := ta.tx.Get(&m); err != nil {
+				return fmt.Errorf("get message %d as thread root: %w", root, err)
+			} else if m.Expunged {
+				delete(ta.parent, root)
+				continue
+			}
+			m.ThreadID = m.ID
+			m.ThreadParentIDs = nil
+			m.ThreadMissingLink = true
+			if err := ta.resolve(m); err != nil {
+				return err
+			}
 		}
 	}
-	return nil, exists, nil
+	return nil
+}
+
+// lookupThreadMessage finds the parent of m with messageID, that must have the same
+// base subject (unless m is a DSN). A message without a thread yet (ThreadID 0) is
+// only returned if there is no other. Without any message, nil is returned.
+func lookupThreadMessage(tx *bstore.Tx, m *Message, messageID string) (*Message, error) {
+	q := bstore.QueryTx[Message](tx)
+	q.FilterNonzero(Message{MessageID: messageID})
+	if !m.DSN {
+		q.FilterEqual("SubjectBase", m.SubjectBase)
+	}
+	q.FilterEqual("Expunged", false)
+	q.FilterNotEqual("ID", m.ID)
+	q.SortAsc("ID")
+	var parent *Message
+	err := q.ForEach(func(tm Message) error {
+		if parent == nil || tm.ThreadID != 0 {
+			parent = &tm
+		}
+		if tm.ThreadID != 0 {
+			return bstore.StopForEach
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("message-id %s: %w", messageID, err)
+	}
+	return parent, nil
 }
 
 // lookupThreadMessageSubject looks up a parent/ancestor message for the message

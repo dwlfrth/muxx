@@ -258,7 +258,7 @@ func ParseRecord(s string) (record *Record, isdkim bool, err error) {
 		} else if pk, err := x509.ParsePKIXPublicKey(record.Pubkey); err != nil {
 			xerrorf("%w: %s", errRecordBadPublicKey, err)
 		} else if _, ok := pk.(*rsa.PublicKey); !ok {
-			xerrorf("%w: got %T, need an RSA key", errRecordBadPublicKey, record.PublicKey)
+			xerrorf("%w: got %T, need an RSA key", errRecordBadPublicKey, pk)
 		} else {
 			record.PublicKey = pk
 		}

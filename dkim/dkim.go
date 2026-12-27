@@ -66,6 +66,10 @@ const (
 // its email service and a mailing list.
 const MaxVerify = 10
 
+// Larger RSA keys are refused, as crypto/tls does: the sender publishes the key, and
+// verifying with one of 262144 bits, which fits in a TXT record, takes 1.4s of CPU.
+const maxRSABits = 8192
+
 // Lookup errors.
 var (
 	ErrNoRecord        = errors.New("dkim: no dkim dns record for selector and domain")
@@ -93,6 +97,7 @@ var (
 	ErrTLD                     = errors.New("dkim: signed domain is top-level domain, above organizational domain")
 	ErrPolicy                  = errors.New("dkim: signature rejected by policy")
 	ErrWeakKey                 = errors.New("dkim: key is too weak, need at least 1024 bits for rsa")
+	ErrKeyTooLarge             = errors.New("dkim: key is too large")
 )
 
 // Result is the conclusion of verifying one DKIM-Signature header. An email can
@@ -363,7 +368,13 @@ func Verify(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, smtpu
 		for _, r := range results {
 			var alg string
 			if r.Sig != nil {
-				alg = r.Sig.Algorithm()
+				// The sender chooses the algorithm: a new label value is kept until restart.
+				alg = strings.ToLower(r.Sig.Algorithm())
+				switch alg {
+				case "rsa-sha1", "rsa-sha256", "ed25519-sha256":
+				default:
+					alg = "other"
+				}
 			}
 			status := string(r.Status)
 			MetricVerify.ObserveLabels(duration, alg, status)
@@ -567,6 +578,8 @@ func verifySignatureRecord(r *Record, sig *Sig, hash crypto.Hash, canonHeaderSim
 	} else if rsaKey, ok := r.PublicKey.(*rsa.PublicKey); ok && rsaKey.N.BitLen() < 1024 {
 		// ../rfc/8301:157
 		return StatusPermerror, ErrWeakKey
+	} else if ok && rsaKey.N.BitLen() > maxRSABits {
+		return StatusPermerror, fmt.Errorf("%w: %d bits, maximum is %d", ErrKeyTooLarge, rsaKey.N.BitLen(), maxRSABits)
 	}
 
 	// ../rfc/6376:1541
@@ -634,104 +647,81 @@ func algHash(s string) (crypto.Hash, bool) {
 	return 0, false
 }
 
-// bodyHash calculates the hash over the body.
+// bodyHash calculates the hash over the body, without keeping lines in memory:
+// a body can be one long line, or only empty lines.
 func bodyHash(h hash.Hash, canonSimple bool, body *bufio.Reader) ([]byte, error) {
 	// todo: take l= into account. we don't currently allow it for policy reasons.
 
-	var crlf = []byte("\r\n")
+	w := bufio.NewWriter(h)
 
-	if canonSimple {
-		// ../rfc/6376:864, ensure body ends with exactly one trailing crlf.
-		ncrlf := 0
-		for {
-			buf, err := body.ReadBytes('\n')
-			if len(buf) == 0 && err == io.EOF {
-				break
-			}
-			if err != nil && err != io.EOF {
-				return nil, err
-			}
-			hascrlf := bytes.HasSuffix(buf, crlf)
-			if hascrlf {
-				buf = buf[:len(buf)-2]
-			}
-			if len(buf) > 0 {
-				for ; ncrlf > 0; ncrlf-- {
-					h.Write(crlf)
-				}
-				h.Write(buf)
-			}
-			if hascrlf {
-				ncrlf++
-			}
+	// Read, but only written once more data follows: line endings at the end of the
+	// body and, for relaxed, whitespace at the end of a line are not hashed.
+	var ncrlf int
+	var wsp bool // For relaxed, replacing one or more WSP.
+	var cr bool  // Previous byte was a cr, may be the start of a crlf.
+
+	var nonempty bool
+	write := func(b []byte) {
+		for ; ncrlf > 0; ncrlf-- {
+			w.WriteString("\r\n")
 		}
-		h.Write(crlf)
-	} else {
-		hb := bufio.NewWriter(h)
-
-		// We go through the body line by line, replacing WSP with a single space and removing whitespace at the end of lines.
-		// We stash "empty" lines. If they turn out to be at the end of the file, we must drop them.
-		stash := &bytes.Buffer{}
-		var line bool         // Whether buffer read is for continuation of line.
-		var prev byte         // Previous byte read for line.
-		linesEmpty := true    // Whether stash contains only empty lines and may need to be dropped.
-		var bodynonempty bool // Whether body is non-empty, for adding missing crlf.
-		var hascrlf bool      // Whether current/last line ends with crlf, for adding missing crlf.
-		for {
-			// todo: should not read line at a time, count empty lines. reduces max memory usage. a message with lots of empty lines can cause high memory use.
-			buf, err := body.ReadBytes('\n')
-			if len(buf) == 0 && err == io.EOF {
-				break
-			}
-			if err != nil && err != io.EOF {
-				return nil, err
-			}
-			bodynonempty = true
-
-			hascrlf = bytes.HasSuffix(buf, crlf)
-			if hascrlf {
-				buf = buf[:len(buf)-2]
-
-				// ../rfc/6376:893, "ignore all whitespace at the end of lines".
-				// todo: what is "whitespace"? it isn't WSP (space and tab), the next line mentions WSP explicitly for another rule. should we drop trailing \r, \n, \v, more?
-				buf = bytes.TrimRight(buf, " \t")
-			}
-
-			// Replace one or more WSP to a single SP.
-			for i, c := range buf {
-				wsp := c == ' ' || c == '\t'
-				if (i >= 0 || line) && wsp {
-					if prev == ' ' {
-						continue
-					}
-					prev = ' '
-					c = ' '
-				} else {
-					prev = c
-				}
-				if !wsp {
-					linesEmpty = false
-				}
-				stash.WriteByte(c)
-			}
-			if hascrlf {
-				stash.Write(crlf)
-			}
-			line = !hascrlf
-			if !linesEmpty {
-				hb.Write(stash.Bytes())
-				stash.Reset()
-				linesEmpty = true
-			}
+		if wsp {
+			w.WriteByte(' ')
+			wsp = false
 		}
-		// ../rfc/6376:886
-		// Only for non-empty bodies without trailing crlf do we add the missing crlf.
-		if bodynonempty && !hascrlf {
-			hb.Write(crlf)
-		}
-
-		hb.Flush()
+		w.Write(b)
+		nonempty = true
 	}
+	isWSP := func(c byte) bool {
+		return !canonSimple && (c == ' ' || c == '\t')
+	}
+	buf := make([]byte, 8*1024)
+	for {
+		n, err := body.Read(buf)
+		for b := buf[:n]; len(b) > 0; {
+			if cr {
+				cr = false
+				if b[0] == '\n' {
+					// ../rfc/6376:893, "ignore all whitespace at the end of lines".
+					wsp = false
+					ncrlf++
+					b = b[1:]
+					continue
+				}
+				write([]byte("\r"))
+			}
+			if b[0] == '\r' {
+				cr = true
+				b = b[1:]
+				continue
+			}
+			if isWSP(b[0]) {
+				wsp = true
+				b = b[1:]
+				continue
+			}
+			i := 1
+			for i < len(b) && b[i] != '\r' && !isWSP(b[i]) {
+				i++
+			}
+			write(b[:i])
+			b = b[i:]
+		}
+		if err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+	}
+	if cr {
+		write([]byte("\r"))
+	}
+	// Simple always ends with exactly one crlf, ../rfc/6376:864. Relaxed only for a
+	// non-empty body, ../rfc/6376:886.
+	if canonSimple || nonempty {
+		w.WriteString("\r\n")
+	}
+	w.Flush() // Writing to a hash does not fail.
 	return h.Sum(nil), nil
 }
 

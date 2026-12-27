@@ -13,12 +13,9 @@ import (
 	golog "log"
 	"log/slog"
 	"math/big"
-	"net"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"runtime"
-	"syscall"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -131,19 +128,7 @@ during those commands instead of during "data".
 		loadLoglevel(log, fallbackLevel)
 	}
 
-	// Initialize receivedid.
-	recvidbuf, err := os.ReadFile(filepath.Join(dir, "receivedid.key"))
-	if err == nil && len(recvidbuf) != 16+8 {
-		err = fmt.Errorf("bad length %d, need 16+8", len(recvidbuf))
-	}
-	if err != nil {
-		log.Errorx("reading receivedid.key", err)
-		recvidbuf = make([]byte, 16+8)
-		cryptorand.Read(recvidbuf)
-	}
-	if err := mox.ReceivedIDInit(recvidbuf[:16], recvidbuf[16:]); err != nil {
-		log.Fatalx("init receivedid", err)
-	}
+	receivedIDInit(log, filepath.Join(dir, "receivedid.key"))
 
 	// Make smtp server accept all email and deliver to account "mox".
 	smtpserver.Localserve = true
@@ -188,8 +173,8 @@ during those commands instead of during "data".
 	golog.Print(" http://localhost:1080/account/                  - account http (without tls)")
 	golog.Print("https://localhost:1443/webmail/                  - webmail https (email mox@localhost, password moxmoxmox)")
 	golog.Print(" http://localhost:1080/webmail/                  - webmail http (without tls)")
-	golog.Print("https://localhost:1443/webapi/                   - webmail https (email mox@localhost, password moxmoxmox)")
-	golog.Print(" http://localhost:1080/webapi/                   - webmail http (without tls)")
+	golog.Print("https://localhost:1443/webapi/                   - web api https (email mox@localhost, password moxmoxmox)")
+	golog.Print(" http://localhost:1080/webapi/                   - web api http (without tls)")
 	golog.Print("https://localhost:1443/admin/                    - admin https (password moxadmin)")
 	golog.Print(" http://localhost:1080/admin/                    - admin http (without tls)")
 	golog.Print("")
@@ -200,47 +185,25 @@ during those commands instead of during "data".
 		golog.Printf("serving from newly created config dir %s/", dir)
 	}
 
-	ctlpath := mox.DataDirPath("ctl")
-	_ = os.Remove(ctlpath)
-	ctl, err := net.Listen("unix", ctlpath)
-	if err != nil {
-		log.Fatalx("listen on ctl unix domain socket", err)
-	}
-	go func() {
-		for {
-			conn, err := ctl.Accept()
-			if err != nil {
-				log.Printx("accept for ctl", err)
-				continue
-			}
-			cid := mox.Cid()
-			ctx := context.WithValue(mox.Context, mlog.CidKey, cid)
-			go servectl(ctx, cid, log.WithCid(cid), conn, func() { shutdown(log) })
-		}
-	}()
-
-	// Graceful shutdown.
-	sigc := make(chan os.Signal, 1)
-	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
-	sig := <-sigc
-	log.Print("shutting down, waiting max 3s for existing connections", slog.Any("signal", sig))
-	shutdown(log)
-	if num, ok := sig.(syscall.Signal); ok {
-		os.Exit(int(num))
-	} else {
-		os.Exit(1)
-	}
+	listenCtl(log)
+	waitShutdown(log)
 }
 
 func writeLocalConfig(log mlog.Log, dir, ip string) (rerr error) {
+	// On an error, we only remove a directory we created: with -initonly, it can be an
+	// existing one, with other files.
+	os.MkdirAll(filepath.Dir(dir), 0770)
+	created := os.Mkdir(dir, 0770) == nil
+
+	type localError struct{ err error }
 	defer func() {
 		x := recover()
-		if x != nil {
-			if err, ok := x.(error); ok {
-				rerr = err
-			}
+		if e, ok := x.(localError); ok {
+			rerr = e.err
+		} else if x != nil {
+			panic(x)
 		}
-		if rerr != nil {
+		if rerr != nil && created {
 			err := os.RemoveAll(dir)
 			log.Check(err, "removing config directory", slog.String("dir", dir))
 		}
@@ -248,11 +211,9 @@ func writeLocalConfig(log mlog.Log, dir, ip string) (rerr error) {
 
 	xcheck := func(err error, msg string) {
 		if err != nil {
-			panic(fmt.Errorf("%s: %s", msg, err))
+			panic(localError{fmt.Errorf("%s: %s", msg, err)})
 		}
 	}
-
-	os.MkdirAll(dir, 0770)
 
 	// Generate key and self-signed certificate for use with TLS.
 	privKey, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
@@ -464,12 +425,6 @@ func writeLocalConfig(log mlog.Log, dir, ip string) (rerr error) {
 	err = os.WriteFile(filepath.Join(dir, "domains.conf"), domainsconfBuf.Bytes(), 0660)
 	xcheck(err, "writing domains.conf")
 
-	// Write receivedid.key.
-	recvidbuf := make([]byte, 16+8)
-	cryptorand.Read(recvidbuf)
-	err = os.WriteFile(filepath.Join(dir, "receivedid.key"), recvidbuf, 0660)
-	xcheck(err, "writing receivedid.key")
-
 	// Load config, so we can access the account.
 	err = localLoadConfig(log, dir)
 	xcheck(err, "loading config")
@@ -499,7 +454,7 @@ func loadLoglevel(log mlog.Log, fallback string) {
 		mox.Conf.Log[""] = level
 		mlog.SetConfig(mox.Conf.Log)
 	} else {
-		log.Fatal("unknown loglevel", slog.String("loglevel", loglevel))
+		log.Fatal("unknown loglevel", slog.String("loglevel", ll))
 	}
 }
 

@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/mjl-/bstore"
 
+	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/smtp"
 )
 
@@ -51,8 +53,6 @@ func ParseTLSPublicKeyCert(certDER []byte) (TLSPublicKey, error) {
 		name = fmt.Sprintf("serial %x", cert.SerialNumber.Bytes())
 	}
 
-	buf := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
-	fp := base64.RawURLEncoding.EncodeToString(buf[:])
 	var typ string
 	switch k := cert.PublicKey.(type) {
 	case *rsa.PublicKey:
@@ -69,7 +69,7 @@ func ParseTLSPublicKeyCert(certDER []byte) (TLSPublicKey, error) {
 		return TLSPublicKey{}, fmt.Errorf("public key type %T not implemented", cert.PublicKey)
 	}
 
-	return TLSPublicKey{Fingerprint: fp, Type: typ, Name: name, CertDER: certDER}, nil
+	return TLSPublicKey{Fingerprint: tlsPublicKeyFingerprint(cert), Type: typ, Name: name, CertDER: certDER}, nil
 }
 
 // TLSPublicKeyList returns tls public keys. If accountOpt is empty, keys for all
@@ -90,6 +90,46 @@ func TLSPublicKeyGet(ctx context.Context, fingerprint string) (TLSPublicKey, err
 	return pubKey, err
 }
 
+func tlsPublicKeyFingerprint(cert *x509.Certificate) string {
+	buf := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return base64.RawURLEncoding.EncodeToString(buf[:])
+}
+
+// OpenTLSPublicKey opens the account that the public key of a TLS client
+// certificate logs in to, and fills in la. Only call it after the TLS handshake:
+// before, the client has not proven it has the private key.
+//
+// An account with its login disabled is only opened if disabledOK returns true for
+// the key: the caller must then check for it when the login is used.
+func OpenTLSPublicKey(log mlog.Log, cert *x509.Certificate, disabledOK func(TLSPublicKey) bool, la *LoginAttempt) (*Account, TLSPublicKey, error) {
+	fp := tlsPublicKeyFingerprint(cert)
+	la.TLSPubKeyFingerprint = fp
+	pubKey, err := TLSPublicKeyGet(context.TODO(), fp)
+	if err != nil {
+		if err == bstore.ErrAbsent {
+			la.Result = AuthBadCredentials
+		}
+		return nil, pubKey, fmt.Errorf("looking up tls public key with fingerprint %s, subject %q, issuer %q: %w", fp, cert.Subject, cert.Issuer, err)
+	}
+	la.LoginAddress = pubKey.LoginAddress
+
+	acc, accName, _, err := OpenEmail(log, pubKey.LoginAddress, !disabledOK(pubKey))
+	la.AccountName = accName
+	if err != nil {
+		if errors.Is(err, ErrLoginDisabled) {
+			la.Result = AuthLoginDisabled
+		}
+		return nil, pubKey, fmt.Errorf("opening account for address %s for public key %s: %w", pubKey.LoginAddress, fp, err)
+	}
+	if acc.Name != pubKey.Account {
+		err := fmt.Errorf("tls client public key %s is for account %s, but email address %s is for account %s", fp, pubKey.Account, pubKey.LoginAddress, acc.Name)
+		log.Check(acc.Close(), "close account")
+		return nil, pubKey, err
+	}
+	la.Result = AuthSuccess
+	return acc, pubKey, nil
+}
+
 // TLSPublicKeyAdd adds a new tls public key.
 //
 // Caller is responsible for checking the account and email address are valid.
@@ -97,8 +137,23 @@ func TLSPublicKeyAdd(ctx context.Context, pubKey *TLSPublicKey) error {
 	if err := checkTLSPublicKeyAddress(pubKey.LoginAddress); err != nil {
 		return err
 	}
-	return AuthDB.Insert(ctx, pubKey)
+	return AuthDB.Write(ctx, func(tx *bstore.Tx) error {
+		// Keys of all accounts share the database, and there was no limit.
+		n, err := bstore.QueryTx[TLSPublicKey](tx).FilterNonzero(TLSPublicKey{Account: pubKey.Account}).Count()
+		if err != nil {
+			return err
+		} else if n >= TLSPublicKeysMax {
+			return fmt.Errorf("%w: at most %d tls public keys per account", ErrTLSPublicKeyLimit, TLSPublicKeysMax)
+		}
+		return tx.Insert(pubKey)
+	})
 }
+
+// TLSPublicKeysMax is the maximum number of TLS public keys per account.
+const TLSPublicKeysMax = 100
+
+// ErrTLSPublicKeyLimit is returned by TLSPublicKeyAdd past TLSPublicKeysMax.
+var ErrTLSPublicKeyLimit = errors.New("tls public key limit")
 
 // TLSPublicKeyUpdate updates an existing tls public key.
 //

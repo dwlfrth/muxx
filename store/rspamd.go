@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/textproto"
 	"os"
+	"strings"
 
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/mlog"
@@ -105,7 +106,7 @@ func RspamdUser(addr smtp.Address) string {
 // Delivered-To header we add at delivery, as used for the check. Empty if absent,
 // e.g. for imported messages, so rspamd falls back to its own choice.
 func rspamdDeliveredTo(msgPrefix []byte) string {
-	h, err := textproto.NewReader(bufio.NewReader(bytes.NewReader(append(msgPrefix, "\r\n"...)))).ReadMIMEHeader()
+	h, err := textproto.NewReader(bufio.NewReader(io.MultiReader(bytes.NewReader(msgPrefix), strings.NewReader("\r\n")))).ReadMIMEHeader()
 	if err != nil && len(h) == 0 {
 		return ""
 	}

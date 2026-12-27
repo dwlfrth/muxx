@@ -150,6 +150,14 @@ func TestRefresh(t *testing.T) {
 		}
 	})
 
+	// The text of a refreshed policy is stored too, TLS reports include it.
+	pr := PolicyRecord{Domain: "policyok.mox.example"}
+	err = DB.Get(ctxbg, &pr)
+	tcheckf(t, err, "get refreshed policy")
+	if exp := "version: STSv1\nmode: enforce\nmx: mx.mox.example.com\nmax_age: 3600\n"; pr.PolicyText != exp {
+		t.Fatalf("got policy text %q, expected %q", pr.PolicyText, exp)
+	}
+
 	// Should not do any more refreshes and return immediately.
 	q := bstore.QueryDB[PolicyRecord](ctxbg, DB)
 	q.FilterNonzero(PolicyRecord{Domain: "policybad.mox.example"})

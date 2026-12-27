@@ -4,6 +4,7 @@ package smtpserver
 // todo: test delivering a message to multiple recipients, and with some of them failing.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -349,6 +350,42 @@ func checkEvaluationCount(t *testing.T, n int) []dmarcdb.Evaluation {
 }
 
 // Test submission from authenticated user.
+// TestSubmissionAuthLimitOpenConnection checks that a connection opened before its
+// address passed the limit of failed logins is closed at its next AUTH: the limit
+// was only checked when connections opened, so open ones kept guessing passwords.
+func TestSubmissionAuthLimitOpenConnection(t *testing.T) {
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), dns.MockResolver{})
+	defer ts.close()
+	ts.submission = true
+	ts.runRaw(func(conn net.Conn) {
+		br := bufio.NewReader(conn)
+		readReply := func() string {
+			t.Helper()
+			var last string
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return "(closed: " + err.Error() + ")"
+				}
+				last = line
+				if len(line) < 4 || line[3] != '-' {
+					return strings.TrimSpace(last)
+				}
+			}
+		}
+		readReply() // Greeting.
+		fmt.Fprintf(conn, "EHLO localhost\r\n")
+		readReply()
+		for mox.LimiterFailedAuth.Add(net.ParseIP("127.0.0.10"), time.Now(), 1) {
+		}
+		fmt.Fprintf(conn, "AUTH PLAIN %s\r\n", base64.StdEncoding.EncodeToString([]byte("\x00mjl@mox.example\x00test1234")))
+		if reply := readReply(); !strings.HasPrefix(reply, "421 ") {
+			t.Fatalf("AUTH after the address passed the limit of failed logins: got %q, expected 421", reply)
+		}
+		conn.Close()
+	})
+}
+
 func TestSubmission(t *testing.T) {
 	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), dns.MockResolver{})
 	defer ts.close()
@@ -517,6 +554,23 @@ func TestSubmission(t *testing.T) {
 	})
 	ts.auth = nil
 
+	// A key of an account with a disabled login is refused, also if IMAP would only
+	// check that when authenticating: messages could be submitted.
+	tlspubkey.Account = "disabled"
+	tlspubkey.LoginAddress = "disabled@mox.example"
+	tlspubkey.NoIMAPPreauth = true
+	err = store.TLSPublicKeyAdd(ctxbg, &tlspubkey)
+	tcheck(t, err, "add tls public key")
+	ts.runRaw(func(conn net.Conn) {
+		defer conn.Close()
+		buf := make([]byte, 100)
+		n, err := conn.Read(buf)
+		tcheck(t, err, "read response")
+		if exp := "525 5.7.13 login disabled for account\r\n"; string(buf[:n]) != exp {
+			t.Fatalf("got %q for key of disabled account, expected %q", buf[:n], exp)
+		}
+	})
+
 	// Unknown client certificate should fail the connection.
 	serverConn, clientConn := net.Pipe()
 	serverdone := make(chan struct{})
@@ -540,16 +594,10 @@ func TestSubmission(t *testing.T) {
 		clientCert1,
 	}
 	clientConn = tls.Client(clientConn, ts.clientConfig)
-	// note: It's not enough to do a handshake and check if that was successful. If the
-	// client cert is not acceptable, we only learn after the handshake, when the first
-	// data messages are exchanged.
-	buf := make([]byte, 100)
-	_, err = clientConn.Read(buf)
-	if err == nil {
-		t.Fatalf("tls handshake with unknown client certificate succeeded")
-	}
-	if alert, ok := mox.AsTLSAlert(err); !ok || alert != 42 {
-		t.Fatalf("got err %#v, expected tls 'bad certificate' alert", err)
+	buf, err := io.ReadAll(clientConn)
+	tcheck(t, err, "read response")
+	if exp := "535 5.7.8 tls client certificate not accepted\r\n"; string(buf) != exp {
+		t.Fatalf("got %q for unknown client certificate, expected %q", buf, exp)
 	}
 }
 

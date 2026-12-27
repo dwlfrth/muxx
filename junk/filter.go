@@ -19,6 +19,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -27,11 +28,9 @@ import (
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/moxvar"
-	"slices"
 )
 
 var (
-	// errBadContentType = errors.New("bad content-type") // sure sign of spam, todo: use this error
 	errClosed = errors.New("filter is closed")
 )
 
@@ -179,7 +178,7 @@ func NewFilter(ctx context.Context, log mlog.Log, params Params, dbPath, bloomPa
 	if err != nil {
 		return nil, fmt.Errorf("creating bloom file: %w", err)
 	}
-	if err := bf.Truncate(4 * 1024 * 1024); err != nil {
+	if err := bf.Truncate(int64(bloomSizeBytes)); err != nil {
 		xerr := bf.Close()
 		log.Check(xerr, "closing bloom filter file after truncate error")
 		xerr = os.Remove(bloomPath)
@@ -276,7 +275,6 @@ func (f *Filter) Save() error {
 	slices.Sort(words)
 
 	f.log.Debug("inserting words in junkfilter db", slog.Any("words", len(f.changed)))
-	// start := time.Now()
 	if f.isNew {
 		if err := f.db.HintAppend(true, Wordscore{}); err != nil {
 			f.log.Errorx("hint appendonly", err)
@@ -332,7 +330,6 @@ func (f *Filter) Save() error {
 	f.changed = map[string]word{}
 	f.modified = false
 	f.isNew = false
-	// f.log.Info("wrote filter to db", slog.Any("duration", time.Since(start)))
 	return nil
 }
 
@@ -512,7 +509,8 @@ type Result struct {
 	Hams, Spams []WordScore
 }
 
-// ClassifyMessagePath is a convenience wrapper for calling ClassifyMessage on a file.
+// ClassifyMessagePath is a convenience wrapper for calling ClassifyMessageReader on a
+// file.
 func (f *Filter) ClassifyMessagePath(ctx context.Context, path string) (Result, error) {
 	if f.closed {
 		return Result{}, errClosed
@@ -533,6 +531,8 @@ func (f *Filter) ClassifyMessagePath(ctx context.Context, path string) (Result, 
 	return f.ClassifyMessageReader(ctx, mf, fi.Size())
 }
 
+// ClassifyMessageReader returns the spam probability of a message, along with the
+// ham and spam words and their scores used.
 func (f *Filter) ClassifyMessageReader(ctx context.Context, mf io.ReaderAt, size int64) (Result, error) {
 	words, err := MessageWords(f.log, f.Params, f.bloomPath, mf, size)
 	if errors.Is(err, message.ErrBadContentType) {
@@ -546,17 +546,6 @@ func (f *Filter) ClassifyMessageReader(ctx context.Context, mf io.ReaderAt, size
 // SureSpam is the result for a message with an invalid Content-Type header, a
 // sure sign of spam.
 var SureSpam = Result{Probability: 1, Significant: true}
-
-// ClassifyMessage parses the mail message in r and returns the spam probability
-// (between 0 and 1), along with the tokenized words found in the message, and the
-// ham and spam words and their scores used.
-func (f *Filter) ClassifyMessage(ctx context.Context, m message.Part) (Result, error) {
-	words, err := f.ParseMessage(m)
-	if err != nil {
-		return Result{}, err
-	}
-	return f.ClassifyWords(ctx, words)
-}
 
 // Train adds the words of a single message to the filter.
 func (f *Filter) Train(ctx context.Context, ham bool, words map[string]struct{}) error {
@@ -693,7 +682,6 @@ func (f *Filter) TrainDir(dir string, files []string, ham bool) (n, malformed ui
 		p := filepath.Join(dir, name)
 		valid, words, err := f.tokenizeMail(p)
 		if err != nil {
-			// f.log.Infox("tokenizing mail", err, slog.Any("path", p))
 			malformed++
 			continue
 		}

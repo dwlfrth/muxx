@@ -40,7 +40,7 @@ func deliverLocalserve(ctx context.Context, log mlog.Log, msgs []*Msg, backoff t
 	conn, err := d.DialContext(dialctx, "tcp", addr)
 	dialcancel()
 	if err != nil {
-		failMsgsDB(log, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
+		failMsgs(log, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
 		return
 	}
 	defer func() {
@@ -56,7 +56,7 @@ func deliverLocalserve(ctx context.Context, log mlog.Log, msgs []*Msg, backoff t
 	client, err := smtpclient.New(clientctx, log.Logger, conn, smtpclient.TLSOpportunistic, false, localhost, localhost, smtpclient.Opts{})
 	clientcancel()
 	if err != nil {
-		failMsgsDB(log, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
+		failMsgs(log, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
 		return
 	}
 	conn = nil // Will be closed when closing client.
@@ -77,7 +77,7 @@ func deliverLocalserve(ctx context.Context, log mlog.Log, msgs []*Msg, backoff t
 		if err != nil {
 			log.Errorx("opening message for delivery", err, slog.String("remote", addr), slog.String("path", p))
 			err = fmt.Errorf("opening message file: %v", err)
-			failMsgsDB(log, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
+			failMsgs(log, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
 			return
 		}
 		msgr = store.FileMsgReader(m0.MsgPrefix, f)

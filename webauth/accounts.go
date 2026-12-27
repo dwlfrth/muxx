@@ -3,6 +3,7 @@ package webauth
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
@@ -46,8 +47,8 @@ func (accountSessionAuth) login(ctx context.Context, log mlog.Log, username, pas
 	return true, false, accName, nil
 }
 
-func (accountSessionAuth) add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error) {
-	return store.SessionAdd(ctx, log, accountName, loginAddress, viaOIDC)
+func (accountSessionAuth) add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool, checked time.Time) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error) {
+	return store.SessionAdd(ctx, log, accountName, loginAddress, viaOIDC, checked)
 }
 
 func (accountSessionAuth) use(ctx context.Context, log mlog.Log, accountName string, sessionToken store.SessionToken, csrfToken store.CSRFToken) (loginAddress string, rerr error) {

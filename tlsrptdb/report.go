@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -91,8 +92,9 @@ const (
 // ignored without causing an error, unless no known domain was found in the report
 // at all.
 //
-// Prometheus metrics are updated only for configured domains.
-func AddReport(ctx context.Context, log mlog.Log, verifiedFromDomain dns.Domain, mailFrom string, hostReport bool, r *tlsrpt.Report) error {
+// Prometheus metrics are updated only for configured domains, once the report is
+// stored.
+func AddReport(ctx context.Context, log mlog.Log, verifiedFromDomain dns.Domain, mailFrom string, r *tlsrpt.Report) error {
 	if len(r.Policies) == 0 {
 		return fmt.Errorf("no policies in report")
 	}
@@ -112,9 +114,30 @@ func AddReport(ctx context.Context, log mlog.Log, verifiedFromDomain dns.Domain,
 		return err
 	}
 
+	// The whole report is stored for each of our domains in it, once.
+	var domains []dns.Domain
+	var known []tlsrpt.Result // Policies for our domains, for metrics.
+	for _, p := range r.Policies {
+		d, err := dns.ParseDomain(p.Policy.Domain)
+		if err != nil {
+			return fmt.Errorf("invalid domain %q in tls report: %v", p.Policy.Domain, err)
+		}
+
+		if _, ok := mox.Conf.Domain(d); !ok && d != mox.Conf.Static.HostnameDomain {
+			log.Info("unknown host/recipient policy domain in tls report, not storing", slog.Any("domain", d), slog.String("mailfrom", mailFrom))
+			continue
+		}
+		known = append(known, p)
+		if !slices.Contains(domains, d) {
+			domains = append(domains, d)
+		}
+	}
+	if len(domains) == 0 {
+		return fmt.Errorf("no domains in report recognized")
+	}
+
 	org := publicsuffix.Lookup(ctx, log.Logger, verifiedFromDomain).Name()
-	var inserted int
-	return ReportDB.Write(ctx, func(tx *bstore.Tx) error {
+	err = ReportDB.Write(ctx, func(tx *bstore.Tx) error {
 		q := bstore.QueryTx[Record](tx)
 		q.FilterNonzero(Record{FromOrgDomain: org})
 		q.FilterGreater("Added", time.Now().Add(-24*time.Hour))
@@ -123,53 +146,35 @@ func AddReport(ctx context.Context, log mlog.Log, verifiedFromDomain dns.Domain,
 		} else if n >= maxReportsPerDay {
 			return fmt.Errorf("%w: more than %d reports from %s in past day", ErrReportLimit, maxReportsPerDay, org)
 		}
-		// The whole report is stored for each of our domains in it, once.
-		stored := map[dns.Domain]bool{}
-		for _, p := range r.Policies {
-			pp := p.Policy
-
-			d, err := dns.ParseDomain(pp.Domain)
-			if err != nil {
-				return fmt.Errorf("invalid domain %v in tls report: %v", d, err)
-			}
-
-			if _, ok := mox.Conf.Domain(d); !ok && d != mox.Conf.Static.HostnameDomain {
-				log.Info("unknown host/recipient policy domain in tls report, not storing", slog.Any("domain", d), slog.String("mailfrom", mailFrom))
-				continue
-			}
-
-			// Counts come from the sender: a negative one would make the counter panic.
-			if n := p.Summary.TotalSuccessfulSessionCount; n > 0 {
-				metricSession.WithLabelValues("success").Add(float64(n))
-			}
-			for _, f := range p.FailureDetails {
-				var result string
-				if _, ok := knownResultTypes[f.ResultType]; ok {
-					result = string(f.ResultType)
-				} else {
-					result = "other"
-				}
-				if f.FailedSessionCount > 0 {
-					metricSession.WithLabelValues(result).Add(float64(f.FailedSessionCount))
-				}
-			}
-
-			if stored[d] {
-				continue
-			}
-			stored[d] = true
+		for _, d := range domains {
 			record := Record{Domain: d.Name(), FromDomain: verifiedFromDomain.Name(), FromOrgDomain: org, MailFrom: mailFrom, HostReport: d == mox.Conf.Static.HostnameDomain, Report: *r}
 			if err := tx.Insert(&record); err != nil {
 				return fmt.Errorf("inserting report for domain: %w", err)
 			}
-			inserted++
-		}
-		if inserted == 0 {
-			return fmt.Errorf("no domains in report recognized")
 		}
 		// Counted once per domain the report is stored for.
-		return reportday.Add(tx, inserted, maxRecordsPerDay, int64(inserted)*size, ErrReportLimit)
+		return reportday.Add(tx, len(domains), maxRecordsPerDay, int64(len(domains))*size, ErrReportLimit)
 	})
+	if err != nil {
+		return err
+	}
+
+	for _, p := range known {
+		// Counts come from the sender: a negative one would make the counter panic.
+		if n := p.Summary.TotalSuccessfulSessionCount; n > 0 {
+			metricSession.WithLabelValues("success").Add(float64(n))
+		}
+		for _, f := range p.FailureDetails {
+			result := "other"
+			if _, ok := knownResultTypes[f.ResultType]; ok {
+				result = string(f.ResultType)
+			}
+			if f.FailedSessionCount > 0 {
+				metricSession.WithLabelValues(result).Add(float64(f.FailedSessionCount))
+			}
+		}
+	}
+	return nil
 }
 
 // Records returns all TLS reports in the database.
@@ -184,10 +189,11 @@ func RecordID(ctx context.Context, id int64) (Record, error) {
 	return e, err
 }
 
-// RecordsPeriodPolicyDomain returns the reports overlapping start and end, for the
-// given policy domain. If policy domain is empty, records for all domains are
-// returned.
-func RecordsPeriodDomain(ctx context.Context, start, end time.Time, policyDomain dns.Domain) ([]Record, error) {
+// RecordsPeriodDomain calls fn for each report starting or ending between start and
+// end, most recently added first, for the given policy domain, or all domains if
+// zero. It stops without error when fn returns bstore.StopForEach. Reports are not
+// returned as a list: a month of them can take gigabytes of memory.
+func RecordsPeriodDomain(ctx context.Context, start, end time.Time, policyDomain dns.Domain, fn func(r Record) error) error {
 	q := bstore.QueryDB[Record](ctx, ReportDB)
 	var zerodom dns.Domain
 	if policyDomain != zerodom {
@@ -197,5 +203,6 @@ func RecordsPeriodDomain(ctx context.Context, start, end time.Time, policyDomain
 		dr := r.Report.DateRange
 		return !dr.Start.Before(start) && dr.Start.Before(end) || dr.End.After(start) && !dr.End.After(end)
 	})
-	return q.List()
+	q.SortDesc("ID")
+	return q.ForEach(fn)
 }

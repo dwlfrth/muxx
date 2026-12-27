@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -52,25 +53,21 @@ import (
 	"github.com/dwlfrth/muxx/dane"
 	"github.com/dwlfrth/muxx/dkim"
 	"github.com/dwlfrth/muxx/dmarc"
-	"github.com/dwlfrth/muxx/dmarcdb"
 	"github.com/dwlfrth/muxx/dmarcrpt"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/dnsbl"
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxio"
 	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/mtasts"
 	"github.com/dwlfrth/muxx/publicsuffix"
-	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/rdap"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/smtpclient"
 	"github.com/dwlfrth/muxx/spf"
 	"github.com/dwlfrth/muxx/store"
 	"github.com/dwlfrth/muxx/tlsrpt"
-	"github.com/dwlfrth/muxx/tlsrptdb"
 	"github.com/dwlfrth/muxx/webadmin"
 	"github.com/dwlfrth/muxx/webapi"
 )
@@ -213,16 +210,12 @@ var commands = []struct {
 	{"helpall", cmdHelpall},
 	{"junk analyze", cmdJunkAnalyze},
 	{"junk check", cmdJunkCheck},
-	{"junk play", cmdJunkPlay},
 	{"junk test", cmdJunkTest},
 	{"junk train", cmdJunkTrain},
-	{"dmarcdb addreport", cmdDMARCDBAddReport},
-	{"tlsrptdb addreport", cmdTLSRPTDBAddReport},
 	{"gentestdata", cmdGentestdata},
 	{"ximport maildir", cmdXImportMaildir},
 	{"ximport mbox", cmdXImportMbox},
 	{"openaccounts", cmdOpenaccounts},
-	{"queuefillretired", cmdQueueFillRetired},
 }
 
 var cmds []cmd
@@ -431,16 +424,17 @@ var pedantic bool
 // loglevels from the config file and it does not load files like TLS keys/certs.
 func mustLoadConfig() {
 	mox.MustLoadConfig(false, false)
-	ll := loglevel
-	if ll == "" {
-		ll = "info"
+	xsetFlags()
+}
+
+// xsetFlags applies the -loglevel and -pedantic flags.
+func xsetFlags() {
+	level, ok := mlog.Levels[cmp.Or(loglevel, "info")]
+	if !ok {
+		log.Fatalf("unknown loglevel %q", loglevel)
 	}
-	if level, ok := mlog.Levels[ll]; ok {
-		mox.Conf.Log[""] = level
-		mlog.SetConfig(mox.Conf.Log)
-	} else {
-		log.Fatal("unknown loglevel", slog.String("loglevel", loglevel))
-	}
+	mox.Conf.Log[""] = level
+	mlog.SetConfig(mox.Conf.Log)
 	if pedantic {
 		mox.SetPedantic(true)
 	}
@@ -500,22 +494,8 @@ func main() {
 	}
 	defer profile(cpuprofile, memprofile)()
 
-	if pedantic {
-		mox.SetPedantic(true)
-	}
-
 	mox.ConfigDynamicPath = filepath.Join(filepath.Dir(mox.ConfigStaticPath), "domains.conf")
-	ll := loglevel
-	if ll == "" {
-		ll = "info"
-	}
-	if level, ok := mlog.Levels[ll]; ok {
-		mox.Conf.Log[""] = level
-		mlog.SetConfig(mox.Conf.Log)
-		// note: SetConfig may be called again when subcommands loads config.
-	} else {
-		log.Fatalf("unknown loglevel %q", loglevel)
-	}
+	xsetFlags() // Again when commands load the config.
 
 	var partial []cmd
 next:
@@ -591,11 +571,9 @@ func printClientConfig(d dns.Domain) {
 		fmt.Printf("%-20s %-30s %5d %-15s %s\n", e.Protocol, e.Host, e.Port, e.Listener, e.Note)
 	}
 	fmt.Printf(`
-To prevent authentication mechanism downgrade attempts that may result in
-clients sending plain text passwords to a MitM, clients should always be
-explicitly configured with the most secure authentication mechanism supported,
-the first of: SCRAM-SHA-256-PLUS, SCRAM-SHA-1-PLUS, SCRAM-SHA-256, SCRAM-SHA-1,
-CRAM-MD5.
+Passwords are only protected by TLS: configure clients to require it, and to
+verify the certificate. If the client asks for an authentication mechanism,
+choose PLAIN, also called "normal password".
 `)
 }
 
@@ -621,7 +599,6 @@ are printed.
 		os.Exit(1)
 	} else if len(errs) == 1 {
 		log.Fatalf("%s", errs[0])
-		os.Exit(1)
 	}
 	fmt.Println("config OK")
 }
@@ -727,16 +704,12 @@ the domain, but allowing further configuration of the domain.
 
 func ctlcmdConfigDomainAdd(ctl *ctl, disabled bool, domain dns.Domain, account string, localpart smtp.Localpart) {
 	ctl.xwrite("domainadd")
-	if disabled {
-		ctl.xwrite("true")
-	} else {
-		ctl.xwrite("false")
-	}
+	ctl.xwrite(fmt.Sprintf("%v", disabled))
 	ctl.xwrite(domain.Name())
 	ctl.xwrite(account)
 	ctl.xwrite(string(localpart))
 	ctl.xreadok()
-	fmt.Printf("domain added, remember to add dns records, see:\n\nmox config dnsrecords %s\nmox config dnscheck %s\n", domain.Name(), domain.Name())
+	fmt.Printf(moxvar.Rename("domain added, remember to add dns records, see:\n\nmox config dnsrecords %s\nmox config dnscheck %s\n"), domain.Name(), domain.Name())
 }
 
 func cmdConfigDomainRemove(c *cmd) {
@@ -778,7 +751,7 @@ will be rejected.
 	d := xparseDomain(args[0], "domain")
 	mustLoadConfig()
 	ctlcmdConfigDomainDisabled(xctl(), d, true)
-	fmt.Printf("domain disabled")
+	fmt.Println("domain disabled")
 }
 
 func cmdConfigDomainEnable(c *cmd) {
@@ -795,16 +768,13 @@ Incoming/outgoing messages involving this domain will be accepted again.
 	d := xparseDomain(args[0], "domain")
 	mustLoadConfig()
 	ctlcmdConfigDomainDisabled(xctl(), d, false)
+	fmt.Println("domain enabled")
 }
 
 func ctlcmdConfigDomainDisabled(ctl *ctl, d dns.Domain, disabled bool) {
 	ctl.xwrite("domaindisabled")
 	ctl.xwrite(d.Name())
-	if disabled {
-		ctl.xwrite("true")
-	} else {
-		ctl.xwrite("false")
-	}
+	ctl.xwrite(fmt.Sprintf("%v", disabled))
 	ctl.xreadok()
 }
 
@@ -1076,7 +1046,7 @@ func cmdConfigAccountEnable(c *cmd) {
 	c.params = "$account"
 	c.help = `Enable login again for an account.
 
-Login attempts by the user no long result in an error message.
+Login attempts by the user no longer result in an error message.
 `
 	args := c.Parse()
 	if len(args) != 1 {
@@ -1236,7 +1206,7 @@ The certificate is written to $stem.$timestamp.certificate.pem.
 The private key and certificate are also written to
 $stem.$timestamp.ed25519privatekey-certificate.pem.
 
-The certificate can be added to an account with "mox config account tlspubkey add".
+The certificate can be added to an account with "mox config tlspubkey add".
 
 The combined file can be used with "mox sendmail".
 
@@ -1272,7 +1242,7 @@ error too, for reference.
 	xwriteFile := func(p string, data []byte, what string) {
 		log.Printf("writing %s", p)
 		err = os.WriteFile(p, data, 0600)
-		xcheckf(err, "writing %s file: %v", what, err)
+		xcheckf(err, "writing %s file", what)
 	}
 
 	xwriteFile(prefix+".ed25519privatekey.pkcs8.pem", privKeyBufPEM, "private key")
@@ -1382,26 +1352,7 @@ configured.
 	}
 
 	resolver := dns.StrictResolver{Pkg: "main"}
-	_, result, err := resolver.LookupTXT(context.Background(), d.ASCII+".")
-	if !dns.IsNotFound(err) {
-		xcheckf(err, "looking up record for dnssec-status")
-	}
-
-	var certIssuerDomainName, acmeAccountURI string
-	public := mox.Conf.Static.Listeners["public"]
-	if public.TLS != nil && public.TLS.ACME != "" {
-		acme, ok := mox.Conf.Static.ACME[public.TLS.ACME]
-		if ok && acme.Manager.Manager.Client != nil {
-			certIssuerDomainName = acme.IssuerDomainName
-			acc, err := acme.Manager.Manager.Client.GetReg(context.Background(), "")
-			c.log.Check(err, "get public acme account")
-			if err == nil {
-				acmeAccountURI = acc.URI
-			}
-		}
-	}
-
-	records, err := admin.DomainRecords(domConf, d, result.Authentic, certIssuerDomainName, acmeAccountURI)
+	records, err := admin.DomainRecordsLookup(context.Background(), c.log, resolver, domConf, d)
 	xcheckf(err, "records")
 	fmt.Print(strings.Join(records, "\n") + "\n")
 }
@@ -1521,56 +1472,42 @@ for a domain and create the TLSA DNS records it suggests to enable DANE.
 		return privKey, nil
 	}
 
-	// Either load a private key from file, or if it doesn't exist generate a new
-	// private key.
-	xtryLoadPrivateKey := func(kt autocert.KeyType, p string) any {
-		f, err := os.Open(p)
-		if err != nil && errors.Is(err, fs.ErrNotExist) {
-			switch kt {
-			case autocert.KeyRSA2048:
-				privKey, err := rsa.GenerateKey(cryptorand.Reader, 2048)
-				xcheckf(err, "generating new 2048-bit rsa private key")
-				return privKey
-			case autocert.KeyECDSAP256:
-				privKey, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
-				xcheckf(err, "generating new ecdsa p-256 private key")
-				return privKey
-			}
-			log.Fatalf("unexpected keytype %v", kt)
-			return nil
-		}
-		xcheckf(err, "%s: open acme key and certificate file", p)
-
-		// Load private key from file. autocert stores a PEM file that starts with a
-		// private key, followed by certificate(s). So we can just read it and should find
-		// the private key we are looking for.
-		privKey, err := loadPrivateKey(f)
-		if xerr := f.Close(); xerr != nil {
-			log.Printf("closing private key file: %v", xerr)
-		}
-		xcheckf(err, "parsing private key from acme key and certificate file")
-
+	keyType := func(privKey any) (autocert.KeyType, bool) {
 		switch k := privKey.(type) {
 		case *rsa.PrivateKey:
-			if k.N.BitLen() == 2048 {
-				return privKey
-			}
-			log.Printf("warning: rsa private key in %s has %d bits, skipping and generating new 2048-bit rsa private key", p, k.N.BitLen())
-			privKey, err := rsa.GenerateKey(cryptorand.Reader, 2048)
-			xcheckf(err, "generating new 2048-bit rsa private key")
-			return privKey
+			return autocert.KeyRSA2048, k.N.BitLen() == 2048
 		case *ecdsa.PrivateKey:
-			if k.Curve == elliptic.P256() {
+			return autocert.KeyECDSAP256, k.Curve == elliptic.P256()
+		}
+		return 0, false
+	}
+
+	// Load a private key from file, or generate a new one if the file doesn't exist or
+	// has another type of key. Autocert stores a PEM file that starts with a private
+	// key, followed by certificate(s).
+	xtryLoadPrivateKey := func(kt autocert.KeyType, p string) any {
+		f, err := os.Open(p)
+		if err == nil {
+			privKey, err := loadPrivateKey(f)
+			if xerr := f.Close(); xerr != nil {
+				log.Printf("closing private key file: %v", xerr)
+			}
+			xcheckf(err, "parsing private key from acme key and certificate file")
+			if xkt, ok := keyType(privKey); ok && xkt == kt {
 				return privKey
 			}
-			log.Printf("warning: ecdsa private key in %s has curve %v, skipping and generating new p-256 ecdsa key", p, k.Curve.Params().Name)
-			privKey, err := ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
-			xcheckf(err, "generating new ecdsa p-256 private key")
-			return privKey
-		default:
-			log.Fatalf("%s: unexpected private key file of type %T", p, privKey)
-			return nil
+			log.Printf("warning: private key in %s is not of the expected type, generating new private key", p)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			xcheckf(err, "open acme key and certificate file %s", p)
 		}
+		var privKey any
+		if kt == autocert.KeyRSA2048 {
+			privKey, err = rsa.GenerateKey(cryptorand.Reader, 2048)
+		} else {
+			privKey, err = ecdsa.GenerateKey(elliptic.P256(), cryptorand.Reader)
+		}
+		xcheckf(err, "generating new private key")
+		return privKey
 	}
 
 	// Write privKey as PKCS#8 private key to p. Only if file does not yet exist.
@@ -1625,15 +1562,8 @@ for a domain and create the TLSA DNS records it suggests to enable DANE.
 				log.Printf("closing host private key file: %v", err)
 			}
 			xcheckf(err, "loading host private key")
-			switch k := privKey.(type) {
-			case *rsa.PrivateKey:
-				if k.N.BitLen() == 2048 {
-					haveKeyTypes[autocert.KeyRSA2048] = true
-				}
-			case *ecdsa.PrivateKey:
-				if k.Curve == elliptic.P256() {
-					haveKeyTypes[autocert.KeyECDSAP256] = true
-				}
+			if kt, ok := keyType(privKey); ok {
+				haveKeyTypes[kt] = true
 			}
 		}
 		created := []string{}
@@ -1658,7 +1588,7 @@ for a domain and create the TLSA DNS records it suggests to enable DANE.
 			relPath := filepath.Join("hostkeys", fmt.Sprintf("%s.%s.%s.privatekey.pkcs8.pem", host.Name(), timestamp, kind))
 			destPath := mox.ConfigDirPath(relPath)
 			err := writeHostPrivateKey(privKey, destPath)
-			xcheckf(err, "writing host private key file to %s: %v", destPath, err)
+			xcheckf(err, "writing host private key file to %s", destPath)
 			created = append(created, relPath)
 			fmt.Printf("Wrote host private key: %s\n", destPath)
 		}
@@ -1692,7 +1622,7 @@ etc.
 
 Specify a pkg and an empty level to clear the configured level for a package.
 
-Valid labels: error, info, debug, trace, traceauth, tracedata.
+Valid levels: fatal, error, print, warn, info, debug, trace, traceauth, tracedata.
 `
 	args := c.Parse()
 	if len(args) > 2 {
@@ -1824,18 +1754,18 @@ func ctlcmdBackup(ctl *ctl, dstDataDir string, verbose bool) {
 func cmdSetadminpassword(c *cmd) {
 	c.help = `Set a new admin password, for the web interface.
 
-The password is read from stdin. Its bcrypt hash is stored in a file named
-"adminpasswd" in the configuration directory.
+The password is read from stdin. Its bcrypt hash is stored in the file configured
+as AdminPasswordFile in mox.conf.
 `
 	if len(c.Parse()) != 0 {
 		c.Usage()
 	}
 	mustLoadConfig()
 
-	path := mox.ConfigDirPath(mox.Conf.Static.AdminPasswordFile)
-	if path == "" {
+	if mox.Conf.Static.AdminPasswordFile == "" {
 		log.Fatal("no admin password file configured")
 	}
+	path := mox.ConfigDirPath(mox.Conf.Static.AdminPasswordFile)
 
 	pw := xreadpassword()
 	pw, err := precis.OpaqueString.String(pw)
@@ -1881,7 +1811,7 @@ at least 12 characters.
 
 func cmdSetaccountpassword(c *cmd) {
 	c.params = "$account"
-	c.help = `Set new password an account.
+	c.help = `Set a new password for an account.
 
 The password is read from stdin. A bcrypt hash of the password, not the
 password itself, is stored in the account database.
@@ -2098,16 +2028,17 @@ exchanged during connection set up.
 	}
 	remoteHostname, err := dns.ParseDomain(remoteHostnameStr)
 	xcheckf(err, "parsing remote host")
-	tlsConfig.ServerName = remoteHostname.Name()
+	tlsConfig.ServerName = remoteHostname.ASCII
+	dialHost := dns.IPDomain{Domain: xparseDomain(host, "host")}
 
 	resolver := dns.StrictResolver{Pkg: "smtpdial"}
-	_, _, _, ips, _, err := smtpclient.GatherIPs(context.Background(), c.log.Logger, resolver, "ip", dns.IPDomain{Domain: remoteHostname}, nil)
+	_, _, _, ips, _, err := smtpclient.GatherIPs(context.Background(), c.log.Logger, resolver, "ip", dialHost, nil)
 	xcheckf(err, "resolve host")
 	c.log.Info("resolved remote address", slog.Any("ips", ips))
 
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	dialedIPs := map[string][]net.IP{}
-	conn, ip, err := smtpclient.Dial(context.Background(), c.log.Logger, dialer, dns.IPDomain{Domain: remoteHostname}, ips, int(port), dialedIPs, nil)
+	conn, ip, err := smtpclient.Dial(context.Background(), c.log.Logger, dialer, dialHost, ips, int(port), dialedIPs, nil)
 	xcheckf(err, "dial")
 	c.log.Info("connected to remote host", slog.Any("ip", ip))
 
@@ -2154,14 +2085,38 @@ exchanged during connection set up.
 	conn, err = client.Conn()
 	xcheckf(err, "get smtp session connection")
 
+	copyStdio(conn)
+}
+
+// copyStdio copies data between conn and stdin/stdout until either side is closed.
+func copyStdio(conn net.Conn) {
+	errc := make(chan error, 2)
 	go func() {
 		_, err := io.Copy(os.Stdout, conn)
-		xcheckf(err, "copy from connection to stdout")
-		err = conn.Close()
-		c.log.Check(err, "closing connection")
+		errc <- err
 	}()
-	_, err = io.Copy(conn, os.Stdin)
-	xcheckf(err, "copy from stdin to connection")
+	go func() {
+		_, err := io.Copy(conn, os.Stdin)
+		errc <- err
+	}()
+	xcheckf(<-errc, "copying between connection and stdin/stdout")
+	if err := conn.Close(); err != nil {
+		log.Printf("closing connection: %v", err)
+	}
+}
+
+func parseTLSAUsage(s string) (adns.TLSAUsage, bool) {
+	switch strings.ToLower(s) {
+	case "pkix-ta", "0":
+		return adns.TLSAUsagePKIXTA, true
+	case "pkix-ee", "1":
+		return adns.TLSAUsagePKIXEE, true
+	case "dane-ta", "2":
+		return adns.TLSAUsageDANETA, true
+	case "dane-ee", "3":
+		return adns.TLSAUsageDANEEE, true
+	}
+	return 0, false
 }
 
 func cmdDANEDial(c *cmd) {
@@ -2181,17 +2136,8 @@ connection.
 	allowedUsages := []adns.TLSAUsage{}
 	if usages != "" {
 		for s := range strings.SplitSeq(usages, ",") {
-			var usage adns.TLSAUsage
-			switch strings.ToLower(s) {
-			case "pkix-ta", strconv.Itoa(int(adns.TLSAUsagePKIXTA)):
-				usage = adns.TLSAUsagePKIXTA
-			case "pkix-ee", strconv.Itoa(int(adns.TLSAUsagePKIXEE)):
-				usage = adns.TLSAUsagePKIXEE
-			case "dane-ta", strconv.Itoa(int(adns.TLSAUsageDANETA)):
-				usage = adns.TLSAUsageDANETA
-			case "dane-ee", strconv.Itoa(int(adns.TLSAUsageDANEEE)):
-				usage = adns.TLSAUsageDANEEE
-			default:
+			usage, ok := parseTLSAUsage(s)
+			if !ok {
 				log.Fatalf("unknown dane usage %q", s)
 			}
 			allowedUsages = append(allowedUsages, usage)
@@ -2206,14 +2152,7 @@ connection.
 	xcheckf(err, "dial")
 	log.Printf("(connected, verified with %s)", record)
 
-	go func() {
-		_, err := io.Copy(os.Stdout, conn)
-		xcheckf(err, "copy from connection to stdout")
-		err = conn.Close()
-		c.log.Check(err, "closing connection")
-	}()
-	_, err = io.Copy(conn, os.Stdin)
-	xcheckf(err, "copy from stdin to connection")
+	copyStdio(conn)
 }
 
 func cmdDANEDialmx(c *cmd) {
@@ -2384,15 +2323,8 @@ sharing most of its code.
 		log.Printf("tls verified with tlsa record: %s", verifiedRecord)
 		log.Printf("smtp session initialized and connected to stdin/stdout")
 
-		go func() {
-			_, err := io.Copy(os.Stdout, smtpConn)
-			xcheckf(err, "copy from connection to stdout")
-			if err := smtpConn.Close(); err != nil {
-				log.Printf("closing smtp connection: %v", err)
-			}
-		}()
-		_, err = io.Copy(smtpConn, os.Stdin)
-		xcheckf(err, "copy from stdin to connection")
+		copyStdio(smtpConn)
+		return
 	}
 
 	log.Fatalf("no remaining destinations")
@@ -2424,24 +2356,15 @@ key (pkcs#8, pkcs#1 or ec private key) is used.
 		c.Usage()
 	}
 
-	var usage adns.TLSAUsage
-	switch strings.ToLower(args[0]) {
-	case "pkix-ta", strconv.Itoa(int(adns.TLSAUsagePKIXTA)):
-		usage = adns.TLSAUsagePKIXTA
-	case "pkix-ee", strconv.Itoa(int(adns.TLSAUsagePKIXEE)):
-		usage = adns.TLSAUsagePKIXEE
-	case "dane-ta", strconv.Itoa(int(adns.TLSAUsageDANETA)):
-		usage = adns.TLSAUsageDANETA
-	case "dane-ee", strconv.Itoa(int(adns.TLSAUsageDANEEE)):
-		usage = adns.TLSAUsageDANEEE
-	default:
-		if v, err := strconv.ParseUint(args[0], 10, 16); err != nil {
+	usage, ok := parseTLSAUsage(args[0])
+	if !ok {
+		v, err := strconv.ParseUint(args[0], 10, 8)
+		if err != nil {
 			log.Fatalf("bad usage %q", args[0])
-		} else {
-			// Does not influence certificate association data, so we can accept other numbers.
-			log.Printf("warning: continuing with unrecognized tlsa usage %d", v)
-			usage = adns.TLSAUsage(v)
 		}
+		// Does not influence certificate association data, so we can accept other numbers.
+		log.Printf("warning: continuing with unrecognized tlsa usage %d", v)
+		usage = adns.TLSAUsage(v)
 	}
 
 	var selector adns.TLSASelector
@@ -2996,7 +2919,7 @@ can be found in message headers.
 
 	_, result := dmarc.Verify(context.Background(), c.log.Logger, dns.StrictResolver{}, dmarcFrom.Domain, dkimResults, spfStatus, spfIdentity, false)
 	xcheckf(result.Err, "dmarc verify")
-	fmt.Printf("dmarc from: %s\ndmarc status: %q\ndmarc reject: %v\ncmarc record: %s\n", dmarcFrom, result.Status, result.Reject, result.Record)
+	fmt.Printf("dmarc from: %s\ndmarc status: %q\ndmarc reject: %v\ndmarc record: %s\n", dmarcFrom, result.Status, result.Reject, result.Record)
 }
 
 func cmdDMARCCheckreportaddrs(c *cmd) {
@@ -3084,7 +3007,7 @@ func cmdDMARCParsereportmsg(c *cmd) {
 
 DMARC reports are periodically mailed, if requested in the DMARC DNS record of
 a domain. Reports are sent by mail servers that received messages with our
-domain in a From header. This may or may not be legatimate email. DMARC reports
+domain in a From header. This may or may not be legitimate email. DMARC reports
 contain summaries of evaluations of DMARC and DKIM/SPF, which can help
 understand email deliverability problems.
 `
@@ -3132,25 +3055,6 @@ understand email deliverability problems.
 			}
 		}
 	}
-}
-
-func cmdDMARCDBAddReport(c *cmd) {
-	c.unlisted = true
-	c.params = "$fromdomain < messagefile"
-	c.help = "Add a DMARC report to the database."
-	args := c.Parse()
-	if len(args) != 1 {
-		c.Usage()
-	}
-
-	mustLoadConfig()
-
-	fromdomain := xparseDomain(args[0], "domain")
-	fmt.Fprintln(os.Stderr, "reading report message from stdin")
-	report, err := dmarcrpt.ParseMessageReport(c.log.Logger, os.Stdin)
-	xcheckf(err, "parse message")
-	err = dmarcdb.AddReport(context.Background(), report, fromdomain)
-	xcheckf(err, "add dmarc report")
 }
 
 func cmdTLSRPTLookup(c *cmd) {
@@ -3296,6 +3200,23 @@ should be used, and how long the policy can be cached.
 	}
 }
 
+// formatAge returns a duration as years and days.
+func formatAge(age time.Duration) string {
+	const day = 24 * time.Hour
+	const year = 365 * day
+	plural := func(n time.Duration, unit string) string {
+		if n == 1 {
+			return "1 " + unit
+		}
+		return fmt.Sprintf("%d %ss", n, unit)
+	}
+	days := plural(age%year/day, "day")
+	if age < year {
+		return days
+	}
+	return plural(age/year, "year") + ", " + days
+}
+
 func cmdRDAPDomainage(c *cmd) {
 	c.params = "$domain"
 	c.help = `Lookup the age of domain in RDAP based on latest registration.
@@ -3322,23 +3243,7 @@ automation.
 	registration, err := rdap.LookupLastDomainRegistration(context.Background(), c.log, domain)
 	xcheckf(err, "looking up domain in rdap")
 
-	age := time.Since(registration)
-	const day = 24 * time.Hour
-	const year = 365 * day
-	years := age / year
-	days := (age - years*year) / day
-	var s string
-	if years == 1 {
-		s = "1 year, "
-	} else if years > 0 {
-		s = fmt.Sprintf("%d years, ", years)
-	}
-	if days == 1 {
-		s += "1 day"
-	} else {
-		s += fmt.Sprintf("%d days", days)
-	}
-	fmt.Println(s)
+	fmt.Println(formatAge(time.Since(registration)))
 }
 
 func cmdRetrain(c *cmd) {
@@ -3365,40 +3270,6 @@ func ctlcmdRetrain(ctl *ctl, account string) {
 	ctl.xwrite("retrain")
 	ctl.xwrite(account)
 	ctl.xreadok()
-}
-
-func cmdTLSRPTDBAddReport(c *cmd) {
-	c.unlisted = true
-	c.params = "< messagefile"
-	c.help = "Parse a TLS report from the message and add it to the database."
-	var hostReport bool
-	c.flag.BoolVar(&hostReport, "hostreport", false, "report for a host instead of domain")
-	args := c.Parse()
-	if len(args) != 0 {
-		c.Usage()
-	}
-
-	mustLoadConfig()
-
-	// First read message, to get the From-header. Then parse it as TLSRPT.
-	fmt.Fprintln(os.Stderr, "reading report message from stdin")
-	buf, err := io.ReadAll(os.Stdin)
-	xcheckf(err, "reading message")
-	part, err := message.Parse(c.log.Logger, true, bytes.NewReader(buf))
-	xcheckf(err, "parsing message")
-	if part.Envelope == nil || len(part.Envelope.From) != 1 {
-		log.Fatalf("message must have one From-header")
-	}
-	from := part.Envelope.From[0]
-	domain := xparseDomain(from.Host, "domain")
-
-	reportJSON, err := tlsrpt.ParseMessage(c.log.Logger, bytes.NewReader(buf))
-	xcheckf(err, "parsing tls report in message")
-
-	mailfrom := from.User + "@" + from.Host // todo future: should escape and such
-	report := reportJSON.Convert()
-	err = tlsrptdb.AddReport(context.Background(), c.log, domain, mailfrom, hostReport, &report)
-	xcheckf(err, "add tls report to database")
 }
 
 func cmdDNSBLCheck(c *cmd) {
@@ -3482,7 +3353,7 @@ func cmdVersion(c *cmd) {
 }
 
 func cmdWebapi(c *cmd) {
-	c.params = "[$method [$baseurl-with-credentials]"
+	c.params = "[$method [$baseurl-with-credentials]]"
 	c.help = "Lists available methods, prints request/response parameters for method, or calls a method with a request read from standard input."
 	args := c.Parse()
 	if len(args) > 2 {
@@ -3524,11 +3395,6 @@ func cmdWebapi(c *cmd) {
 		return
 	}
 
-	var response any
-	if !resultNotJSON {
-		response = reflect.New(mt.Out(0))
-	}
-
 	fmt.Fprintln(os.Stderr, "reading request from stdin...")
 	request, err := io.ReadAll(os.Stdin)
 	xcheckf(err, "read message")
@@ -3545,26 +3411,22 @@ func cmdWebapi(c *cmd) {
 			log.Printf("closing http response body: %v", err)
 		}
 	}()
-	if resp.StatusCode == http.StatusBadRequest {
-		buf, err := io.ReadAll(&moxio.LimitReader{R: resp.Body, Limit: 10 * 1024})
-		xcheckf(err, "reading response for 400 bad request error")
-		err = json.Unmarshal(buf, &response)
-		if err == nil {
-			printJSON("", response)
-		} else {
-			fmt.Fprintf(os.Stderr, "(not json)\n")
-			os.Stderr.Write(buf)
-		}
-		os.Exit(1)
-	} else if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK {
+		// Errors are typically JSON. Print as is.
 		fmt.Fprintf(os.Stderr, "http response %s\n", resp.Status)
 		_, err := io.Copy(os.Stderr, resp.Body)
 		xcheckf(err, "copy body")
-	} else {
-		err := json.NewDecoder(resp.Body).Decode(&resp)
-		xcheckf(err, "unmarshal response")
-		printJSON("", response)
+		os.Exit(1)
 	}
+	if resultNotJSON {
+		_, err := io.Copy(os.Stdout, resp.Body)
+		xcheckf(err, "copy body")
+		return
+	}
+	response := reflect.New(mt.Out(0)).Interface()
+	err = json.NewDecoder(resp.Body).Decode(response)
+	xcheckf(err, "unmarshal response")
+	printJSON("", response)
 }
 
 func printJSON(indent string, v any) {
@@ -3648,6 +3510,9 @@ open, or is not running.
 		var err error
 		mailboxID, err = strconv.ParseInt(args[1], 10, 64)
 		xcheckf(err, "parsing mailbox id")
+		if mailboxID <= 0 {
+			log.Fatalf("mailbox id must be positive")
+		}
 	}
 
 	mustLoadConfig()
@@ -3659,71 +3524,90 @@ open, or is not running.
 		}
 	}()
 
+	err = a.DB.Write(context.Background(), func(tx *bstore.Tx) error {
+		return reassignUIDs(tx, a, mailboxID)
+	})
+	xcheckf(err, "updating database")
+}
+
+// reassignUIDs gives new UIDs and a new UIDVALIDITY to a mailbox, or to all
+// mailboxes if mailboxID is 0.
+func reassignUIDs(tx *bstore.Tx, a *store.Account, mailboxID int64) error {
 	// Gather the last-assigned UIDs per mailbox.
 	uidlasts := map[int64]store.UID{}
 
-	err = a.DB.Write(context.Background(), func(tx *bstore.Tx) error {
-		// Reassign UIDs, going per mailbox. We assign starting at 1, only changing the
-		// message if it isn't already at the intended UID. Doing it in this order ensures
-		// we don't get into trouble with duplicate UIDs for a mailbox. We assign a new
-		// modseq. Not strictly needed, but doesn't hurt. It's also why we assign a UID to
-		// expunged messages.
-		modseq, err := a.NextModSeq(tx)
-		xcheckf(err, "assigning next modseq")
+	// Reassign UIDs, going per mailbox. We assign starting at 1, only changing the
+	// message if it isn't already at the intended UID. Doing it in this order ensures
+	// we don't get into trouble with duplicate UIDs for a mailbox. We assign a new
+	// modseq. Not strictly needed, but doesn't hurt. It's also why we assign a UID to
+	// expunged messages.
+	modseq, err := a.NextModSeq(tx)
+	if err != nil {
+		return fmt.Errorf("assigning next modseq: %v", err)
+	}
 
-		q := bstore.QueryTx[store.Message](tx)
-		if len(args) == 2 {
-			q.FilterNonzero(store.Message{MailboxID: mailboxID})
-		}
-		q.SortAsc("MailboxID", "UID")
-		err = q.ForEach(func(m store.Message) error {
-			uidlasts[m.MailboxID]++
-			uid := uidlasts[m.MailboxID]
-			if m.UID != uid {
-				m.UID = uid
-				m.ModSeq = modseq
-				if err := tx.Update(&m); err != nil {
-					return fmt.Errorf("updating uid for message: %v", err)
-				}
+	q := bstore.QueryTx[store.Message](tx)
+	if mailboxID != 0 {
+		q.FilterNonzero(store.Message{MailboxID: mailboxID})
+	}
+	q.SortAsc("MailboxID", "UID")
+	err = q.ForEach(func(m store.Message) error {
+		uidlasts[m.MailboxID]++
+		uid := uidlasts[m.MailboxID]
+		if m.UID != uid {
+			m.UID = uid
+			m.ModSeq = modseq
+			if err := tx.Update(&m); err != nil {
+				return fmt.Errorf("updating uid for message: %v", err)
 			}
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("reading through messages: %v", err)
-		}
-
-		// Now update the uidnext, uidvalidity and modseq for each mailbox.
-		err = bstore.QueryTx[store.Mailbox](tx).FilterEqual("Expunged", false).ForEach(func(mb store.Mailbox) error {
-			// Assign each mailbox a completely new uidvalidity.
-			uidvalidity, err := a.NextUIDValidity(tx)
-			if err != nil {
-				return fmt.Errorf("assigning next uid validity: %v", err)
-			}
-
-			if mb.UIDValidity >= uidvalidity {
-				// This should not happen, but since we're fixing things up after a hypothetical
-				// mishap, might as well account for inconsistent uidvalidity.
-				next := store.NextUIDValidity{ID: 1, Next: mb.UIDValidity + 2}
-				if err := tx.Update(&next); err != nil {
-					log.Printf("updating nextuidvalidity: %v, continuing", err)
-				}
-				mb.UIDValidity++
-			} else {
-				mb.UIDValidity = uidvalidity
-			}
-			mb.UIDNext = uidlasts[mb.ID] + 1
-			mb.ModSeq = modseq
-			if err := tx.Update(&mb); err != nil {
-				return fmt.Errorf("updating uidvalidity and uidnext for mailbox: %v", err)
-			}
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("updating mailboxes: %v", err)
 		}
 		return nil
 	})
-	xcheckf(err, "updating database")
+	if err != nil {
+		return fmt.Errorf("reading through messages: %v", err)
+	}
+
+	// Now update the uidnext, uidvalidity and modseq for each mailbox.
+	qmb := bstore.QueryTx[store.Mailbox](tx)
+	qmb.FilterEqual("Expunged", false)
+	if mailboxID != 0 {
+		qmb.FilterID(mailboxID)
+	}
+	n := 0
+	err = qmb.ForEach(func(mb store.Mailbox) error {
+		n++
+
+		// Assign each mailbox a completely new uidvalidity.
+		uidvalidity, err := a.NextUIDValidity(tx)
+		if err != nil {
+			return fmt.Errorf("assigning next uid validity: %v", err)
+		}
+
+		if mb.UIDValidity >= uidvalidity {
+			// This should not happen, but since we're fixing things up after a hypothetical
+			// mishap, might as well account for inconsistent uidvalidity.
+			next := store.NextUIDValidity{ID: 1, Next: mb.UIDValidity + 2}
+			if err := tx.Update(&next); err != nil {
+				log.Printf("updating nextuidvalidity: %v, continuing", err)
+			}
+			mb.UIDValidity++
+		} else {
+			mb.UIDValidity = uidvalidity
+		}
+		mb.UIDNext = uidlasts[mb.ID] + 1
+		mb.ModSeq = modseq
+		if err := tx.Update(&mb); err != nil {
+			return fmt.Errorf("updating uidvalidity and uidnext for mailbox: %v", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("updating mailboxes: %v", err)
+	}
+	if mailboxID != 0 && n == 0 {
+		return fmt.Errorf("no mailbox with id %d", mailboxID)
+	}
+	return nil
 }
 
 func cmdFixUIDMeta(c *cmd) {
@@ -4067,6 +3951,7 @@ TLS is not possible on the connection, and authentication does not require TLS.
 		c.Usage()
 	}
 
+	mustLoadConfig()
 	address := args[0]
 	output := os.Stdout
 	if fd0 {
@@ -4103,135 +3988,4 @@ func ctlcmdIMAPServe(ctl *ctl, address string, input io.ReadCloser, output io.Wr
 		log.Printf("writing to imap: %v", err)
 	}()
 	<-done
-}
-
-func cmdQueueFillRetired(c *cmd) {
-	c.unlisted = true
-	c.help = `Fill retired messag and webhooks queue with testdata.
-
-For testing the pagination. Operates directly on queue database.
-`
-	var n int
-	c.flag.IntVar(&n, "n", 10000, "retired messages and retired webhooks to insert")
-	args := c.Parse()
-	if len(args) != 0 {
-		c.Usage()
-	}
-
-	mustLoadConfig()
-	err := queue.Init()
-	xcheckf(err, "init queue")
-	err = queue.DB.Write(context.Background(), func(tx *bstore.Tx) error {
-		now := time.Now()
-
-		// Cause autoincrement ID for queue.Msg to be forwarded, and use the reserved ID
-		// space for inserting retired messages.
-		fm := queue.Msg{}
-		err = tx.Insert(&fm)
-		xcheckf(err, "temporarily insert message to get autoincrement sequence")
-		err = tx.Delete(&fm)
-		xcheckf(err, "removing temporary message for resetting autoincrement sequence")
-		fm.ID += int64(n)
-		err = tx.Insert(&fm)
-		xcheckf(err, "temporarily insert message to forward autoincrement sequence")
-		err = tx.Delete(&fm)
-		xcheckf(err, "removing temporary message after forwarding autoincrement sequence")
-		fm.ID -= int64(n)
-
-		// And likewise for webhooks.
-		fh := queue.Hook{Account: "x", URL: "x", NextAttempt: time.Now()}
-		err = tx.Insert(&fh)
-		xcheckf(err, "temporarily insert webhook to get autoincrement sequence")
-		err = tx.Delete(&fh)
-		xcheckf(err, "removing temporary webhook for resetting autoincrement sequence")
-		fh.ID += int64(n)
-		err = tx.Insert(&fh)
-		xcheckf(err, "temporarily insert webhook to forward autoincrement sequence")
-		err = tx.Delete(&fh)
-		xcheckf(err, "removing temporary webhook after forwarding autoincrement sequence")
-		fh.ID -= int64(n)
-
-		for i := range n {
-			t0 := now.Add(-time.Duration(i) * time.Second)
-			last := now.Add(-time.Duration(i/10) * time.Second)
-			mr := queue.MsgRetired{
-				ID:                 fm.ID + int64(i),
-				Queued:             t0,
-				SenderAccount:      "test",
-				SenderLocalpart:    "mox",
-				SenderDomainStr:    "localhost",
-				FromID:             fmt.Sprintf("%016d", i),
-				RecipientLocalpart: "mox",
-				RecipientDomain:    dns.IPDomain{Domain: dns.Domain{ASCII: "localhost"}},
-				RecipientDomainStr: "localhost",
-				Attempts:           i % 6,
-				LastAttempt:        &last,
-				Results: []queue.MsgResult{
-					{
-						Start:    last,
-						Duration: time.Millisecond,
-						Success:  i%10 != 0,
-						Code:     250,
-					},
-				},
-				Has8bit:          i%2 == 0,
-				SMTPUTF8:         i%8 == 0,
-				Size:             int64(i * 100),
-				MessageID:        fmt.Sprintf("<msg%d@localhost>", i),
-				Subject:          fmt.Sprintf("test message %d", i),
-				Extra:            map[string]string{"i": fmt.Sprintf("%d", i)},
-				LastActivity:     last,
-				RecipientAddress: "mox@localhost",
-				Success:          i%10 != 0,
-				KeepUntil:        now.Add(48 * time.Hour),
-			}
-			err := tx.Insert(&mr)
-			xcheckf(err, "inserting retired message")
-		}
-
-		for i := range n {
-			t0 := now.Add(-time.Duration(i) * time.Second)
-			last := now.Add(-time.Duration(i/10) * time.Second)
-			var event string
-			if i%10 != 0 {
-				event = "delivered"
-			}
-			hr := queue.HookRetired{
-				ID:            fh.ID + int64(i),
-				QueueMsgID:    fm.ID + int64(i),
-				FromID:        fmt.Sprintf("%016d", i),
-				MessageID:     fmt.Sprintf("<msg%d@localhost>", i),
-				Subject:       fmt.Sprintf("test message %d", i),
-				Extra:         map[string]string{"i": fmt.Sprintf("%d", i)},
-				Account:       "test",
-				URL:           "http://localhost/hook",
-				IsIncoming:    i%10 == 0,
-				OutgoingEvent: event,
-				Payload:       "{}",
-
-				Submitted: t0,
-				Attempts:  i % 6,
-				Results: []queue.HookResult{
-					{
-						Start:    t0,
-						Duration: time.Millisecond,
-						URL:      "http://localhost/hook",
-						Success:  i%10 != 0,
-						Code:     200,
-						Response: "ok",
-					},
-				},
-
-				Success:      i%10 != 0,
-				LastActivity: last,
-				KeepUntil:    now.Add(48 * time.Hour),
-			}
-			err := tx.Insert(&hr)
-			xcheckf(err, "inserting retired hook")
-		}
-
-		return nil
-	})
-	xcheckf(err, "add to queue")
-	log.Printf("added %d retired messages and %d retired webhooks", n, n)
 }

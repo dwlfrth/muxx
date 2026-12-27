@@ -173,7 +173,7 @@ func (c *conn) cmdGetmetadata(tag, cmd string, p *parser) {
 	}
 
 	if longentries >= 0 {
-		c.xbwritelinef("%s OK [METADATA LONGENTRIES %d] getmetadata done", tag, longentries)
+		c.xwriteresultf("%s OK [METADATA LONGENTRIES %d] getmetadata done", tag, longentries)
 	} else {
 		c.ok(tag, cmd)
 	}

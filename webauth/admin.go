@@ -32,6 +32,8 @@ var Admin SessionAuth = &adminSessionAuth{
 	sessions: map[store.SessionToken]adminSession{},
 }
 
+const adminSessionsMax = 10
+
 // Good chance of fitting one working day.
 const adminSessionLifetime = 12 * time.Hour
 
@@ -76,9 +78,8 @@ func (a *adminSessionAuth) login(ctx context.Context, log mlog.Log, username, pa
 		return false, false, adminPasswordName, nil
 	}
 
-	a.Lock()
-	defer a.Unlock()
-
+	// Without the session lock: bcrypt takes a while, and every admin request
+	// needs that lock.
 	p := mox.ConfigDirPath(mox.Conf.Static.AdminPasswordFile)
 	buf, err := os.ReadFile(p)
 	if err != nil {
@@ -97,11 +98,11 @@ func (a *adminSessionAuth) login(ctx context.Context, log mlog.Log, username, pa
 	return true, false, adminPasswordName, nil
 }
 
-func (a *adminSessionAuth) add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error) {
+func (a *adminSessionAuth) add(ctx context.Context, log mlog.Log, accountName string, loginAddress string, groups []string, viaOIDC bool, checked time.Time) (sessionToken store.SessionToken, csrfToken store.CSRFToken, rerr error) {
 	var accountSession store.SessionToken
 	if accountName != adminPasswordName {
 		var err error
-		accountSession, _, err = store.SessionAdd(ctx, log, accountName, loginAddress, viaOIDC)
+		accountSession, _, err = store.SessionAdd(ctx, log, accountName, loginAddress, viaOIDC, checked)
 		if err != nil {
 			return "", "", fmt.Errorf("adding account session: %v", err)
 		}
@@ -119,7 +120,7 @@ func (a *adminSessionAuth) add(ctx context.Context, log mlog.Log, accountName st
 
 	// Ensure we have at most 10 sessions. The account session of one removed here
 	// expires by itself: its token was never handed out.
-	if len(a.sessions) > 10 {
+	if len(a.sessions) >= adminSessionsMax {
 		var oldest *store.SessionToken
 		for _, s := range a.sessions {
 			if oldest == nil || s.expires.Before(a.sessions[*oldest].expires) {

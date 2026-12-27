@@ -5,16 +5,9 @@
 package webadmin
 
 import (
-	"bufio"
-	"bytes"
+	"cmp"
 	"context"
-	"crypto"
-	"crypto/ed25519"
 	cryptorand "crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -23,23 +16,16 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
-	"runtime/debug"
 	"slices"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	_ "embed"
 
 	"golang.org/x/text/unicode/norm"
-
-	"github.com/mjl-/adns"
 
 	"github.com/mjl-/bstore"
 	"github.com/mjl-/sherpa"
@@ -48,23 +34,18 @@ import (
 
 	"github.com/dwlfrth/muxx/admin"
 	"github.com/dwlfrth/muxx/config"
-	"github.com/dwlfrth/muxx/dkim"
-	"github.com/dwlfrth/muxx/dmarc"
 	"github.com/dwlfrth/muxx/dmarcdb"
 	"github.com/dwlfrth/muxx/dmarcrpt"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/dnsbl"
-	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
 	mox "github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/mtasts"
 	"github.com/dwlfrth/muxx/mtastsdb"
-	"github.com/dwlfrth/muxx/publicsuffix"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/rspamd"
 	"github.com/dwlfrth/muxx/smtp"
-	"github.com/dwlfrth/muxx/spf"
 	"github.com/dwlfrth/muxx/store"
 	"github.com/dwlfrth/muxx/tlsrpt"
 	"github.com/dwlfrth/muxx/tlsrptdb"
@@ -141,8 +122,8 @@ func Handler(cookiePath string, isForwarded bool) func(w http.ResponseWriter, r 
 }
 
 // Admin exports web API functions for the admin web interface. All its methods are
-// exported under api/. Function calls require valid HTTP Authentication
-// credentials of a user.
+// exported under api/. Except for those to log in, function calls require the session
+// cookie and CSRF token of a login by an admin.
 type Admin struct {
 	cookiePath  string // From listener, for setting authentication cookies.
 	isForwarded bool   // From listener, whether we look at X-Forwarded-* headers.
@@ -211,32 +192,40 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 }
 
 func xcheckf(ctx context.Context, err error, format string, args ...any) {
-	if err == nil {
-		return
-	}
-	// If caller tried saving a config that is invalid, or because of a bad request, cause a user error.
-	if errors.Is(err, mox.ErrConfig) || errors.Is(err, admin.ErrRequest) {
-		xcheckuserf(ctx, err, format, args...)
-	}
-
-	msg := fmt.Sprintf(format, args...)
-	errmsg := fmt.Sprintf("%s: %s", msg, err)
-	pkglog.WithContext(ctx).Errorx(msg, err)
-	code := "server:error"
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		code = "user:error"
-	}
-	panic(&sherpa.Error{Code: code, Message: errmsg})
+	webauth.Checkf(ctx, pkglog, err, format, args...)
 }
 
 func xcheckuserf(ctx context.Context, err error, format string, args ...any) {
-	if err == nil {
-		return
+	webauth.Checkuserf(ctx, pkglog, err, format, args...)
+}
+
+func xparseDomain(ctx context.Context, domain string) dns.Domain {
+	d, err := dns.ParseDomain(domain)
+	xcheckuserf(ctx, err, "parsing domain %q", domain)
+	return d
+}
+
+func xdomainConfig(ctx context.Context, domain string) (dns.Domain, config.Domain) {
+	d := xparseDomain(ctx, domain)
+	conf, ok := mox.Conf.Domain(d)
+	if !ok {
+		xusererrorf(ctx, "no such domain")
 	}
-	msg := fmt.Sprintf(format, args...)
-	errmsg := fmt.Sprintf("%s: %s", msg, err)
-	pkglog.WithContext(ctx).Errorx(msg, err)
-	panic(&sherpa.Error{Code: "user:error", Message: errmsg})
+	return d, conf
+}
+
+// xopenAccount opens an account, that must be closed with the returned function.
+func xopenAccount(ctx context.Context, name string) (*store.Account, func()) {
+	log := pkglog.WithContext(ctx)
+	acc, err := store.OpenAccount(log, name, false)
+	if errors.Is(err, store.ErrAccountUnknown) {
+		xcheckuserf(ctx, err, "opening account")
+	}
+	xcheckf(ctx, err, "opening account")
+	return acc, func() {
+		err := acc.Close()
+		log.Check(err, "closing account")
+	}
 }
 
 func xusererrorf(ctx context.Context, format string, args ...any) {
@@ -298,1335 +287,11 @@ func (w Admin) Version(ctx context.Context) (version, goos, goarch string) {
 	return moxvar.Version, runtime.GOOS, runtime.GOARCH
 }
 
-type Result struct {
-	Errors       []string
-	Warnings     []string
-	Instructions []string
-}
-
-type DNSSECResult struct {
-	Result
-}
-
-type IPRevCheckResult struct {
-	Hostname dns.Domain          // This hostname, IPs must resolve back to this.
-	IPNames  map[string][]string // IP to names.
-	Result
-}
-
-type MX struct {
-	Host string
-	Pref int
-	IPs  []string
-}
-
-type MXCheckResult struct {
-	Records []MX
-	Result
-}
-
-type TLSCheckResult struct {
-	Result
-}
-
-type DANECheckResult struct {
-	Result
-}
-
-type SPFRecord struct {
-	spf.Record
-}
-
-type SPFCheckResult struct {
-	DomainTXT    string
-	DomainRecord *SPFRecord
-	HostTXT      string
-	HostRecord   *SPFRecord
-	Result
-}
-
-type DKIMCheckResult struct {
-	Records []DKIMRecord
-	Result
-}
-
-type DKIMRecord struct {
-	Selector string
-	TXT      string
-	Record   *dkim.Record
-}
-
-type DMARCRecord struct {
-	dmarc.Record
-}
-
-type DMARCCheckResult struct {
-	Domain string
-	TXT    string
-	Record *DMARCRecord
-	Result
-}
-
-type TLSRPTRecord struct {
-	tlsrpt.Record
-}
-
-type TLSRPTCheckResult struct {
-	TXT    string
-	Record *TLSRPTRecord
-	Result
-}
-
-type MTASTSRecord struct {
-	mtasts.Record
-}
-type MTASTSCheckResult struct {
-	TXT        string
-	Record     *MTASTSRecord
-	PolicyText string
-	Policy     *mtasts.Policy
-	Result
-}
-
-type SRVConfCheckResult struct {
-	SRVs map[string][]net.SRV // Service (e.g. "_imaps") to records.
-	Result
-}
-
-type AutoconfCheckResult struct {
-	ClientSettingsDomainIPs []string
-	IPs                     []string
-	Result
-}
-
-type AutodiscoverSRV struct {
-	net.SRV
-	IPs []string
-}
-
-type AutodiscoverCheckResult struct {
-	Records []AutodiscoverSRV
-	Result
-}
-
-// CheckResult is the analysis of a domain, its actual configuration (DNS, TLS,
-// connectivity) and the mox configuration. It includes configuration instructions
-// (e.g. DNS records), and warnings and errors encountered.
-type CheckResult struct {
-	Domain       string
-	DNSSEC       DNSSECResult
-	IPRev        IPRevCheckResult
-	MX           MXCheckResult
-	TLS          TLSCheckResult
-	DANE         DANECheckResult
-	SPF          SPFCheckResult
-	DKIM         DKIMCheckResult
-	DMARC        DMARCCheckResult
-	HostTLSRPT   TLSRPTCheckResult
-	DomainTLSRPT TLSRPTCheckResult
-	MTASTS       MTASTSCheckResult
-	SRVConf      SRVConfCheckResult
-	Autoconf     AutoconfCheckResult
-	Autodiscover AutodiscoverCheckResult
-}
-
-// logPanic can be called with a defer from a goroutine to prevent the entire program from being shutdown in case of a panic.
-func logPanic(ctx context.Context) {
-	x := recover()
-	if x == nil {
-		return
-	}
-	pkglog.WithContext(ctx).Error("recover from panic", slog.Any("panic", x))
-	debug.PrintStack()
-	metrics.PanicInc(metrics.Webadmin)
-}
-
-// return IPs we may be listening on.
-func xlistenIPs(ctx context.Context, receiveOnly bool) []net.IP {
-	ips, err := mox.IPs(ctx, receiveOnly)
-	xcheckf(ctx, err, "listing ips")
-	return ips
-}
-
-// return IPs from which we may be sending.
+// xsendingIPs returns the IPs from which we may be sending.
 func xsendingIPs(ctx context.Context) []net.IP {
 	ips, err := mox.IPs(ctx, false)
 	xcheckf(ctx, err, "listing ips")
 	return ips
-}
-
-// CheckDomain checks the configuration for the domain, such as MX, SMTP STARTTLS,
-// SPF, DKIM, DMARC, TLSRPT, MTASTS, autoconfig, autodiscover.
-func (Admin) CheckDomain(ctx context.Context, domainName string) (r CheckResult) {
-	// todo future: should run these checks without a DNS cache so recent changes are picked up.
-
-	resolver := dns.StrictResolver{Pkg: "check", Log: pkglog.WithContext(ctx).Logger}
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	nctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	return checkDomain(nctx, resolver, dialer, domainName)
-}
-
-func unptr[T any](l []*T) []T {
-	if l == nil {
-		return nil
-	}
-	r := make([]T, len(l))
-	for i, e := range l {
-		r[i] = *e
-	}
-	return r
-}
-
-// Instruction for checks that are only relevant for domains that receive email.
-const externalMXNotApplicable = "Not applicable: domain has an external MX, this host does not receive email for the domain."
-
-func checkDomain(ctx context.Context, resolver dns.Resolver, dialer *net.Dialer, domainName string) (r CheckResult) {
-	log := pkglog.WithContext(ctx)
-
-	domain, xerr := dns.ParseDomain(domainName)
-	xcheckuserf(ctx, xerr, "parsing domain")
-
-	domConf, ok := mox.Conf.Domain(domain)
-	if !ok {
-		panic(&sherpa.Error{Code: "user:notFound", Message: "domain not found"})
-	}
-
-	listenIPs := xlistenIPs(ctx, true)
-	isListenIP := func(ip net.IP) bool {
-		return slices.ContainsFunc(listenIPs, ip.Equal)
-	}
-
-	addf := func(l *[]string, format string, args ...any) {
-		*l = append(*l, fmt.Sprintf(format, args...))
-	}
-
-	// Host must be an absolute dns name, ending with a dot.
-	lookupIPs := func(errors *[]string, host string) (ips []string, ourIPs, notOurIPs []net.IP, rerr error) {
-		addrs, _, err := resolver.LookupHost(ctx, host)
-		if err != nil {
-			addf(errors, "Looking up %q: %s", host, err)
-			return nil, nil, nil, err
-		}
-		for _, addr := range addrs {
-			ip := net.ParseIP(addr)
-			if ip == nil {
-				addf(errors, "Bad IP %q", addr)
-				continue
-			}
-			ips = append(ips, ip.String())
-			if isListenIP(ip) {
-				ourIPs = append(ourIPs, ip)
-			} else {
-				notOurIPs = append(notOurIPs, ip)
-			}
-		}
-		return ips, ourIPs, notOurIPs, nil
-	}
-
-	checkTLS := func(errors *[]string, host string, ips []string, port string) {
-		d := tls.Dialer{
-			NetDialer: dialer,
-			Config: &tls.Config{
-				ServerName: host,
-				MinVersion: tls.VersionTLS12, // ../rfc/8996:31 ../rfc/8997:66
-				RootCAs:    mox.Conf.Static.TLS.CertPool,
-			},
-		}
-		for _, ip := range ips {
-			conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
-			if err != nil {
-				addf(errors, "TLS connection to hostname %q, IP %q: %s", host, ip, err)
-			} else {
-				err := conn.Close()
-				log.Check(err, "closing tcp connection")
-			}
-		}
-	}
-
-	// If at least one listener with SMTP enabled has unspecified NATed IPs, we'll skip
-	// some checks related to these IPs.
-	var isNAT, isUnspecifiedNAT bool
-	for _, l := range mox.Conf.Static.Listeners {
-		if !l.SMTP.Enabled {
-			continue
-		}
-		if l.IPsNATed {
-			isUnspecifiedNAT = true
-			isNAT = true
-		}
-		if len(l.NATIPs) > 0 {
-			isNAT = true
-		}
-	}
-
-	var wg sync.WaitGroup
-
-	// DNSSEC
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		// Some DNSSEC-verifying resolvers return unauthentic data for ".", so we check "com".
-		_, result, err := resolver.LookupNS(ctx, "com.")
-		if err != nil {
-			addf(&r.DNSSEC.Errors, "Looking up NS for DNS root (.) to check support in resolver for DNSSEC-verification: %s", err)
-		} else if !result.Authentic {
-			addf(&r.DNSSEC.Warnings, `It looks like the DNS resolvers configured on your system do not verify DNSSEC, or aren't trusted (by having loopback IPs or through "options trust-ad" in /etc/resolv.conf).  Without DNSSEC, outbound delivery with SMTP uses unprotected MX records, and SMTP STARTTLS connections cannot verify the TLS certificate with DANE (based on public keys in DNS), and will fall back to either MTA-STS for verification, or use "opportunistic TLS" with no certificate verification.`)
-		} else {
-			_, result, _ := resolver.LookupMX(ctx, domain.ASCII+".")
-			if !result.Authentic {
-				addf(&r.DNSSEC.Warnings, `DNS records for this domain (zone) are not DNSSEC-signed. Mail servers sending email to your domain, or receiving email from your domain, cannot verify that the MX/SPF/DKIM/DMARC/MTA-STS records they see are authentic.`)
-			}
-		}
-
-		addf(&r.DNSSEC.Instructions, `Enable DNSSEC-signing of the DNS records of your domain (zone) at your DNS hosting provider.`)
-
-		addf(&r.DNSSEC.Instructions, `If your DNS records are already DNSSEC-signed, you may not have a DNSSEC-verifying recursive resolver configured. Install unbound, ensure it has DNSSEC root keys (see unbound-anchor), and enable support for "extended dns errors" (EDE, available since unbound v1.16.0). Test with "dig com. ns" and look for "ad" (authentic data) in response "flags".
-
-cat <<EOF >/etc/unbound/unbound.conf.d/ede.conf
-server:
-    ede: yes
-    val-log-level: 2
-EOF
-`)
-	}()
-
-	// IPRev
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		// For each mox.Conf.SpecifiedSMTPListenIPs and all NATIPs, and each IP for
-		// mox.Conf.HostnameDomain, check if they resolve back to the host name.
-		hostIPs := map[dns.Domain][]net.IP{}
-		ips, _, err := resolver.LookupIP(ctx, "ip", mox.Conf.Static.HostnameDomain.ASCII+".")
-		if err != nil {
-			addf(&r.IPRev.Errors, "Looking up IPs for hostname: %s", err)
-		}
-
-		gatherMoreIPs := func(publicIPs []net.IP) {
-		nextip:
-			for _, ip := range publicIPs {
-				for _, xip := range ips {
-					if ip.Equal(xip) {
-						continue nextip
-					}
-				}
-				ips = append(ips, ip)
-			}
-		}
-		if !isNAT {
-			gatherMoreIPs(mox.Conf.Static.SpecifiedSMTPListenIPs)
-		}
-		for _, l := range mox.Conf.Static.Listeners {
-			if !l.SMTP.Enabled {
-				continue
-			}
-			var natips []net.IP
-			for _, ip := range l.NATIPs {
-				natips = append(natips, net.ParseIP(ip))
-			}
-			gatherMoreIPs(natips)
-		}
-		hostIPs[mox.Conf.Static.HostnameDomain] = ips
-
-		iplist := func(ips []net.IP) string {
-			var ipstrs []string
-			for _, ip := range ips {
-				ipstrs = append(ipstrs, ip.String())
-			}
-			return strings.Join(ipstrs, ", ")
-		}
-
-		r.IPRev.Hostname = mox.Conf.Static.HostnameDomain
-		r.IPRev.Instructions = []string{
-			fmt.Sprintf("Ensure IPs %s have reverse address %s.", iplist(ips), mox.Conf.Static.HostnameDomain.ASCII),
-		}
-
-		// If we have a socks transport, also check its host and IP.
-		for tname, t := range mox.Conf.Static.Transports {
-			if t.Socks != nil {
-				hostIPs[t.Socks.Hostname] = append(hostIPs[t.Socks.Hostname], t.Socks.IPs...)
-				instr := fmt.Sprintf("For SOCKS transport %s, ensure IPs %s have reverse address %s.", tname, iplist(t.Socks.IPs), t.Socks.Hostname)
-				r.IPRev.Instructions = append(r.IPRev.Instructions, instr)
-			}
-		}
-
-		type result struct {
-			Host  dns.Domain
-			IP    string
-			Addrs []string
-			Err   error
-		}
-		results := make(chan result)
-		n := 0
-		for host, ips := range hostIPs {
-			for _, ip := range ips {
-				n++
-				s := ip.String()
-				host := host
-				go func() {
-					addrs, _, err := resolver.LookupAddr(ctx, s)
-					results <- result{host, s, addrs, err}
-				}()
-			}
-		}
-		r.IPRev.IPNames = map[string][]string{}
-		for range n {
-			lr := <-results
-			host, addrs, ip, err := lr.Host, lr.Addrs, lr.IP, lr.Err
-			if err != nil {
-				addf(&r.IPRev.Errors, "Looking up reverse name for %s of %s: %v", ip, host, err)
-				continue
-			}
-			var match bool
-			for i, a := range addrs {
-				a = strings.TrimRight(a, ".")
-				addrs[i] = a
-				ad, err := dns.ParseDomain(a)
-				if err != nil {
-					addf(&r.IPRev.Errors, "Parsing reverse name %q for %s: %v", a, ip, err)
-				}
-				if ad == host {
-					match = true
-				}
-			}
-			if !match && !isNAT && host == mox.Conf.Static.HostnameDomain {
-				addf(&r.IPRev.Warnings, "IP %s with name(s) %s is forward confirmed, but does not match hostname %s.", ip, strings.Join(addrs, ","), host)
-			}
-			r.IPRev.IPNames[ip] = addrs
-		}
-
-		// Linux machines are often initially set up with a loopback IP for the hostname in
-		// /etc/hosts, presumably because it isn't known if their external IPs are static.
-		// For mail servers, they should certainly be static. The quickstart would also
-		// have warned about this, but could have been missed/ignored.
-		for _, ip := range ips {
-			if ip.IsLoopback() {
-				addf(&r.IPRev.Errors, "Hostname %s resolves to loopback IP %s, this will likely prevent email delivery to local accounts from working. The loopback IP was probably configured in /etc/hosts at system installation time. Replace the loopback IP with your actual external IPs in /etc/hosts.", mox.Conf.Static.HostnameDomain, ip.String())
-			}
-		}
-	}()
-
-	// MX
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		mxs, _, err := resolver.LookupMX(ctx, domain.ASCII+".")
-		if err != nil {
-			addf(&r.MX.Errors, "Looking up MX records for %s: %s", domain, err)
-		}
-		r.MX.Records = make([]MX, len(mxs))
-		for i, mx := range mxs {
-			r.MX.Records[i] = MX{mx.Host, int(mx.Pref), nil}
-		}
-		if len(mxs) == 1 && mxs[0].Host == "." {
-			addf(&r.MX.Errors, `MX records consists of explicit null mx record (".") indicating that domain does not accept email.`)
-			return
-		}
-		for i, mx := range mxs {
-			ips, ourIPs, notOurIPs, err := lookupIPs(&r.MX.Errors, mx.Host)
-			if err != nil {
-				addf(&r.MX.Errors, "Looking up IPs for mx host %q: %s", mx.Host, err)
-			}
-			r.MX.Records[i].IPs = ips
-			if isUnspecifiedNAT {
-				continue
-			}
-			if domConf.ExternalMX {
-				if len(ourIPs) > 0 {
-					addf(&r.MX.Errors, "Domain has an external MX, but mx %q points to IPs of this host: %v. Incoming email for the domain is rejected by this host.", mx.Host, ourIPs)
-				}
-				continue
-			}
-			if len(ourIPs) == 0 {
-				addf(&r.MX.Errors, "None of the IPs that mx %q points to is ours: %v", mx.Host, notOurIPs)
-			} else if len(notOurIPs) > 0 {
-				addf(&r.MX.Errors, "Some of the IPs that mx %q points to are not ours: %v", mx.Host, notOurIPs)
-			}
-
-		}
-		if domConf.ExternalMX {
-			r.MX.Instructions = []string{
-				"Domain has an external MX, this host does not receive email for the domain. Ensure the DNS MX records of the domain point to the mail servers that receive email for the domain, not to this host.",
-			}
-			return
-		}
-		r.MX.Instructions = []string{
-			fmt.Sprintf("Ensure a DNS MX record like the following exists:\n\n\t%s MX 10 %s\n\nWithout the trailing dot, the name would be interpreted as relative to the domain.", domain.ASCII+".", mox.Conf.Static.HostnameDomain.ASCII+"."),
-		}
-	}()
-
-	// TLS, mostly checking certificate expiration and CA trust.
-	// todo: should add checks about the listeners (which aren't specific to domains) somewhere else, not on the domain page with this checkDomain call. i.e. submissions, imap starttls, imaps.
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		// The MX hosts of external MX domains are other mail servers.
-		if domConf.ExternalMX {
-			addf(&r.TLS.Instructions, "%s", externalMXNotApplicable)
-			return
-		}
-
-		// MTA-STS, autoconfig, autodiscover are checked in their sections.
-
-		// Dial a single MX host with given IP and perform STARTTLS handshake.
-		dialSMTPSTARTTLS := func(host, ip string) error {
-			conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip, "25"))
-			if err != nil {
-				return err
-			}
-			defer func() {
-				if conn != nil {
-					err := conn.Close()
-					log.Check(err, "closing tcp connection")
-				}
-			}()
-
-			end := time.Now().Add(10 * time.Second)
-			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			err = conn.SetDeadline(end)
-			log.WithContext(ctx).Check(err, "setting deadline")
-
-			br := bufio.NewReader(conn)
-			_, err = br.ReadString('\n')
-			if err != nil {
-				return fmt.Errorf("reading SMTP banner from remote: %s", err)
-			}
-			if _, err := fmt.Fprintf(conn, "EHLO moxtest\r\n"); err != nil {
-				return fmt.Errorf("writing SMTP EHLO to remote: %s", err)
-			}
-			for {
-				line, err := br.ReadString('\n')
-				if err != nil {
-					return fmt.Errorf("reading SMTP EHLO response from remote: %s", err)
-				}
-				if strings.HasPrefix(line, "250-") {
-					continue
-				}
-				if strings.HasPrefix(line, "250 ") {
-					break
-				}
-				return fmt.Errorf("unexpected response to SMTP EHLO from remote: %q", strings.TrimSuffix(line, "\r\n"))
-			}
-			if _, err := fmt.Fprintf(conn, "STARTTLS\r\n"); err != nil {
-				return fmt.Errorf("writing SMTP STARTTLS to remote: %s", err)
-			}
-			line, err := br.ReadString('\n')
-			if err != nil {
-				return fmt.Errorf("reading response to SMTP STARTTLS from remote: %s", err)
-			}
-			if !strings.HasPrefix(line, "220 ") {
-				return fmt.Errorf("SMTP STARTTLS response from remote not 220 OK: %q", strings.TrimSuffix(line, "\r\n"))
-			}
-			config := &tls.Config{
-				ServerName: host,
-				RootCAs:    mox.Conf.Static.TLS.CertPool,
-			}
-			tlsconn := tls.Client(conn, config)
-			if err := tlsconn.HandshakeContext(cctx); err != nil {
-				return fmt.Errorf("TLS handshake after SMTP STARTTLS: %s", err)
-			}
-			cancel()
-			err = conn.Close()
-			log.Check(err, "closing smtp connection")
-			conn = nil
-			return nil
-		}
-
-		checkSMTPSTARTTLS := func() {
-			// Initial errors are ignored, will already have been warned about by MX checks.
-			mxs, _, err := resolver.LookupMX(ctx, domain.ASCII+".")
-			if err != nil {
-				return
-			}
-			if len(mxs) == 1 && mxs[0].Host == "." {
-				return
-			}
-			for _, mx := range mxs {
-				ips, _, _, err := lookupIPs(&r.MX.Errors, mx.Host)
-				if err != nil {
-					continue
-				}
-
-				for _, ip := range ips {
-					if err := dialSMTPSTARTTLS(mx.Host, ip); err != nil {
-						addf(&r.TLS.Errors, "SMTP connection with STARTTLS to MX hostname %q IP %s: %s", mx.Host, ip, err)
-					}
-				}
-			}
-		}
-
-		checkSMTPSTARTTLS()
-
-	}()
-
-	// DANE
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		// The MX hosts of external MX domains are other mail servers.
-		if domConf.ExternalMX {
-			addf(&r.DANE.Instructions, "%s", externalMXNotApplicable)
-			return
-		}
-
-		daneRecords := func(l config.Listener) map[string]struct{} {
-			if l.TLS == nil {
-				return nil
-			}
-			records := map[string]struct{}{}
-			addRecord := func(privKey crypto.Signer) {
-				spkiBuf, err := x509.MarshalPKIXPublicKey(privKey.Public())
-				if err != nil {
-					addf(&r.DANE.Errors, "marshal SubjectPublicKeyInfo for DANE record: %v", err)
-					return
-				}
-				sum := sha256.Sum256(spkiBuf)
-				r := adns.TLSA{
-					Usage:     adns.TLSAUsageDANEEE,
-					Selector:  adns.TLSASelectorSPKI,
-					MatchType: adns.TLSAMatchTypeSHA256,
-					CertAssoc: sum[:],
-				}
-				records[r.Record()] = struct{}{}
-			}
-			for _, privKey := range l.TLS.HostPrivateRSA2048Keys {
-				addRecord(privKey)
-			}
-			for _, privKey := range l.TLS.HostPrivateECDSAP256Keys {
-				addRecord(privKey)
-			}
-			return records
-		}
-
-		expectedDANERecords := func(host string) map[string]struct{} {
-			for _, l := range mox.Conf.Static.Listeners {
-				if l.HostnameDomain.ASCII == host {
-					return daneRecords(l)
-				}
-			}
-			public := mox.Conf.Static.Listeners["public"]
-			if mox.Conf.Static.HostnameDomain.ASCII == host && public.HostnameDomain.ASCII == "" {
-				return daneRecords(public)
-			}
-			return nil
-		}
-
-		mxl, result, err := resolver.LookupMX(ctx, domain.ASCII+".")
-		if err != nil {
-			addf(&r.DANE.Errors, "Looking up MX hosts to check for DANE records: %s", err)
-		} else {
-			if !result.Authentic {
-				addf(&r.DANE.Warnings, "DANE is inactive because MX records are not DNSSEC-signed.")
-			}
-			for _, mx := range mxl {
-				expect := expectedDANERecords(mx.Host)
-
-				tlsal, tlsaResult, err := resolver.LookupTLSA(ctx, 25, "tcp", mx.Host+".")
-				if dns.IsNotFound(err) {
-					if len(expect) > 0 {
-						addf(&r.DANE.Errors, "No DANE records for MX host %s, expected: %s.", mx.Host, strings.Join(slices.Collect(maps.Keys(expect)), "; "))
-					}
-					continue
-				} else if err != nil {
-					addf(&r.DANE.Errors, "Looking up DANE records for MX host %s: %v", mx.Host, err)
-					continue
-				} else if !tlsaResult.Authentic && len(tlsal) > 0 {
-					addf(&r.DANE.Errors, "DANE records exist for MX host %s, but are not DNSSEC-signed.", mx.Host)
-				}
-
-				extra := map[string]struct{}{}
-				for _, e := range tlsal {
-					s := e.Record()
-					if _, ok := expect[s]; ok {
-						delete(expect, s)
-					} else {
-						extra[s] = struct{}{}
-					}
-				}
-				if len(expect) > 0 {
-					l := slices.Sorted(maps.Keys(expect))
-					addf(&r.DANE.Errors, "Missing DANE records of type TLSA for MX host _25._tcp.%s: %s", mx.Host, strings.Join(l, "; "))
-				}
-				if len(extra) > 0 {
-					l := slices.Sorted(maps.Keys(extra))
-					addf(&r.DANE.Errors, "Unexpected DANE records of type TLSA for MX host _25._tcp.%s: %s", mx.Host, strings.Join(l, "; "))
-				}
-			}
-		}
-
-		public := mox.Conf.Static.Listeners["public"]
-		pubDom := public.HostnameDomain
-		if pubDom.ASCII == "" {
-			pubDom = mox.Conf.Static.HostnameDomain
-		}
-		records := slices.Sorted(maps.Keys(daneRecords(public)))
-		if len(records) > 0 {
-			var instr strings.Builder
-			instr.WriteString("Ensure the DNS records below exist. These records are for the whole machine, not per domain, so create them only once. Make sure DNSSEC is enabled, otherwise the records have no effect. The records indicate that a remote mail server trying to deliver email with SMTP (TCP port 25) must verify the TLS certificate with DANE-EE (3), based on the certificate public key (\"SPKI\", 1) that is SHA2-256-hashed (1) to the hexadecimal hash. DANE-EE verification means only the certificate or public key is verified, not whether the certificate is signed by a (centralized) certificate authority (CA), is expired, or matches the host name.\n\n")
-			for _, r := range records {
-				instr.WriteString(fmt.Sprintf("\t_25._tcp.%s. TLSA %s\n", pubDom.ASCII, r))
-			}
-			addf(&r.DANE.Instructions, "%s", instr.String())
-		} else {
-			addf(&r.DANE.Warnings, "DANE not configured: no static TLS host keys.")
-
-			const instr = "Add static TLS keys for use with DANE to mox.conf under: Listeners, public, TLS, HostPrivateKeyFiles.\n\nIf automatic TLS certificate management with ACME is configured, run \"mox config ensureacmehostprivatekeys\" to generate static TLS keys and to print a snippet for \"HostPrivateKeyFiles\" for inclusion in mox.conf.\n\nIf TLS keys and certificates are managed externally, configure the TLS keys manually under \"HostPrivateKeyFiles\" in mox.conf, and make sure new TLS keys are not generated for each new certificate (look for an option to \"reuse private keys\" when doing ACME). Important: Before using new TLS keys, corresponding new DANE (TLSA) DNS records must be published (taking TTL into account to let the previous records expire). Using new TLS keys without updating DANE (TLSA) DNS records will cause DANE verification failures, breaking incoming deliveries.\n\nWith \"HostPrivateKeyFiles\" configured, DNS records for DANE based on those TLS keys will be suggested, and future DNS checks will look for those DNS records. Once those DNS records are published, DANE is active for all domains with an MX record pointing to the host."
-			addf(&r.DANE.Instructions, instr)
-		}
-	}()
-
-	// SPF
-	// todo: add warnings if we have Transports with submission? admin should ensure their IPs are in the SPF record. it may be an IP(net), or an include. that means we cannot easily check for it. and should we first check the transport can be used from this domain (or an account that has this domain?). also see DKIM.
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		ips := mox.DomainSPFIPs()
-
-		// Verify a domain with the configured IPs that do SMTP.
-		verifySPF := func(isHost bool, domain dns.Domain) (string, *SPFRecord, spf.Record) {
-			kind := "domain"
-			if isHost {
-				kind = "host"
-			}
-
-			_, txt, record, _, err := spf.Lookup(ctx, log.Logger, resolver, domain)
-			if err != nil {
-				addf(&r.SPF.Errors, "Looking up %s SPF record: %s", kind, err)
-			}
-			var xrecord *SPFRecord
-			if record != nil {
-				xrecord = &SPFRecord{*record}
-			}
-
-			spfr := spf.Record{
-				Version: "spf1",
-			}
-
-			checkSPFIP := func(ip net.IP) {
-				mechanism := "ip4"
-				if ip.To4() == nil {
-					mechanism = "ip6"
-				}
-				spfr.Directives = append(spfr.Directives, spf.Directive{Mechanism: mechanism, IP: ip})
-
-				if record == nil {
-					return
-				}
-
-				args := spf.Args{
-					RemoteIP:          ip,
-					MailFromLocalpart: "postmaster",
-					MailFromDomain:    domain,
-					HelloDomain:       dns.IPDomain{Domain: domain},
-					LocalIP:           net.ParseIP("127.0.0.1"),
-					LocalHostname:     dns.Domain{ASCII: "localhost"},
-				}
-				status, mechanism, expl, _, err := spf.Evaluate(ctx, log.Logger, record, resolver, args)
-				if err != nil {
-					addf(&r.SPF.Errors, "Evaluating IP %q against %s SPF record: %s", ip, kind, err)
-				} else if status != spf.StatusPass {
-					addf(&r.SPF.Errors, "IP %q does not pass %s SPF evaluation, status not \"pass\" but %q (mechanism %q, explanation %q)", ip, kind, status, mechanism, expl)
-				}
-			}
-
-			for _, ip := range ips {
-				checkSPFIP(ip)
-			}
-			// The MX hosts of external MX domains are other mail servers.
-			if !isHost && !domConf.ExternalMX {
-				spfr.Directives = append(spfr.Directives, spf.Directive{Mechanism: "mx"})
-			}
-
-			qual := "~"
-			if isHost {
-				qual = "-"
-			}
-			spfr.Directives = append(spfr.Directives, spf.Directive{Qualifier: qual, Mechanism: "all"})
-			return txt, xrecord, spfr
-		}
-
-		// Check SPF record for domain.
-		var dspfr spf.Record
-		r.SPF.DomainTXT, r.SPF.DomainRecord, dspfr = verifySPF(false, domain)
-		// todo: possibly check all hosts for MX records? assuming they are also sending mail servers.
-		r.SPF.HostTXT, r.SPF.HostRecord, _ = verifySPF(true, mox.Conf.Static.HostnameDomain)
-
-		if len(ips) == 0 {
-			addf(&r.SPF.Warnings, `No explicitly configured IPs found to check SPF policy against. Consider configuring public IPs instead of unspecified addresses (0.0.0.0 and/or ::) in the "public" listener in mox.conf, or NATIPs in case of NAT.`)
-		}
-
-		dtxt, err := dspfr.Record()
-		if err != nil {
-			addf(&r.SPF.Errors, "Making SPF record for instructions: %s", err)
-		}
-		domainspf := fmt.Sprintf("%s TXT %s", domain.ASCII+".", mox.TXTStrings(dtxt))
-
-		// Check SPF record for sending host. ../rfc/7208:2263 ../rfc/7208:2287
-		hostspf := fmt.Sprintf(`%s TXT "v=spf1 a -all"`, mox.Conf.Static.HostnameDomain.ASCII+".")
-
-		addf(&r.SPF.Instructions, "Ensure DNS TXT records like the following exists:\n\n\t%s\n\t%s\n\nIf you have an existing mail setup, with other hosts also sending mail for you domain, you should add those IPs as well. You could replace \"-all\" with \"~all\" to treat mail sent from unlisted IPs as \"softfail\", or with \"?all\" for \"neutral\".", domainspf, hostspf)
-	}()
-
-	// DKIM
-	// todo: add warnings if we have Transports with submission? admin should ensure DKIM records exist. we cannot easily check if they actually exist though. and should we first check the transport can be used from this domain (or an account that has this domain?). also see SPF.
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		var missing []string
-		for sel, selc := range domConf.DKIM.Selectors {
-			_, record, txt, _, err := dkim.Lookup(ctx, log.Logger, resolver, selc.Domain, domain)
-			if err != nil {
-				missing = append(missing, sel)
-				if errors.Is(err, dkim.ErrNoRecord) {
-					addf(&r.DKIM.Errors, "No DKIM DNS record for selector %q.", sel)
-				} else if errors.Is(err, dkim.ErrSyntax) {
-					addf(&r.DKIM.Errors, "Parsing DKIM DNS record for selector %q: %s", sel, err)
-				} else {
-					addf(&r.DKIM.Errors, "Fetching DKIM record for selector %q: %s", sel, err)
-				}
-			}
-			if txt != "" {
-				r.DKIM.Records = append(r.DKIM.Records, DKIMRecord{sel, txt, record})
-				pubKey := selc.Key.Public()
-				var pk []byte
-				switch k := pubKey.(type) {
-				case *rsa.PublicKey:
-					var err error
-					pk, err = x509.MarshalPKIXPublicKey(k)
-					if err != nil {
-						addf(&r.DKIM.Errors, "Marshal public key for %q to compare against DNS: %s", sel, err)
-						continue
-					}
-				case ed25519.PublicKey:
-					pk = []byte(k)
-				default:
-					addf(&r.DKIM.Errors, "Internal error: unknown public key type %T.", pubKey)
-					continue
-				}
-
-				if record != nil && !bytes.Equal(record.Pubkey, pk) {
-					addf(&r.DKIM.Errors, "For selector %q, the public key in DKIM DNS TXT record does not match with configured private key.", sel)
-					missing = append(missing, sel)
-				}
-			}
-		}
-		if len(domConf.DKIM.Selectors) == 0 {
-			addf(&r.DKIM.Errors, "No DKIM configuration, add a key to the configuration file, and instructions for DNS records will appear here.")
-		}
-		instr := ""
-		for _, sel := range missing {
-			dkimr := dkim.Record{
-				Version:   "DKIM1",
-				Hashes:    []string{"sha256"},
-				PublicKey: domConf.DKIM.Selectors[sel].Key.Public(),
-			}
-			switch dkimr.PublicKey.(type) {
-			case *rsa.PublicKey:
-			case ed25519.PublicKey:
-				dkimr.Key = "ed25519"
-			default:
-				addf(&r.DKIM.Errors, "Internal error: unknown public key type %T.", dkimr.PublicKey)
-			}
-			txt, err := dkimr.Record()
-			if err != nil {
-				addf(&r.DKIM.Errors, "Making DKIM record for instructions: %s", err)
-				continue
-			}
-			instr += fmt.Sprintf("\n\t%s._domainkey.%s TXT %s\n", sel, domain.ASCII+".", mox.TXTStrings(txt))
-		}
-		if instr != "" {
-			instr = "Ensure the following DNS record(s) exists, so mail servers receiving emails from this domain can verify the signatures in the mail headers:\n" + instr
-			addf(&r.DKIM.Instructions, "%s", instr)
-		}
-	}()
-
-	// DMARC
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		_, dmarcDomain, record, txt, _, err := dmarc.Lookup(ctx, log.Logger, resolver, domain)
-		if err != nil {
-			addf(&r.DMARC.Errors, "Looking up DMARC record: %s", err)
-		} else if record == nil {
-			addf(&r.DMARC.Errors, "No DMARC record")
-		}
-		r.DMARC.Domain = dmarcDomain.Name()
-		r.DMARC.TXT = txt
-		if record != nil {
-			r.DMARC.Record = &DMARCRecord{*record}
-		}
-		if record != nil && record.Policy == "none" {
-			addf(&r.DMARC.Warnings, "DMARC policy is in test mode (p=none), do not forget to change to p=reject or p=quarantine after test period has been completed.")
-		}
-		if record != nil && record.SubdomainPolicy == "none" {
-			addf(&r.DMARC.Warnings, "DMARC subdomain policy is in test mode (sp=none), do not forget to change to sp=reject or sp=quarantine after test period has been completed.")
-		}
-		if record != nil && len(record.AggregateReportAddresses) == 0 {
-			addf(&r.DMARC.Warnings, "It is recommended you specify you would like aggregate reports about delivery success in the DMARC record, see instructions.")
-		}
-
-		dmarcr := dmarc.DefaultRecord
-		dmarcr.Policy = "reject"
-
-		var extInstr string
-		if domConf.DMARC != nil {
-			// If the domain is in a different Organizational Domain, the receiving domain
-			// needs a special DNS record to opt-in to receiving reports. We check for that
-			// record.
-			// ../rfc/7489:1541
-			orgDom := publicsuffix.Lookup(ctx, log.Logger, domain)
-			destOrgDom := publicsuffix.Lookup(ctx, log.Logger, domConf.DMARC.DNSDomain)
-			if orgDom != destOrgDom {
-				accepts, status, _, _, _, err := dmarc.LookupExternalReportsAccepted(ctx, log.Logger, resolver, domain, domConf.DMARC.DNSDomain)
-				if status != dmarc.StatusNone {
-					addf(&r.DMARC.Errors, "Checking if external destination accepts reports: %s", err)
-				} else if !accepts {
-					addf(&r.DMARC.Errors, "External destination does not accept reports (%s)", err)
-				}
-				extInstr = fmt.Sprintf("Ensure a DNS TXT record exists in the domain of the destination address to opt-in to receiving reports from this domain:\n\n\t%s._report._dmarc.%s. TXT \"v=DMARC1;\"\n\n", domain.ASCII, domConf.DMARC.DNSDomain.ASCII)
-			}
-
-			uri := url.URL{
-				Scheme: "mailto",
-				Opaque: smtp.NewAddress(domConf.DMARC.ParsedLocalpart, domConf.DMARC.DNSDomain).Pack(false),
-			}
-			uristr := uri.String()
-			dmarcr.AggregateReportAddresses = []dmarc.URI{
-				{Address: uristr, MaxSize: 10, Unit: "m"},
-			}
-
-			if record != nil {
-				found := false
-				for _, addr := range record.AggregateReportAddresses {
-					if addr.Address == uristr {
-						found = true
-						break
-					}
-				}
-				if !found {
-					addf(&r.DMARC.Errors, "Configured DMARC reporting address is not present in record.")
-				}
-			}
-		} else {
-			addf(&r.DMARC.Instructions, `Configure a DMARC destination in domain in config file.`)
-		}
-		instr := fmt.Sprintf("Ensure a DNS TXT record like the following exists:\n\n\t_dmarc.%s TXT %s\n\nYou can start with testing mode by replacing p=reject with p=none. You can also request for the policy to be applied to a percentage of emails instead of all, by adding pct=X, with X between 0 and 100. Keep in mind that receiving mail servers will apply some anti-spam assessment regardless of the policy and whether it is applied to the message. The ruf= part requests daily aggregate reports to be sent to the specified address, which is automatically configured and reports automatically analyzed.", domain.ASCII+".", mox.TXTStrings(dmarcr.String()))
-		addf(&r.DMARC.Instructions, "%s", instr)
-		if extInstr != "" {
-			addf(&r.DMARC.Instructions, "%s", extInstr)
-		}
-	}()
-
-	checkTLSRPT := func(result *TLSRPTCheckResult, dom dns.Domain, address smtp.Address, isHost bool) {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		// TLSRPT for the domain is for reporting about incoming email.
-		if !isHost && domConf.ExternalMX {
-			addf(&result.Instructions, "%s", externalMXNotApplicable)
-			return
-		}
-
-		record, txt, err := tlsrpt.Lookup(ctx, log.Logger, resolver, dom)
-		if err != nil {
-			addf(&result.Errors, "Looking up TLSRPT record for domain %s: %s", dom, err)
-		}
-		result.TXT = txt
-		if record != nil {
-			result.Record = &TLSRPTRecord{*record}
-		}
-
-		instr := `TLSRPT is an opt-in mechanism to request feedback about TLS connectivity from remote SMTP servers when they connect to us. It allows detecting delivery problems and unwanted downgrades to plaintext SMTP connections. With TLSRPT you configure an email address to which reports should be sent. Remote SMTP servers will send a report once a day with the number of successful connections, and the number of failed connections including details that should help debugging/resolving any issues. Both the mail host (e.g. mail.domain.example) and a recipient domain (e.g. domain.example, with an MX record pointing to mail.domain.example) can have a TLSRPT record. The TLSRPT record for the hosts is for reporting about DANE, the TLSRPT record for the domain is for MTA-STS.`
-		var zeroaddr smtp.Address
-		if address != zeroaddr {
-			// TLSRPT does not require validation of reporting addresses outside the domain.
-			// ../rfc/8460:1463
-			uri := url.URL{
-				Scheme: "mailto",
-				Opaque: address.Pack(false),
-			}
-			rua := tlsrpt.RUA(uri.String())
-			tlsrptr := &tlsrpt.Record{
-				Version: "TLSRPTv1",
-				RUAs:    [][]tlsrpt.RUA{{rua}},
-			}
-			instr += fmt.Sprintf(`
-
-Ensure a DNS TXT record like the following exists:
-
-	_smtp._tls.%s TXT %s
-
-`, dom.ASCII+".", mox.TXTStrings(tlsrptr.String()))
-
-			if err == nil {
-				found := false
-			RUA:
-				for _, l := range record.RUAs {
-					for _, e := range l {
-						if e == rua {
-							found = true
-							break RUA
-						}
-					}
-				}
-				if !found {
-					addf(&result.Errors, `Configured reporting address is not present in TLSRPT record.`)
-				}
-			}
-
-		} else if isHost {
-			instr += fmt.Sprintf(`
-
-Ensure the following snippet is present in mox.conf (ensure tabs are used for indenting, not spaces):
-
-HostTLSRPT:
-	Account: %s
-	Mailbox: TLSRPT
-	Localpart: tlsrpt
-
-`, mox.Conf.Static.Postmaster.Account)
-			addf(&result.Errors, `Configure a HostTLSRPT section in the static mox.conf config file, restart mox and check again for instructions for the TLSRPT DNS record.`)
-		} else {
-			addf(&result.Errors, `Configure a TLSRPT destination for the domain (through the admin web interface or by editing the domains.conf config file, adding a TLSRPT section) and check again for instructions for the TLSRPT DNS record.`)
-		}
-		addf(&result.Instructions, "%s", instr)
-	}
-
-	// Host TLSRPT
-	wg.Add(1)
-	var hostTLSRPTAddr smtp.Address
-	if mox.Conf.Static.HostTLSRPT.Localpart != "" {
-		hostTLSRPTAddr = smtp.NewAddress(mox.Conf.Static.HostTLSRPT.ParsedLocalpart, mox.Conf.Static.HostnameDomain)
-	}
-	go checkTLSRPT(&r.HostTLSRPT, mox.Conf.Static.HostnameDomain, hostTLSRPTAddr, true)
-
-	// Domain TLSRPT
-	wg.Add(1)
-	var domainTLSRPTAddr smtp.Address
-	if domConf.TLSRPT != nil {
-		domainTLSRPTAddr = smtp.NewAddress(domConf.TLSRPT.ParsedLocalpart, domain)
-	}
-	go checkTLSRPT(&r.DomainTLSRPT, domain, domainTLSRPTAddr, false)
-
-	// MTA-STS
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		if domConf.ExternalMX {
-			addf(&r.MTASTS.Instructions, "%s", externalMXNotApplicable)
-			return
-		}
-
-		// The admin has explicitly disabled mta-sts, keep warning about it.
-		if domConf.MTASTS == nil {
-			addf(&r.MTASTS.Warnings, "MTA-STS is not configured for this domain.")
-		}
-
-		record, txt, err := mtasts.LookupRecord(ctx, log.Logger, resolver, domain)
-		if err != nil && !(domConf.MTASTS == nil && errors.Is(err, mtasts.ErrNoRecord)) {
-			addf(&r.MTASTS.Errors, "Looking up MTA-STS record: %s", err)
-		}
-		r.MTASTS.TXT = txt
-		if record != nil {
-			r.MTASTS.Record = &MTASTSRecord{*record}
-		}
-
-		policy, text, err := mtasts.FetchPolicy(ctx, log.Logger, domain)
-		if err != nil {
-			if !(domConf.MTASTS == nil && errors.Is(err, mtasts.ErrNoPolicy)) {
-				addf(&r.MTASTS.Errors, "Fetching MTA-STS policy: %s", err)
-			}
-		} else if policy.Mode == mtasts.ModeNone {
-			addf(&r.MTASTS.Warnings, "MTA-STS policy is present, but does not require TLS.")
-		} else if policy.Mode == mtasts.ModeTesting {
-			addf(&r.MTASTS.Warnings, "MTA-STS policy is in testing mode, do not forget to change to mode enforce after testing period.")
-		}
-		r.MTASTS.PolicyText = text
-		r.MTASTS.Policy = policy
-		if policy != nil && policy.Mode != mtasts.ModeNone {
-			if !policy.Matches(mox.Conf.Static.HostnameDomain) {
-				addf(&r.MTASTS.Warnings, "Configured hostname is missing from policy MX list.")
-			}
-			if policy.MaxAgeSeconds <= 24*3600 {
-				addf(&r.MTASTS.Warnings, "Policy has a MaxAge of less than 1 day. For stable configurations, the recommended period is in weeks.")
-			}
-
-			mxl, _, _ := resolver.LookupMX(ctx, domain.ASCII+".")
-			// We do not check for errors, the MX check will complain about mx errors, we assume we will get the same error here.
-			mxs := map[dns.Domain]struct{}{}
-			for _, mx := range mxl {
-				d, err := dns.ParseDomain(strings.TrimSuffix(mx.Host, "."))
-				if err != nil {
-					addf(&r.MTASTS.Warnings, "MX record %q is invalid: %s", mx.Host, err)
-					continue
-				}
-				mxs[d] = struct{}{}
-			}
-			for mx := range mxs {
-				if !policy.Matches(mx) {
-					addf(&r.MTASTS.Warnings, "MX record %q does not match MTA-STS policy MX list.", mx)
-				}
-			}
-			for _, mx := range policy.MX {
-				if mx.Wildcard {
-					continue
-				}
-				if _, ok := mxs[mx.Domain]; !ok {
-					addf(&r.MTASTS.Warnings, "MX %q in MTA-STS policy is not in MX record.", mx.LogString())
-				}
-			}
-		}
-
-		intro := `MTA-STS is an opt-in mechanism to signal to remote SMTP servers which MX records are valid and that they must use the STARTTLS command and verify the TLS connection. Email servers should already be using STARTTLS to protect communication, but active attackers can, and have in the past, removed the indication of support for the optional STARTTLS support from SMTP sessions, or added additional MX records in DNS responses. MTA-STS protects against compromised DNS and compromised plaintext SMTP sessions, but not against compromised internet PKI infrastructure. If an attacker controls a certificate authority, and is willing to use it, MTA-STS does not prevent an attack. MTA-STS does not protect against attackers on first contact with a domain. Only on subsequent contacts, with MTA-STS policies in the cache, can attacks can be detected.
-
-After enabling MTA-STS for this domain, remote SMTP servers may still deliver in plain text, without TLS-protection. MTA-STS is an opt-in mechanism, not all servers support it yet.
-
-You can opt-in to MTA-STS by creating a DNS record, _mta-sts.<domain>, and serving a policy at https://mta-sts.<domain>/.well-known/mta-sts.txt. Mox will serve the policy, you must create the DNS records.
-
-You can start with a policy in "testing" mode. Remote SMTP servers will apply the MTA-STS policy, but not abort delivery in case of failure. Instead, you will receive a report if you have TLSRPT configured. By starting in testing mode for a representative period, verifying all mail can be deliverd, you can safely switch to "enforce" mode. While in enforce mode, plaintext deliveries to mox are refused.
-
-The _mta-sts DNS TXT record has an "id" field. The id serves as a version of the policy. A policy specifies the mode: none, testing, enforce. For "none", no TLS is required. A policy has a "max age", indicating how long the policy can be cached. Allowing the policy to be cached for a long time provides stronger counter measures to active attackers, but reduces configuration change agility. After enabling "enforce" mode, remote SMTP servers may and will cache your policy for as long as "max age" was configured. Keep this in mind when enabling/disabling MTA-STS. To disable MTA-STS after having it enabled, publish a new record with mode "none" until all past policy expiration times have passed.
-
-When enabling MTA-STS, or updating a policy, always update the policy first (through a configuration change and reload/restart), and the DNS record second.
-`
-		addf(&r.MTASTS.Instructions, "%s", intro)
-
-		addf(&r.MTASTS.Instructions, `Enable a policy through the configuration file. For new deployments, it is best to start with mode "testing" while enabling TLSRPT. Start with a short "max_age", so updates to your policy are picked up quickly. When confidence in the deployment is high enough, switch to "enforce" mode and a longer "max age". A max age in the order of weeks is recommended. If you foresee a change to your setup in the future, requiring different policies or MX records, you may want to dial back the "max age" ahead of time, similar to how you would handle TTL's in DNS record updates.`)
-
-		host := fmt.Sprintf("Ensure DNS CNAME/A/AAAA records exist that resolves mta-sts.%s to this mail server. For example:\n\n\tmta-sts.%s CNAME %s\n\n", domain.ASCII, domain.ASCII+".", mox.Conf.Static.HostnameDomain.ASCII+".")
-		addf(&r.MTASTS.Instructions, "%s", host)
-
-		mtastsr := mtasts.Record{
-			Version: "STSv1",
-			ID:      time.Now().Format("20060102T150405"),
-		}
-		dns := fmt.Sprintf("Ensure a DNS TXT record like the following exists:\n\n\t_mta-sts.%s TXT %s\n\nConfigure the ID in the configuration file, it must be of the form [a-zA-Z0-9]{1,31}. It represents the version of the policy. For each policy change, you must change the ID to a new unique value. You could use a timestamp like 20220621T123000. When this field exists, an SMTP server will fetch a policy at https://mta-sts.%s/.well-known/mta-sts.txt. This policy is served by mox.", domain.ASCII+".", mox.TXTStrings(mtastsr.String()), domain.Name())
-		addf(&r.MTASTS.Instructions, "%s", dns)
-	}()
-
-	// SRVConf
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		if domConf.ExternalMX {
-			addf(&r.SRVConf.Instructions, "%s", externalMXNotApplicable)
-			return
-		}
-
-		type srvReq struct {
-			name string
-			port uint16
-			// First entry is host we suggest and prefer, but we won't complain if the current
-			// value is one of the later values, to account for historic values we suggested
-			// that aren't wrong and we don't want to bother admins with.
-			host []string
-			srvs []*net.SRV
-			err  error
-		}
-
-		// We'll assume if any submissions is configured, it is public. Same for imap. And
-		// if not, that there is a plain option.
-		var submissions, imaps bool
-		for _, l := range mox.Conf.Static.Listeners {
-			if l.TLS != nil && l.Submissions.Enabled {
-				submissions = true
-			}
-			if l.TLS != nil && l.IMAPS.Enabled {
-				imaps = true
-			}
-		}
-		srvhost := func(ok bool) []string {
-			if !ok {
-				return []string{"."}
-			}
-			if domConf.ClientSettingsDomain != "" {
-				return []string{
-					domConf.ClientSettingsDNSDomain.ASCII + ".",
-					mox.Conf.Static.HostnameDomain.ASCII + ".",
-				}
-			}
-			return []string{mox.Conf.Static.HostnameDomain.ASCII + "."}
-		}
-		var reqs = []srvReq{
-			{name: "_submissions", port: 465, host: srvhost(submissions)},
-			{name: "_submission", port: 587, host: srvhost(!submissions)},
-			{name: "_imaps", port: 993, host: srvhost(imaps)},
-			{name: "_imap", port: 143, host: srvhost(!imaps)},
-			{name: "_pop3", port: 110, host: []string{"."}},
-			{name: "_pop3s", port: 995, host: []string{"."}},
-		}
-		// Host "." indicates the service is not available. We suggested in the DNS records
-		// that the port be set to 0, so check for that. ../rfc/6186:242
-		for i := range reqs {
-			if reqs[i].host[0] == "." {
-				reqs[i].port = 0
-			}
-		}
-		var srvwg sync.WaitGroup
-		srvwg.Add(len(reqs))
-		for i := range reqs {
-			go func(i int) {
-				defer srvwg.Done()
-				_, reqs[i].srvs, _, reqs[i].err = resolver.LookupSRV(ctx, reqs[i].name[1:], "tcp", domain.ASCII+".")
-			}(i)
-		}
-		srvwg.Wait()
-
-		var instr strings.Builder
-		instr.WriteString("Ensure DNS records like the following exist:\n\n")
-		r.SRVConf.SRVs = map[string][]net.SRV{}
-		for _, req := range reqs {
-			name := req.name + "._tcp." + domain.ASCII
-			weight := 1
-			if req.host[0] == "." {
-				weight = 0
-			}
-			instr.WriteString(fmt.Sprintf("\t%s._tcp.%-*s SRV 0 %d %d %s\n", req.name, len("_submissions")-len(req.name)+len(domain.ASCII+"."), domain.ASCII+".", weight, req.port, req.host[0]))
-			r.SRVConf.SRVs[req.name] = unptr(req.srvs)
-			if req.err != nil {
-				addf(&r.SRVConf.Errors, "Looking up SRV record %q: %s", name, req.err)
-			} else if len(req.srvs) == 0 {
-				if req.host[0] == "." {
-					addf(&r.SRVConf.Warnings, "Missing optional SRV record %q", name)
-				} else {
-					addf(&r.SRVConf.Errors, "Missing SRV record %q", name)
-				}
-			} else if len(req.srvs) != 1 || !slices.Contains(req.host, req.srvs[0].Target) || req.srvs[0].Port != req.port {
-				var srvs []string
-				for _, srv := range req.srvs {
-					srvs = append(srvs, fmt.Sprintf("%d %d %d %s", srv.Priority, srv.Weight, srv.Port, srv.Target))
-				}
-				msg := fmt.Sprintf("Unexpected SRV record(s) for %q: %s", name, strings.Join(srvs, ", "))
-				// If only port is different (non-zero), don't raise an error, just a warning is
-				// fine.
-				if req.host[0] == "." && len(req.srvs) == 1 && req.srvs[0].Target == "." {
-					addf(&r.SRVConf.Warnings, "%s", msg)
-				} else {
-					addf(&r.SRVConf.Errors, "%s", msg)
-				}
-			}
-		}
-		addf(&r.SRVConf.Instructions, "%s", instr.String())
-	}()
-
-	// Autoconf
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		if domConf.ExternalMX {
-			addf(&r.Autoconf.Instructions, "%s", externalMXNotApplicable)
-			return
-		}
-
-		if domConf.ClientSettingsDomain != "" {
-			addf(&r.Autoconf.Instructions, "Ensure a DNS CNAME record like the following exists:\n\n\t%s CNAME %s\n\nNote: the trailing dot is relevant, it makes the host name absolute instead of relative to the domain name.", domConf.ClientSettingsDNSDomain.ASCII+".", mox.Conf.Static.HostnameDomain.ASCII+".")
-
-			ips, ourIPs, notOurIPs, err := lookupIPs(&r.Autoconf.Errors, domConf.ClientSettingsDNSDomain.ASCII+".")
-			if err != nil {
-				addf(&r.Autoconf.Errors, "Looking up client settings DNS CNAME: %s", err)
-			}
-			r.Autoconf.ClientSettingsDomainIPs = ips
-			if !isUnspecifiedNAT {
-				if len(ourIPs) == 0 {
-					addf(&r.Autoconf.Errors, "Client settings domain does not point to one of our IPs.")
-				} else if len(notOurIPs) > 0 {
-					addf(&r.Autoconf.Errors, "Client settings domain points to some IPs that are not ours: %v", notOurIPs)
-				}
-			}
-		}
-
-		addf(&r.Autoconf.Instructions, "Ensure a DNS CNAME record like the following exists:\n\n\tautoconfig.%s CNAME %s\n\nNote: the trailing dot is relevant, it makes the host name absolute instead of relative to the domain name.", domain.ASCII+".", mox.Conf.Static.HostnameDomain.ASCII+".")
-
-		host := "autoconfig." + domain.ASCII + "."
-		ips, ourIPs, notOurIPs, err := lookupIPs(&r.Autoconf.Errors, host)
-		if err != nil {
-			addf(&r.Autoconf.Errors, "Looking up autoconfig host: %s", err)
-			return
-		}
-
-		r.Autoconf.IPs = ips
-		if !isUnspecifiedNAT {
-			if len(ourIPs) == 0 {
-				addf(&r.Autoconf.Errors, "Autoconfig does not point to one of our IPs.")
-			} else if len(notOurIPs) > 0 {
-				addf(&r.Autoconf.Errors, "Autoconfig points to some IPs that are not ours: %v", notOurIPs)
-			}
-		}
-
-		checkTLS(&r.Autoconf.Errors, "autoconfig."+domain.ASCII, ips, "443")
-	}()
-
-	// Autodiscover
-	wg.Add(1)
-	go func() {
-		defer logPanic(ctx)
-		defer wg.Done()
-
-		if domConf.ExternalMX {
-			addf(&r.Autodiscover.Instructions, "%s", externalMXNotApplicable)
-			return
-		}
-
-		addf(&r.Autodiscover.Instructions, "Ensure DNS records like the following exist:\n\n\t_autodiscover._tcp.%s SRV 0 1 443 %s\n\tautoconfig.%s CNAME %s\n\nNote: the trailing dots are relevant, it makes the host names absolute instead of relative to the domain name.", domain.ASCII+".", mox.Conf.Static.HostnameDomain.ASCII+".", domain.ASCII+".", mox.Conf.Static.HostnameDomain.ASCII+".")
-
-		_, srvs, _, err := resolver.LookupSRV(ctx, "autodiscover", "tcp", domain.ASCII+".")
-		if err != nil {
-			addf(&r.Autodiscover.Errors, "Looking up SRV record %q: %s", "autodiscover", err)
-			return
-		}
-		match := false
-		for _, srv := range srvs {
-			ips, ourIPs, notOurIPs, err := lookupIPs(&r.Autodiscover.Errors, srv.Target)
-			if err != nil {
-				addf(&r.Autodiscover.Errors, "Looking up target %q from SRV record: %s", srv.Target, err)
-				continue
-			}
-			if srv.Port != 443 {
-				continue
-			}
-			match = true
-			r.Autodiscover.Records = append(r.Autodiscover.Records, AutodiscoverSRV{*srv, ips})
-			if !isUnspecifiedNAT {
-				if len(ourIPs) == 0 {
-					addf(&r.Autodiscover.Errors, "SRV target %q does not point to our IPs.", srv.Target)
-				} else if len(notOurIPs) > 0 {
-					addf(&r.Autodiscover.Errors, "SRV target %q points to some IPs that are not ours: %v", srv.Target, notOurIPs)
-				}
-			}
-
-			checkTLS(&r.Autodiscover.Errors, strings.TrimSuffix(srv.Target, "."), ips, "443")
-		}
-		if !match {
-			addf(&r.Autodiscover.Errors, "No SRV record for port 443 for https.")
-		}
-	}()
-
-	wg.Wait()
-	return
 }
 
 // Domains returns all configured domain names.
@@ -1636,41 +301,25 @@ func (Admin) Domains(ctx context.Context) []config.Domain {
 
 // Domain returns the dns domain for a (potentially unicode as IDNA) domain name.
 func (Admin) Domain(ctx context.Context, domain string) dns.Domain {
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parse domain")
-	_, ok := mox.Conf.Domain(d)
-	if !ok {
-		xcheckuserf(ctx, errors.New("no such domain"), "looking up domain")
-	}
+	d, _ := xdomainConfig(ctx, domain)
 	return d
 }
 
 // ParseDomain parses a domain, possibly an IDNA domain.
 func (Admin) ParseDomain(ctx context.Context, domain string) dns.Domain {
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parse domain")
+	d := xparseDomain(ctx, domain)
 	return d
 }
 
 // DomainConfig returns the configuration for a domain.
 func (Admin) DomainConfig(ctx context.Context, domain string) config.Domain {
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parse domain")
-	conf, ok := mox.Conf.Domain(d)
-	if !ok {
-		xcheckuserf(ctx, errors.New("no such domain"), "looking up domain")
-	}
+	_, conf := xdomainConfig(ctx, domain)
 	return conf
 }
 
 // DomainLocalparts returns the encoded localparts and accounts configured in domain.
 func (Admin) DomainLocalparts(ctx context.Context, domain string) (localpartAccounts map[string]string, localpartAliases map[string]config.Alias) {
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parsing domain")
-	_, ok := mox.Conf.Domain(d)
-	if !ok {
-		xcheckuserf(ctx, errors.New("no such domain"), "looking up domain")
-	}
+	d, _ := xdomainConfig(ctx, domain)
 	return mox.Conf.DomainLocalparts(d)
 }
 
@@ -1683,17 +332,8 @@ func (Admin) Accounts(ctx context.Context) (all, disabled []string) {
 
 // Account returns the parsed configuration of an account.
 func (Admin) Account(ctx context.Context, account string) (accountConfig config.Account, diskUsage int64) {
-	log := pkglog.WithContext(ctx)
-
-	acc, err := store.OpenAccount(log, account, false)
-	if err != nil && errors.Is(err, store.ErrAccountUnknown) {
-		xcheckuserf(ctx, err, "looking up account")
-	}
-	xcheckf(ctx, err, "open account")
-	defer func() {
-		err := acc.Close()
-		log.Check(err, "closing account")
-	}()
+	acc, closeAccount := xopenAccount(ctx, account)
+	defer closeAccount()
 
 	var ac config.Account
 	acc.WithRLock(func() {
@@ -1727,28 +367,48 @@ func (Admin) MTASTSPolicies(ctx context.Context) (records []mtastsdb.PolicyRecor
 	return records
 }
 
+// reportsSizeMax is the size of the reports in a list, as JSON. The size stored per
+// day is limited by reportday, but a list is for a month. Var for tests.
+var reportsSizeMax = 20 * 1024 * 1024
+
+// reportList collects the most recent reports, up to reportsSizeMax.
+type reportList[T any] struct {
+	Reports []T
+	More    bool // Whether there were more.
+	size    int
+}
+
+func (l *reportList[T]) add(r T) error {
+	buf, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	l.size += len(buf)
+	if l.size > reportsSizeMax && len(l.Reports) > 0 {
+		l.More = true
+		return bstore.StopForEach
+	}
+	l.Reports = append(l.Reports, r)
+	return nil
+}
+
 // TLSReports returns TLS reports overlapping with period start/end, for the given
 // policy domain (or all domains if empty). The reports are sorted first by period
-// end (most recent first), then by policy domain.
-func (Admin) TLSReports(ctx context.Context, start, end time.Time, policyDomain string) (reports []tlsrptdb.Record) {
+// end (most recent first), then by policy domain. If more is set, only the most
+// recent reports are returned.
+func (Admin) TLSReports(ctx context.Context, start, end time.Time, policyDomain string) (reports []tlsrptdb.Record, more bool) {
 	var polDom dns.Domain
 	if policyDomain != "" {
-		var err error
-		polDom, err = dns.ParseDomain(policyDomain)
-		xcheckuserf(ctx, err, "parsing domain %q", policyDomain)
+		polDom = xparseDomain(ctx, policyDomain)
 	}
 
-	records, err := tlsrptdb.RecordsPeriodDomain(ctx, start, end, polDom)
+	var l reportList[tlsrptdb.Record]
+	err := tlsrptdb.RecordsPeriodDomain(ctx, start, end, polDom, l.add)
 	xcheckf(ctx, err, "fetching tlsrpt report records from database")
-	sort.Slice(records, func(i, j int) bool {
-		iend := records[i].Report.DateRange.End
-		jend := records[j].Report.DateRange.End
-		if iend == jend {
-			return records[i].Domain < records[j].Domain
-		}
-		return iend.After(jend)
+	slices.SortStableFunc(l.Reports, func(a, b tlsrptdb.Record) int {
+		return cmp.Or(b.Report.DateRange.End.Compare(a.Report.DateRange.End), strings.Compare(a.Domain, b.Domain))
 	})
-	return records
+	return l.Reports, l.More
 }
 
 // TLSReportID returns a single TLS report.
@@ -1779,17 +439,15 @@ type TLSRPTSummary struct {
 func (Admin) TLSRPTSummaries(ctx context.Context, start, end time.Time, policyDomain string) (domainSummaries []TLSRPTSummary) {
 	var polDom dns.Domain
 	if policyDomain != "" {
-		var err error
-		polDom, err = dns.ParseDomain(policyDomain)
-		xcheckuserf(ctx, err, "parsing policy domain")
+		polDom = xparseDomain(ctx, policyDomain)
 	}
-	reports, err := tlsrptdb.RecordsPeriodDomain(ctx, start, end, polDom)
-	xcheckf(ctx, err, "fetching tlsrpt reports from database")
 
 	summaries := map[dns.Domain]TLSRPTSummary{}
-	for _, r := range reports {
+	err := tlsrptdb.RecordsPeriodDomain(ctx, start, end, polDom, func(r tlsrptdb.Record) error {
 		dom, err := dns.ParseDomain(r.Domain)
-		xcheckf(ctx, err, "parsing domain %q", r.Domain)
+		if err != nil {
+			return fmt.Errorf("parsing domain %q: %v", r.Domain, err)
+		}
 
 		sum := summaries[dom]
 		sum.PolicyDomain = dom
@@ -1804,32 +462,26 @@ func (Admin) TLSRPTSummaries(ctx context.Context, start, end time.Time, policyDo
 			}
 		}
 		summaries[dom] = sum
-	}
-	sums := make([]TLSRPTSummary, 0, len(summaries))
-	for _, sum := range summaries {
-		sums = append(sums, sum)
-	}
-	sort.Slice(sums, func(i, j int) bool {
-		return sums[i].PolicyDomain.Name() < sums[j].PolicyDomain.Name()
+		return nil
 	})
-	return sums
+	xcheckf(ctx, err, "fetching tlsrpt reports from database")
+	return slices.SortedFunc(maps.Values(summaries), func(a, b TLSRPTSummary) int {
+		return strings.Compare(a.PolicyDomain.Name(), b.PolicyDomain.Name())
+	})
 }
 
 // DMARCReports returns DMARC reports overlapping with period start/end, for the
 // given domain (or all domains if empty). The reports are sorted first by period
-// end (most recent first), then by domain.
-func (Admin) DMARCReports(ctx context.Context, start, end time.Time, domain string) (reports []dmarcdb.DomainFeedback) {
-	reports, err := dmarcdb.RecordsPeriodDomain(ctx, start, end, domain)
+// end (most recent first), then by domain. If more is set, only the most recent
+// reports are returned.
+func (Admin) DMARCReports(ctx context.Context, start, end time.Time, domain string) (reports []dmarcdb.DomainFeedback, more bool) {
+	var l reportList[dmarcdb.DomainFeedback]
+	err := dmarcdb.RecordsPeriodDomain(ctx, start, end, domain, l.add)
 	xcheckf(ctx, err, "fetching dmarc aggregate reports from database")
-	sort.Slice(reports, func(i, j int) bool {
-		iend := reports[i].ReportMetadata.DateRange.End
-		jend := reports[j].ReportMetadata.DateRange.End
-		if iend == jend {
-			return reports[i].Domain < reports[j].Domain
-		}
-		return iend > jend
+	slices.SortStableFunc(l.Reports, func(a, b dmarcdb.DomainFeedback) int {
+		return cmp.Or(cmp.Compare(b.ReportMetadata.DateRange.End, a.ReportMetadata.DateRange.End), strings.Compare(a.Domain, b.Domain))
 	})
-	return reports
+	return l.Reports, l.More
 }
 
 // DMARCReportID returns a single DMARC report.
@@ -1862,10 +514,8 @@ type DMARCSummary struct {
 // period start/end for one or all domains (when domain is empty).
 // The returned summaries are ordered by domain name.
 func (Admin) DMARCSummaries(ctx context.Context, start, end time.Time, domain string) (domainSummaries []DMARCSummary) {
-	reports, err := dmarcdb.RecordsPeriodDomain(ctx, start, end, domain)
-	xcheckf(ctx, err, "fetching dmarc aggregate reports from database")
 	summaries := map[string]DMARCSummary{}
-	for _, r := range reports {
+	err := dmarcdb.RecordsPeriodDomain(ctx, start, end, domain, func(r dmarcdb.DomainFeedback) error {
 		sum := summaries[r.Domain]
 		sum.Domain = r.Domain
 		for _, record := range r.Records {
@@ -1897,15 +547,12 @@ func (Admin) DMARCSummaries(ctx context.Context, start, end time.Time, domain st
 			}
 		}
 		summaries[r.Domain] = sum
-	}
-	sums := make([]DMARCSummary, 0, len(summaries))
-	for _, sum := range summaries {
-		sums = append(sums, sum)
-	}
-	sort.Slice(sums, func(i, j int) bool {
-		return sums[i].Domain < sums[j].Domain
+		return nil
 	})
-	return sums
+	xcheckf(ctx, err, "fetching dmarc aggregate reports from database")
+	return slices.SortedFunc(maps.Values(summaries), func(a, b DMARCSummary) int {
+		return strings.Compare(a.Domain, b.Domain)
+	})
 }
 
 // Reverse is the result of a reverse lookup.
@@ -1970,6 +617,8 @@ func dnsblsStatus(ctx context.Context, log mlog.Log, resolver dns.Resolver) (res
 	return r, using, monitoring
 }
 
+// MonitorDNSBLsSave saves the DNSBL zones to monitor for our IPs, one per line in
+// text, in addition to those used for incoming messages.
 func (Admin) MonitorDNSBLsSave(ctx context.Context, text string) {
 	var zones []dns.Domain
 	publicZones := mox.Conf.Static.Listeners["public"].SMTP.DNSBLZones
@@ -1989,12 +638,12 @@ func (Admin) MonitorDNSBLsSave(ctx context.Context, text string) {
 		zones = append(zones, d)
 	}
 
-	err := admin.ConfigSave(ctx, func(conf *config.Dynamic) {
+	err := admin.ConfigSave(ctx, func(conf *config.Dynamic) error {
 		conf.MonitorDNSBLs = make([]string, len(zones))
-		conf.MonitorDNSBLZones = nil
 		for i, z := range zones {
 			conf.MonitorDNSBLs[i] = z.Name()
 		}
+		return nil
 	})
 	xcheckf(ctx, err, "saving monitoring dnsbl zones")
 }
@@ -2003,58 +652,26 @@ func (Admin) MonitorDNSBLsSave(ctx context.Context, text string) {
 // configured domain.
 func (Admin) DomainRecords(ctx context.Context, domain string) []string {
 	log := pkglog.WithContext(ctx)
-	return DomainRecords(ctx, log, domain)
-}
-
-// DomainRecords is the implementation of API function Admin.DomainRecords, taking
-// a logger.
-func DomainRecords(ctx context.Context, log mlog.Log, domain string) []string {
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parsing domain")
-	dc, ok := mox.Conf.Domain(d)
-	if !ok {
-		xcheckuserf(ctx, errors.New("unknown domain"), "lookup domain")
-	}
-	resolver := dns.StrictResolver{Pkg: "webadmin", Log: pkglog.WithContext(ctx).Logger}
-	_, result, err := resolver.LookupTXT(ctx, domain+".")
-	if !dns.IsNotFound(err) {
-		xcheckf(ctx, err, "looking up record to determine if dnssec is implemented")
-	}
-
-	var certIssuerDomainName, acmeAccountURI string
-	public := mox.Conf.Static.Listeners["public"]
-	if public.TLS != nil && public.TLS.ACME != "" {
-		acme, ok := mox.Conf.Static.ACME[public.TLS.ACME]
-		if ok && acme.Manager.Manager.Client != nil {
-			certIssuerDomainName = acme.IssuerDomainName
-			acc, err := acme.Manager.Manager.Client.GetReg(ctx, "")
-			log.Check(err, "get public acme account")
-			if err == nil {
-				acmeAccountURI = acc.URI
-			}
-		}
-	}
-
-	records, err := admin.DomainRecords(dc, d, result.Authentic, certIssuerDomainName, acmeAccountURI)
+	d, dc := xdomainConfig(ctx, domain)
+	resolver := dns.StrictResolver{Pkg: "webadmin", Log: log.Logger}
+	records, err := admin.DomainRecordsLookup(ctx, log, resolver, dc, d)
 	xcheckf(ctx, err, "dns records")
 	return records
 }
 
 // DomainAdd adds a new domain and reloads the configuration.
 func (Admin) DomainAdd(ctx context.Context, disabled bool, domain, accountName, localpart string) {
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parsing domain")
+	d := xparseDomain(ctx, domain)
 
-	err = admin.DomainAdd(ctx, disabled, d, accountName, smtp.Localpart(norm.NFC.String(localpart)))
+	err := admin.DomainAdd(ctx, disabled, d, accountName, smtp.Localpart(norm.NFC.String(localpart)))
 	xcheckf(ctx, err, "adding domain")
 }
 
 // DomainRemove removes an existing domain and reloads the configuration.
 func (Admin) DomainRemove(ctx context.Context, domain string) {
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parsing domain")
+	d := xparseDomain(ctx, domain)
 
-	err = admin.DomainRemove(ctx, d)
+	err := admin.DomainRemove(ctx, d)
 	xcheckf(ctx, err, "removing domain")
 }
 
@@ -2084,20 +701,13 @@ func (Admin) AddressRemove(ctx context.Context, address string) {
 }
 
 // SetPassword saves a new password for an account, invalidating the previous password.
-// Sessions are not interrupted, and will keep working. New login attempts must use the new password.
+// Sessions and connections of the account end, and its app passwords are removed.
 // Password must be at least 8 characters.
 func (Admin) SetPassword(ctx context.Context, accountName, password string) {
 	log := pkglog.WithContext(ctx)
-	if len(password) < 8 {
-		xusererrorf(ctx, "message must be at least 8 characters")
-	}
-	acc, err := store.OpenAccount(log, accountName, false)
-	xcheckf(ctx, err, "open account")
-	defer func() {
-		err := acc.Close()
-		log.WithContext(ctx).Check(err, "closing account")
-	}()
-	err = acc.SetPassword(log, password)
+	acc, closeAccount := xopenAccount(ctx, accountName)
+	defer closeAccount()
+	err := acc.SetPassword(log, password)
 	xcheckf(ctx, err, "setting password")
 }
 
@@ -2117,14 +727,10 @@ func (Admin) AccountSettingsSave(ctx context.Context, accountName string, maxOut
 func (Admin) AccountLoginDisabledSave(ctx context.Context, accountName string, loginDisabled string) {
 	log := pkglog.WithContext(ctx)
 
-	acc, err := store.OpenAccount(log, accountName, false)
-	xcheckf(ctx, err, "open account")
-	defer func() {
-		err := acc.Close()
-		log.Check(err, "closing account")
-	}()
+	acc, closeAccount := xopenAccount(ctx, accountName)
+	defer closeAccount()
 
-	err = admin.AccountSave(ctx, accountName, func(acc *config.Account) {
+	err := admin.AccountSave(ctx, accountName, func(acc *config.Account) {
 		acc.LoginDisabled = loginDisabled
 	})
 	xcheckf(ctx, err, "saving login disabled account")
@@ -2137,13 +743,9 @@ func (Admin) AccountLoginDisabledSave(ctx context.Context, accountName string, l
 // after the user lost both the authenticator and the recovery codes.
 func (Admin) AccountTOTPDisable(ctx context.Context, accountName string) {
 	log := pkglog.WithContext(ctx)
-	acc, err := store.OpenAccount(log, accountName, false)
-	xcheckf(ctx, err, "open account")
-	defer func() {
-		err := acc.Close()
-		log.Check(err, "closing account")
-	}()
-	err = acc.TOTPDisable(ctx, log)
+	acc, closeAccount := xopenAccount(ctx, accountName)
+	defer closeAccount()
+	err := acc.TOTPDisable(ctx, log)
 	xcheckf(ctx, err, "disable two-factor authentication")
 	err = acc.SessionsClear(ctx, log)
 	xcheckf(ctx, err, "ending sessions")
@@ -2156,17 +758,13 @@ func (Admin) AccountTOTPDisable(ctx context.Context, accountName string) {
 // using them cannot.
 func (Admin) AccountSessionsEnd(ctx context.Context, accountName string, removeAppPasswords bool) {
 	log := pkglog.WithContext(ctx)
-	acc, err := store.OpenAccount(log, accountName, false)
-	xcheckf(ctx, err, "open account")
-	defer func() {
-		err := acc.Close()
-		log.Check(err, "closing account")
-	}()
+	acc, closeAccount := xopenAccount(ctx, accountName)
+	defer closeAccount()
 	if removeAppPasswords {
-		err = acc.AppPasswordRemoveAll(ctx, log)
+		err := acc.AppPasswordRemoveAll(ctx, log)
 		xcheckf(ctx, err, "removing app passwords")
 	}
-	err = acc.SessionsClear(ctx, log)
+	err := acc.SessionsClear(ctx, log)
 	xcheckf(ctx, err, "ending sessions")
 	log.Info("sessions ended by admin", slog.String("account", accountName), slog.Bool("appPasswordsRemoved", removeAppPasswords))
 }
@@ -2174,13 +772,8 @@ func (Admin) AccountSessionsEnd(ctx context.Context, accountName string, removeA
 // AccountAppPasswords returns the app passwords of an account, without their
 // secrets, with their number of open connections.
 func (Admin) AccountAppPasswords(ctx context.Context, accountName string) []store.AppPassword {
-	log := pkglog.WithContext(ctx)
-	acc, err := store.OpenAccount(log, accountName, false)
-	xcheckf(ctx, err, "open account")
-	defer func() {
-		err := acc.Close()
-		log.Check(err, "closing account")
-	}()
+	acc, closeAccount := xopenAccount(ctx, accountName)
+	defer closeAccount()
 	l, err := acc.AppPasswordList(ctx)
 	xcheckf(ctx, err, "listing app passwords")
 	return l
@@ -2190,13 +783,9 @@ func (Admin) AccountAppPasswords(ctx context.Context, accountName string) []stor
 // connections logged in with it.
 func (Admin) AccountAppPasswordRemove(ctx context.Context, accountName string, id int64) {
 	log := pkglog.WithContext(ctx)
-	acc, err := store.OpenAccount(log, accountName, false)
-	xcheckf(ctx, err, "open account")
-	defer func() {
-		err := acc.Close()
-		log.Check(err, "closing account")
-	}()
-	err = acc.AppPasswordRemove(ctx, log, id)
+	acc, closeAccount := xopenAccount(ctx, accountName)
+	defer closeAccount()
+	err := acc.AppPasswordRemove(ctx, log, id)
 	xcheckf(ctx, err, "removing app password")
 	log.Info("app password removed by admin", slog.String("account", accountName), slog.Int64("id", id))
 }
@@ -2204,8 +793,7 @@ func (Admin) AccountAppPasswordRemove(ctx context.Context, accountName string, i
 // ClientConfigsDomain returns configurations for email clients, IMAP and
 // Submission (SMTP) for the domain.
 func (Admin) ClientConfigsDomain(ctx context.Context, domain string) admin.ClientConfigs {
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parsing domain")
+	d := xparseDomain(ctx, domain)
 
 	cc, err := admin.ClientConfigsDomain(d)
 	xcheckf(ctx, err, "client config for domain")
@@ -2465,70 +1053,44 @@ type WebserverConfig struct {
 
 // WebserverConfig returns the current webserver config
 func (Admin) WebserverConfig(ctx context.Context) (conf WebserverConfig) {
-	conf = webserverConfig()
-	conf.WebDomainRedirects = nil
-	return conf
+	return webserverConfig(mox.Conf.DynamicConfig())
 }
 
-func webserverConfig() WebserverConfig {
-	conf := mox.Conf.DynamicConfig()
-	r := conf.WebDNSDomainRedirects
-	l := conf.WebHandlers
-
-	x := make([][2]dns.Domain, 0, len(r))
-	xs := make([][2]string, 0, len(r))
-	for k, v := range r {
-		x = append(x, [2]dns.Domain{k, v})
-		xs = append(xs, [2]string{k.Name(), v.Name()})
+func webserverConfig(conf config.Dynamic) WebserverConfig {
+	redirects := make([][2]dns.Domain, 0, len(conf.WebDNSDomainRedirects))
+	for from, to := range conf.WebDNSDomainRedirects {
+		redirects = append(redirects, [2]dns.Domain{from, to})
 	}
-	sort.Slice(x, func(i, j int) bool {
-		return x[i][0].ASCII < x[j][0].ASCII
-	})
-	sort.Slice(xs, func(i, j int) bool {
-		return xs[i][0] < xs[j][0]
-	})
-	return WebserverConfig{x, xs, l}
+	slices.SortFunc(redirects, func(a, b [2]dns.Domain) int { return strings.Compare(a[0].ASCII, b[0].ASCII) })
+	return WebserverConfig{WebDNSDomainRedirects: redirects, WebHandlers: conf.WebHandlers}
 }
 
 // WebserverConfigSave saves a new webserver config. If oldConf is not equal to
 // the current config, an error is returned.
 func (Admin) WebserverConfigSave(ctx context.Context, oldConf, newConf WebserverConfig) (savedConf WebserverConfig) {
-	current := webserverConfig()
-	webhandlersEqual := func() bool {
-		if len(current.WebHandlers) != len(oldConf.WebHandlers) {
-			return false
-		}
-		for i, wh := range current.WebHandlers {
-			if !wh.Equal(oldConf.WebHandlers[i]) {
-				return false
-			}
-		}
-		return true
-	}
-	if !reflect.DeepEqual(oldConf.WebDNSDomainRedirects, current.WebDNSDomainRedirects) || !webhandlersEqual() {
-		xcheckuserf(ctx, errors.New("config has changed"), "comparing old/current config")
-	}
-
 	// Convert to map, check that there are no duplicates here. The canonicalized
 	// dns.Domain are checked again for uniqueness when parsing the config before
 	// storing.
 	domainRedirects := map[string]string{}
 	for _, x := range newConf.WebDomainRedirects {
 		if _, ok := domainRedirects[x[0]]; ok {
-			xcheckuserf(ctx, errors.New("already present"), "checking redirect %s", x[0])
+			xusererrorf(ctx, "duplicate redirect for domain %s", x[0])
 		}
 		domainRedirects[x[0]] = x[1]
 	}
 
-	err := admin.ConfigSave(ctx, func(conf *config.Dynamic) {
+	err := admin.ConfigSave(ctx, func(conf *config.Dynamic) error {
+		current := webserverConfig(*conf)
+		if !slices.Equal(oldConf.WebDNSDomainRedirects, current.WebDNSDomainRedirects) || !slices.EqualFunc(oldConf.WebHandlers, current.WebHandlers, config.WebHandler.Equal) {
+			return fmt.Errorf("%w: config has changed", admin.ErrRequest)
+		}
 		conf.WebDomainRedirects = domainRedirects
 		conf.WebHandlers = newConf.WebHandlers
+		return nil
 	})
 	xcheckf(ctx, err, "saving webserver config")
 
-	savedConf = webserverConfig()
-	savedConf.WebDomainRedirects = nil
-	return savedConf
+	return Admin{}.WebserverConfig(ctx)
 }
 
 // Transports returns the configured transports, for sending email.
@@ -2547,8 +1109,7 @@ func (Admin) DMARCEvaluationStats(ctx context.Context) map[string]dmarcdb.Evalua
 // DMARCEvaluationsDomain returns all evaluations for aggregate reports for the
 // domain, sorted from oldest to most recent.
 func (Admin) DMARCEvaluationsDomain(ctx context.Context, domain string) (dns.Domain, []dmarcdb.Evaluation) {
-	dom, err := dns.ParseDomain(domain)
-	xcheckf(ctx, err, "parsing domain")
+	dom := xparseDomain(ctx, domain)
 
 	evals, err := dmarcdb.EvaluationsDomain(ctx, dom)
 	xcheckf(ctx, err, "get evaluations for domain")
@@ -2557,10 +1118,9 @@ func (Admin) DMARCEvaluationsDomain(ctx context.Context, domain string) (dns.Dom
 
 // DMARCRemoveEvaluations removes evaluations for a domain.
 func (Admin) DMARCRemoveEvaluations(ctx context.Context, domain string) {
-	dom, err := dns.ParseDomain(domain)
-	xcheckf(ctx, err, "parsing domain")
+	dom := xparseDomain(ctx, domain)
 
-	err = dmarcdb.RemoveEvaluationsDomain(ctx, dom)
+	err := dmarcdb.RemoveEvaluationsDomain(ctx, dom)
 	xcheckf(ctx, err, "removing evaluations for domain")
 }
 
@@ -2603,8 +1163,7 @@ func (Admin) TLSRPTResults(ctx context.Context) []tlsrptdb.TLSResult {
 
 // TLSRPTResultsPolicyDomain returns the TLS results for a domain.
 func (Admin) TLSRPTResultsDomain(ctx context.Context, isRcptDom bool, policyDomain string) (dns.Domain, []tlsrptdb.TLSResult) {
-	dom, err := dns.ParseDomain(policyDomain)
-	xcheckf(ctx, err, "parsing domain")
+	dom := xparseDomain(ctx, policyDomain)
 
 	if isRcptDom {
 		results, err := tlsrptdb.ResultsRecipientDomain(ctx, dom)
@@ -2620,8 +1179,7 @@ func (Admin) TLSRPTResultsDomain(ctx context.Context, isRcptDom bool, policyDoma
 // form from DNS, and error with the TLSRPT record as a string.
 func (Admin) LookupTLSRPTRecord(ctx context.Context, domain string) (record *TLSRPTRecord, txt string, errstr string) {
 	log := pkglog.WithContext(ctx)
-	dom, err := dns.ParseDomain(domain)
-	xcheckf(ctx, err, "parsing domain")
+	dom := xparseDomain(ctx, domain)
 
 	resolver := dns.StrictResolver{Pkg: "webadmin", Log: log.Logger}
 	r, txt, err := tlsrpt.Lookup(ctx, log.Logger, resolver, dom)
@@ -2641,14 +1199,13 @@ func (Admin) LookupTLSRPTRecord(ctx context.Context, domain string) (record *TLS
 // TLSRPTRemoveResults removes the TLS results for a domain for the given day. If
 // day is empty, all results are removed.
 func (Admin) TLSRPTRemoveResults(ctx context.Context, isRcptDom bool, domain string, day string) {
-	dom, err := dns.ParseDomain(domain)
-	xcheckf(ctx, err, "parsing domain")
+	dom := xparseDomain(ctx, domain)
 
 	if isRcptDom {
-		err = tlsrptdb.RemoveResultsRecipientDomain(ctx, dom, day)
+		err := tlsrptdb.RemoveResultsRecipientDomain(ctx, dom, day)
 		xcheckf(ctx, err, "removing tls results")
 	} else {
-		err = tlsrptdb.RemoveResultsPolicyDomain(ctx, dom, day)
+		err := tlsrptdb.RemoveResultsPolicyDomain(ctx, dom, day)
 		xcheckf(ctx, err, "removing tls results")
 	}
 }
@@ -2686,7 +1243,7 @@ func (Admin) TLSRPTSuppressExtend(ctx context.Context, id int64, until time.Time
 // LookupCid turns an ID from a Received header into a cid as used in logging.
 func (Admin) LookupCid(ctx context.Context, recvID string) (cid string) {
 	v, err := mox.ReceivedToCid(recvID)
-	xcheckf(ctx, err, "received id to cid")
+	xcheckuserf(ctx, err, "received id to cid")
 	return fmt.Sprintf("%x", v)
 }
 
@@ -2714,8 +1271,9 @@ func (Admin) DomainRoutesSave(ctx context.Context, domainName string, routes []c
 
 // RoutesSave saves global routes.
 func (Admin) RoutesSave(ctx context.Context, routes []config.Route) {
-	err := admin.ConfigSave(ctx, func(config *config.Dynamic) {
+	err := admin.ConfigSave(ctx, func(config *config.Dynamic) error {
 		config.Routes = routes
+		return nil
 	})
 	xcheckf(ctx, err, "saving global routes")
 }
@@ -2776,20 +1334,24 @@ func (Admin) DomainLocalpartConfigSave(ctx context.Context, domainName string, l
 	xcheckf(ctx, err, "saving localpart settings for domain")
 }
 
+// xcheckReportLocalpart checks the localpart of a new reporting address. These can
+// contain a localpart catchall separator for backwards compatibility (hence not
+// enforced when parsing the config files), but we don't allow creating them.
+func xcheckReportLocalpart(ctx context.Context, d config.Domain, localpart string) {
+	for _, sep := range d.LocalpartCatchallSeparatorsEffective {
+		if strings.Contains(localpart, sep) {
+			xusererrorf(ctx, "reporting address cannot contain catchall separator %q in localpart (%q)", sep, localpart)
+		}
+	}
+}
+
 // DomainDMARCAddressSave saves the DMARC reporting address/processing
 // configuration for a domain. If localpart is empty, processing reports is
 // disabled.
 func (Admin) DomainDMARCAddressSave(ctx context.Context, domainName, localpart, domain, account, mailbox string) {
 	err := admin.DomainSave(ctx, domainName, func(d *config.Domain) error {
-		// DMARC reporting addresses can contain the localpart catchall separator(s) for
-		// backwards compability (hence not enforced when parsing the config files), but we
-		// don't allow creating them.
 		if d.DMARC == nil || d.DMARC.Localpart != localpart {
-			for _, sep := range d.LocalpartCatchallSeparatorsEffective {
-				if strings.Contains(localpart, sep) {
-					xusererrorf(ctx, "dmarc reporting address cannot contain catchall separator %q in localpart (%q)", sep, localpart)
-				}
-			}
+			xcheckReportLocalpart(ctx, *d, localpart)
 		}
 
 		if localpart == "" {
@@ -2812,15 +1374,8 @@ func (Admin) DomainDMARCAddressSave(ctx context.Context, domainName, localpart, 
 // disabled.
 func (Admin) DomainTLSRPTAddressSave(ctx context.Context, domainName, localpart, domain, account, mailbox string) {
 	err := admin.DomainSave(ctx, domainName, func(d *config.Domain) error {
-		// TLS reporting addresses can contain the localpart catchall separator(s) for
-		// backwards compability (hence not enforced when parsing the config files), but we
-		// don't allow creating them.
 		if d.TLSRPT == nil || d.TLSRPT.Localpart != localpart {
-			for _, sep := range d.LocalpartCatchallSeparatorsEffective {
-				if strings.Contains(localpart, sep) {
-					xusererrorf(ctx, "tls reporting address cannot contain catchall separator %q in localpart (%q)", sep, localpart)
-				}
-			}
+			xcheckReportLocalpart(ctx, *d, localpart)
 		}
 
 		if localpart == "" {
@@ -2860,8 +1415,7 @@ func (Admin) DomainMTASTSSave(ctx context.Context, domainName, policyID string, 
 // DomainDKIMAdd adds a DKIM selector for a domain, generating a new private
 // key. The selector is not enabled for signing.
 func (Admin) DomainDKIMAdd(ctx context.Context, domainName, selector, algorithm, hash string, headerRelaxed, bodyRelaxed, seal bool, headers []string, lifetime time.Duration) {
-	d, err := dns.ParseDomain(domainName)
-	xcheckuserf(ctx, err, "parsing domain")
+	d := xparseDomain(ctx, domainName)
 	s, err := dns.ParseDomain(selector)
 	xcheckuserf(ctx, err, "parsing selector")
 	err = admin.DKIMAdd(ctx, d, s, algorithm, hash, headerRelaxed, bodyRelaxed, seal, headers, lifetime)
@@ -2870,8 +1424,7 @@ func (Admin) DomainDKIMAdd(ctx context.Context, domainName, selector, algorithm,
 
 // DomainDKIMRemove removes a DKIM selector for a domain.
 func (Admin) DomainDKIMRemove(ctx context.Context, domainName, selector string) {
-	d, err := dns.ParseDomain(domainName)
-	xcheckuserf(ctx, err, "parsing domain")
+	d := xparseDomain(ctx, domainName)
 	s, err := dns.ParseDomain(selector)
 	xcheckuserf(ctx, err, "parsing selector")
 	err = admin.DKIMRemove(ctx, d, s)
@@ -2951,17 +1504,18 @@ func (Admin) DomainExternalMXSave(ctx context.Context, domainName string, extern
 func xparseAddress(ctx context.Context, lp, domain string) smtp.Address {
 	xlp, err := smtp.ParseLocalpart(lp)
 	xcheckuserf(ctx, err, "parsing localpart")
-	d, err := dns.ParseDomain(domain)
-	xcheckuserf(ctx, err, "parsing domain")
+	d := xparseDomain(ctx, domain)
 	return smtp.NewAddress(xlp, d)
 }
 
+// AliasAdd adds an alias.
 func (Admin) AliasAdd(ctx context.Context, aliaslp string, domainName string, alias config.Alias) {
 	addr := xparseAddress(ctx, aliaslp, domainName)
 	err := admin.AliasAdd(ctx, addr, alias)
 	xcheckf(ctx, err, "adding alias")
 }
 
+// AliasUpdate changes the settings of an alias, not its members.
 func (Admin) AliasUpdate(ctx context.Context, aliaslp string, domainName string, postPublic, listMembers, allowMsgFrom bool) {
 	addr := xparseAddress(ctx, aliaslp, domainName)
 	alias := config.Alias{
@@ -2973,28 +1527,35 @@ func (Admin) AliasUpdate(ctx context.Context, aliaslp string, domainName string,
 	xcheckf(ctx, err, "saving alias")
 }
 
+// AliasRemove removes an alias.
 func (Admin) AliasRemove(ctx context.Context, aliaslp string, domainName string) {
 	addr := xparseAddress(ctx, aliaslp, domainName)
 	err := admin.AliasRemove(ctx, addr)
 	xcheckf(ctx, err, "removing alias")
 }
 
+// AliasAddressesAdd adds members to an alias.
 func (Admin) AliasAddressesAdd(ctx context.Context, aliaslp string, domainName string, addresses []string) {
 	addr := xparseAddress(ctx, aliaslp, domainName)
 	err := admin.AliasAddressesAdd(ctx, addr, addresses)
 	xcheckf(ctx, err, "adding address to alias")
 }
 
+// AliasAddressesRemove removes members from an alias.
 func (Admin) AliasAddressesRemove(ctx context.Context, aliaslp string, domainName string, addresses []string) {
 	addr := xparseAddress(ctx, aliaslp, domainName)
 	err := admin.AliasAddressesRemove(ctx, addr, addresses)
 	xcheckf(ctx, err, "removing address from alias")
 }
 
+// TLSPublicKeys returns the TLS public keys for logins of an account, or of all
+// accounts if accountOpt is empty.
 func (Admin) TLSPublicKeys(ctx context.Context, accountOpt string) ([]store.TLSPublicKey, error) {
 	return store.TLSPublicKeyList(ctx, accountOpt)
 }
 
+// LoginAttempts returns the most recent login attempts of an account, or of all
+// accounts if accountName is empty.
 func (Admin) LoginAttempts(ctx context.Context, accountName string, limit int) []store.LoginAttempt {
 	l, err := store.LoginAttemptList(ctx, accountName, limit)
 	xcheckf(ctx, err, "listing login attempts")

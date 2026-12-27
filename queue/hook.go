@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/textproto"
+	"net/url"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -81,7 +82,7 @@ type HookResult struct {
 	Duration time.Duration
 	URL      string
 	Success  bool
-	Code     int // eg 200, 404, 500. 2xx implies success.
+	Code     int // eg 200, 404, 500. Only 200 is success.
 	Error    string
 	Response string // Max 512 bytes of HTTP response body.
 }
@@ -92,12 +93,17 @@ func (h Hook) attrs() []slog.Attr {
 	if h.IsIncoming {
 		event = "incoming"
 	}
+	// Only the host: the URL can hold a password or token.
+	var host string
+	if u, err := url.Parse(h.URL); err == nil {
+		host = u.Host
+	}
 	return []slog.Attr{
 		slog.Int64("webhookid", h.ID),
 		slog.Int("attempts", h.Attempts),
 		slog.Int64("msgid", h.QueueMsgID),
 		slog.String("account", h.Account),
-		slog.String("url", h.URL),
+		slog.String("host", host),
 		slog.String("fromid", h.FromID),
 		slog.String("messageid", h.MessageID),
 		slog.String("event", event),
@@ -260,7 +266,7 @@ func (f HookFilter) apply(q *bstore.Query[Hook]) error {
 }
 
 type HookSort struct {
-	Field  string // "Queued" or "NextAttempt"/"".
+	Field  string // "Submitted" or "NextAttempt"/"".
 	LastID int64  // If > 0, we return objects beyond this, less/greater depending on Asc.
 	Last   any    // Value of Field for last object. Must be set iff LastID is set.
 	Asc    bool   // Ascending, or descending.
@@ -269,50 +275,11 @@ type HookSort struct {
 func (s HookSort) apply(q *bstore.Query[Hook]) error {
 	switch s.Field {
 	case "", "NextAttempt":
-		s.Field = "NextAttempt"
+		return applySort(q, "NextAttempt", s.LastID, s.Last, s.Asc, func(h Hook) (int64, time.Time) { return h.ID, h.NextAttempt })
 	case "Submitted":
-		s.Field = "Submitted"
-	default:
-		return fmt.Errorf("unknown sort order field %q", s.Field)
+		return applySort(q, "Submitted", s.LastID, s.Last, s.Asc, func(h Hook) (int64, time.Time) { return h.ID, h.Submitted })
 	}
-
-	if s.LastID > 0 {
-		ls, ok := s.Last.(string)
-		if !ok {
-			return fmt.Errorf("last should be string with time, not %T %q", s.Last, s.Last)
-		}
-		last, err := time.Parse(time.RFC3339Nano, ls)
-		if err != nil {
-			last, err = time.Parse(time.RFC3339, ls)
-		}
-		if err != nil {
-			return fmt.Errorf("parsing last %q as time: %v", s.Last, err)
-		}
-		q.FilterNotEqual("ID", s.LastID)
-		var fieldEqual func(h Hook) bool
-		if s.Field == "NextAttempt" {
-			fieldEqual = func(h Hook) bool { return h.NextAttempt.Equal(last) }
-		} else {
-			fieldEqual = func(h Hook) bool { return h.Submitted.Equal(last) }
-		}
-		if s.Asc {
-			q.FilterGreaterEqual(s.Field, last)
-			q.FilterFn(func(h Hook) bool {
-				return !fieldEqual(h) || h.ID > s.LastID
-			})
-		} else {
-			q.FilterLessEqual(s.Field, last)
-			q.FilterFn(func(h Hook) bool {
-				return !fieldEqual(h) || h.ID < s.LastID
-			})
-		}
-	}
-	if s.Asc {
-		q.SortAsc(s.Field, "ID")
-	} else {
-		q.SortDesc(s.Field, "ID")
-	}
-	return nil
+	return fmt.Errorf("unknown sort order field %q", s.Field)
 }
 
 // HookQueueSize returns the number of webhooks in the queue.
@@ -377,7 +344,7 @@ func (f HookRetiredFilter) apply(q *bstore.Query[HookRetired]) error {
 }
 
 type HookRetiredSort struct {
-	Field  string // "Queued" or "LastActivity"/"".
+	Field  string // "Submitted" or "LastActivity"/"".
 	LastID int64  // If > 0, we return objects beyond this, less/greater depending on Asc.
 	Last   any    // Value of Field for last object. Must be set iff LastID is set.
 	Asc    bool   // Ascending, or descending.
@@ -386,50 +353,11 @@ type HookRetiredSort struct {
 func (s HookRetiredSort) apply(q *bstore.Query[HookRetired]) error {
 	switch s.Field {
 	case "", "LastActivity":
-		s.Field = "LastActivity"
+		return applySort(q, "LastActivity", s.LastID, s.Last, s.Asc, func(h HookRetired) (int64, time.Time) { return h.ID, h.LastActivity })
 	case "Submitted":
-		s.Field = "Submitted"
-	default:
-		return fmt.Errorf("unknown sort order field %q", s.Field)
+		return applySort(q, "Submitted", s.LastID, s.Last, s.Asc, func(h HookRetired) (int64, time.Time) { return h.ID, h.Submitted })
 	}
-
-	if s.LastID > 0 {
-		ls, ok := s.Last.(string)
-		if !ok {
-			return fmt.Errorf("last should be string with time, not %T %q", s.Last, s.Last)
-		}
-		last, err := time.Parse(time.RFC3339Nano, ls)
-		if err != nil {
-			last, err = time.Parse(time.RFC3339, ls)
-		}
-		if err != nil {
-			return fmt.Errorf("parsing last %q as time: %v", s.Last, err)
-		}
-		q.FilterNotEqual("ID", s.LastID)
-		var fieldEqual func(hr HookRetired) bool
-		if s.Field == "LastActivity" {
-			fieldEqual = func(hr HookRetired) bool { return hr.LastActivity.Equal(last) }
-		} else {
-			fieldEqual = func(hr HookRetired) bool { return hr.Submitted.Equal(last) }
-		}
-		if s.Asc {
-			q.FilterGreaterEqual(s.Field, last)
-			q.FilterFn(func(hr HookRetired) bool {
-				return !fieldEqual(hr) || hr.ID > s.LastID
-			})
-		} else {
-			q.FilterLessEqual(s.Field, last)
-			q.FilterFn(func(hr HookRetired) bool {
-				return !fieldEqual(hr) || hr.ID < s.LastID
-			})
-		}
-	}
-	if s.Asc {
-		q.SortAsc(s.Field, "ID")
-	} else {
-		q.SortDesc(s.Field, "ID")
-	}
-	return nil
+	return fmt.Errorf("unknown sort order field %q", s.Field)
 }
 
 // HookRetiredList returns retired webhooks according to filter and sort.
@@ -531,7 +459,7 @@ func HookCancel(ctx context.Context, log mlog.Log, filter HookFilter) (affected 
 	return affected, nil
 }
 
-func hookCompose(m Msg, url, authz string, event webhook.OutgoingEvent, suppressing bool, code int, secodeOpt string) (Hook, error) {
+func hookCompose(m Msg, hookURL, authz string, event webhook.OutgoingEvent, suppressing bool, code int, secodeOpt string) (Hook, error) {
 	now := time.Now()
 
 	var lastError string
@@ -570,7 +498,7 @@ func hookCompose(m Msg, url, authz string, event webhook.OutgoingEvent, suppress
 		Subject:       m.Subject,
 		Extra:         m.Extra,
 		Account:       m.SenderAccount,
-		URL:           url,
+		URL:           hookURL,
 		Authorization: authz,
 		IsIncoming:    false,
 		OutgoingEvent: string(event),
@@ -876,7 +804,7 @@ func PartStructure(log mlog.Log, p *message.Part) (webhook.Structure, error) {
 	for i := range p.Parts {
 		var err error
 		parts[i], err = PartStructure(log, &p.Parts[i])
-		if err != nil && !errors.Is(err, message.ErrParamEncoding) {
+		if err != nil {
 			return webhook.Structure{}, err
 		}
 	}
@@ -925,7 +853,7 @@ func parseSMTPCodes(line string) (code int, secode string) {
 		return 0, ""
 	}
 	v, err := strconv.ParseUint(t[0], 10, 64)
-	if err != nil || code >= 600 {
+	if err != nil || v >= 600 {
 		return 0, ""
 	}
 	if len(t) >= 2 && (strings.HasPrefix(t[1], "4.") || strings.HasPrefix(t[1], "5.")) {
@@ -973,17 +901,19 @@ func hookInsert(tx *bstore.Tx, h *Hook, now time.Time, accountKeepPeriod time.Du
 func addresses(al []message.Address) []webhook.NameAddress {
 	l := make([]webhook.NameAddress, len(al))
 	for i, a := range al {
-		addr := a.User + "@" + a.Host
-		pa, err := smtp.ParseAddress(addr)
-		if err == nil {
-			addr = pa.Pack(true)
-		}
-		l[i] = webhook.NameAddress{
-			Name:    a.Name,
-			Address: addr,
-		}
+		l[i] = webhook.NameAddress{Name: a.Name, Address: FormatAddress(a)}
 	}
 	return l
+}
+
+// FormatAddress returns the address for use in webhooks and the webapi. The sender
+// of a message chooses the addresses in it: it is empty if it could not be parsed.
+func FormatAddress(a message.Address) string {
+	addr, err := smtp.ParseAddress(a.User + "@" + a.Host)
+	if err != nil {
+		return ""
+	}
+	return addr.Pack(true)
 }
 
 var (
@@ -1006,15 +936,14 @@ func startHookQueue(done chan struct{}) {
 		select {
 		case <-mox.Shutdown.Done():
 			for len(busyHookURLs) > 0 {
-				url := <-hookDeliveryResults
-				delete(busyHookURLs, url)
+				delete(busyHookURLs, <-hookDeliveryResults)
 			}
 			done <- struct{}{}
 			return
 		case <-hookqueue:
 		case <-timer.C:
-		case url := <-hookDeliveryResults:
-			delete(busyHookURLs, url)
+		case u := <-hookDeliveryResults:
+			delete(busyHookURLs, u)
 		}
 
 		if len(busyHookURLs) >= maxConcurrentHookDeliveries {
@@ -1051,7 +980,7 @@ func hookLaunchWork(log mlog.Log, busyURLs map[string]struct{}) int {
 	q := bstore.QueryDB[Hook](mox.Shutdown, DB)
 	q.FilterLessEqual("NextAttempt", time.Now())
 	q.SortAsc("NextAttempt")
-	q.Limit(maxConcurrentHookDeliveries)
+	q.Limit(maxConcurrentHookDeliveries - len(busyURLs))
 	if len(busyURLs) > 0 {
 		var urls []any
 		for u := range busyURLs {
@@ -1124,8 +1053,12 @@ func hookDeliver(log mlog.Log, h Hook) {
 	h.NextAttempt = now.Add(backoff)
 	h.Results = append(h.Results, HookResult{Start: now, URL: h.URL, Error: resultErrorDelivering})
 	result := &h.Results[len(h.Results)-1]
-	if err := DB.Update(mox.Shutdown, &h); err != nil {
+	if err := DB.Update(mox.Shutdown, &h); err == bstore.ErrAbsent {
+		qlog.Debug("webhook canceled or superseded just before delivery")
+		return
+	} else if err != nil {
 		qlog.Errorx("storing webhook delivery attempt", err)
+		mox.Sleep(mox.Shutdown, time.Second) // The webhook is still due.
 		return
 	}
 
@@ -1181,7 +1114,9 @@ func updateRetiredHook(tx *bstore.Tx, h Hook, result *HookResult) error {
 	// Hook is gone. It may have been superseded and moved to HookRetired while we were
 	// delivering it. If so, add the result to the retired hook.
 	hr := HookRetired{ID: h.ID}
-	if err := tx.Get(&hr); err != nil {
+	if err := tx.Get(&hr); err == bstore.ErrAbsent {
+		return nil // Retired webhooks are not kept.
+	} else if err != nil {
 		return fmt.Errorf("result for webhook that was no longer in webhook queue or retired webhooks: %v", err)
 	}
 	result.Error += "(superseded)"
@@ -1237,8 +1172,9 @@ func hookInternalAddr(ip netip.Addr) bool {
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || sharedAddrSpace.Contains(ip)
 }
 
-func HookPost(ctx context.Context, log mlog.Log, hookID int64, attempt int, url, authz string, payload string) (code int, response string, rerr error) {
-	req, err := http.NewRequestWithContext(ctx, "POST", url, strings.NewReader(payload))
+// HookPost makes a webhook call. Only response status 200 is a success.
+func HookPost(ctx context.Context, log mlog.Log, hookID int64, attempt int, hookURL, authz string, payload string) (code int, response string, rerr error) {
+	req, err := http.NewRequestWithContext(ctx, "POST", hookURL, strings.NewReader(payload))
 	if err != nil {
 		return 0, "", fmt.Errorf("new request: %v", err)
 	}
@@ -1253,6 +1189,10 @@ func HookPost(ctx context.Context, log mlog.Log, hookID int64, attempt int, url,
 	resp, err := hookClient.Do(req)
 	metricHookRequest.Observe(float64(time.Since(t0)) / float64(time.Second))
 	if err != nil {
+		// Without the URL, which can hold a password or token.
+		if uerr, ok := errors.AsType[*url.Error](err); ok {
+			err = uerr.Err
+		}
 		metricHookResult.WithLabelValues("error").Inc()
 		log.Debugx("webhook http transaction", err)
 		return 0, "", fmt.Errorf("http transact: %v", err)

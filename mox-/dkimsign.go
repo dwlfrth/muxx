@@ -36,7 +36,7 @@ func DKIMSelectors(dkimConf config.DKIM) []dkim.Selector {
 
 // DKIMSign looks up the domain for "from", and uses its DKIM configuration to
 // generate DKIM-Signature headers, for inclusion in a message. The
-// DKIM-Signatur headers, are returned. If no domain was found an empty string and
+// DKIM-Signature headers, are returned. If no domain was found an empty string and
 // nil error is returned.
 func DKIMSign(ctx context.Context, log mlog.Log, from smtp.Path, smtputf8 bool, data []byte) (string, error) {
 	// Add DKIM signature for domain, even if higher up than the full mail hostname.

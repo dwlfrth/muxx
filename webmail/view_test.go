@@ -556,3 +556,35 @@ func (r eventReader) Get(name string, event any) {
 		}
 	}
 }
+
+// TestSSELimit checks that an account keeps at most sseMaxPerAccount event
+// streams, the oldest closed for a new one: there was no limit.
+func TestSSELimit(t *testing.T) {
+	other := sseRegister("other")
+	defer other.unregister()
+	var l []sse
+	for range sseMaxPerAccount + 1 {
+		l = append(l, sseRegister("mjl"))
+	}
+	defer func() {
+		for _, s := range l {
+			s.unregister()
+		}
+	}()
+	closed := func(s sse) bool {
+		select {
+		case <-s.Evict:
+			return true
+		default:
+			return false
+		}
+	}
+	if !closed(l[0]) {
+		t.Fatalf("oldest stream not closed past the limit")
+	}
+	for _, s := range append(l[1:], other) {
+		if closed(s) {
+			t.Fatalf("stream %d closed, expected only the oldest of the account", s.ID)
+		}
+	}
+}

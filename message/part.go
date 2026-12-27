@@ -19,15 +19,13 @@ import (
 	"mime/quotedprintable"
 	"net/mail"
 	"net/textproto"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
-	"golang.org/x/text/encoding/ianaindex"
-
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/smtp"
-	"slices"
 )
 
 // Pedantic enables stricter parsing.
@@ -633,22 +631,7 @@ func parseHeader(r io.Reader) (textproto.MIMEHeader, error) {
 	return h, nil
 }
 
-var wordDecoder = mime.WordDecoder{
-	CharsetReader: func(charset string, r io.Reader) (io.Reader, error) {
-		switch strings.ToLower(charset) {
-		case "", "us-ascii", "utf-8":
-			return r, nil
-		}
-		enc, _ := ianaindex.MIME.Encoding(charset)
-		if enc == nil {
-			enc, _ = ianaindex.IANA.Encoding(charset)
-		}
-		if enc == nil {
-			return r, fmt.Errorf("unknown charset %q", charset)
-		}
-		return enc.NewDecoder().Reader(r), nil
-	},
-}
+var wordDecoder = mime.WordDecoder{CharsetReader: charsetReader}
 
 func parseEnvelope(log mlog.Log, h mail.Header) (*Envelope, error) {
 	date, _ := h.Date()
@@ -1132,17 +1115,6 @@ func (b *bufAt) take(n int, consume, midline bool) []byte {
 		b.midline = midline
 	}
 	return b.scratch
-}
-
-// PeekByte returns the next unread byte, or an error.
-func (b *bufAt) PeekByte() (byte, error) {
-	if err := b.ensure(); err != nil {
-		return 0, err
-	}
-	if b.nbuf == 0 {
-		return 0, io.EOF
-	}
-	return b.buf[0], nil
 }
 
 // offsetReader reads from p.r starting from offset, and RawLineCount on p.

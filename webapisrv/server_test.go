@@ -16,6 +16,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +146,29 @@ func TestServer(t *testing.T) {
 			expCode = http.StatusTooManyRequests
 		}
 		testHTTPHdrsBody(s, "POST", "/v0/Send", map[string]string{"Authorization": "Basic " + base64.StdEncoding.EncodeToString([]byte("mjl@mox.example:badpassword"))}, "", expCode, tooMany, "", "")
+	}
+	mox.LimitersInit()
+
+	// Concurrent bad auth is limited too: the limiter was checked before the
+	// password and only added to after, so concurrent requests all got checked.
+	var wg sync.WaitGroup
+	var checked atomic.Int32
+	for range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := httptest.NewRequest("POST", "/v0/Send", nil)
+			r.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("mjl@mox.example:badpassword")))
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code == http.StatusUnauthorized {
+				checked.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := checked.Load(); n > 10 {
+		t.Fatalf("%d of 40 concurrent requests with a bad password were checked, expected at most 10", n)
 	}
 	mox.LimitersInit()
 
@@ -538,6 +563,37 @@ func TestServer(t *testing.T) {
 	terrcode(t, err, "messageNotFound") // No longer.
 	_, err = client.MessageDelete(ctxbg, webapi.MessageDeleteRequest{MsgID: 1 + 999})
 	terrcode(t, err, "messageNotFound")
+
+	// A request takes at most twice the maximum message size: files of a multipart
+	// request were written to temporary files, of any size.
+	{
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		mw.WriteField("request", "{}")
+		fw, _ := mw.CreateFormFile("x", "big.bin")
+		fw.Write(bytes.Repeat([]byte("a"), int(2*s.maxMsgSize)))
+		mw.Close()
+		r := httptest.NewRequest("POST", "/v0/Send", &body)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		r.Header.Set("Authorization", authz)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		tcompare(t, w.Code, http.StatusBadRequest)
+		if !strings.Contains(w.Body.String(), "request body too large") {
+			t.Fatalf("got %s, expected request body too large", w.Body.String())
+		}
+	}
+
+	// Sends count toward the daily limit of 30 messages: they were only checked.
+	var limitErr error
+	for i := range 10 {
+		r := sendReq
+		r.Message.MessageID = fmt.Sprintf("<limit%d@localhost>", i)
+		if _, limitErr = client.Send(ctxbg, r); limitErr != nil {
+			break
+		}
+	}
+	terrcode(t, limitErr, "messageLimitReached")
 }
 
 func tdata(t *testing.T, r io.Reader, exp string) {

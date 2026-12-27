@@ -20,29 +20,28 @@ var metricPanic = promauto.NewCounterVec(
 type Panic string
 
 const (
-	Ctl              Panic = "ctl"
-	Import           Panic = "import"
-	Serve            Panic = "serve"
-	Imapserver       Panic = "imapserver"
-	Dmarcdb          Panic = "dmarcdb"
-	Mtastsdb         Panic = "mtastsdb"
-	Queue            Panic = "queue"
-	Smtpclient       Panic = "smtpclient"
-	Smtpserver       Panic = "smtpserver"
-	Tlsrptdb         Panic = "tlsrptdb"
-	Dkimverify       Panic = "dkimverify"
-	Spfverify        Panic = "spfverify"
-	Upgradethreads   Panic = "upgradethreads"
-	Importmanage     Panic = "importmanage"
-	Importmessages   Panic = "importmessages"
-	Store            Panic = "store"
-	Webadmin         Panic = "webadmin"
-	Webapi           Panic = "webapi"
-	Webmailsendevent Panic = "webmailsendevent"
-	Webmail          Panic = "webmail"
-	Webmailrequest   Panic = "webmailrequest"
-	Webmailquery     Panic = "webmailquery"
-	Webmailhandle    Panic = "webmailhandle"
+	Ctl            Panic = "ctl"
+	Import         Panic = "import"
+	Serve          Panic = "serve"
+	Imapserver     Panic = "imapserver"
+	Dmarcdb        Panic = "dmarcdb"
+	Mtastsdb       Panic = "mtastsdb"
+	Queue          Panic = "queue"
+	Smtpclient     Panic = "smtpclient"
+	Smtpserver     Panic = "smtpserver"
+	Tlsrptdb       Panic = "tlsrptdb"
+	Dkimverify     Panic = "dkimverify"
+	Spfverify      Panic = "spfverify"
+	Upgradethreads Panic = "upgradethreads"
+	Importmanage   Panic = "importmanage"
+	Importmessages Panic = "importmessages"
+	Store          Panic = "store"
+	Webadmin       Panic = "webadmin"
+	Webapi         Panic = "webapi"
+	Webmail        Panic = "webmail"
+	Webmailrequest Panic = "webmailrequest"
+	Webmailquery   Panic = "webmailquery"
+	Webmailhandle  Panic = "webmailhandle"
 )
 
 func init() {
@@ -53,17 +52,20 @@ func init() {
 		Import,
 		Serve,
 		Imapserver,
+		Dmarcdb,
 		Mtastsdb,
 		Queue,
 		Smtpclient,
 		Smtpserver,
+		Tlsrptdb,
 		Dkimverify,
 		Spfverify,
 		Upgradethreads,
 		Importmanage,
 		Importmessages,
+		Store,
 		Webadmin,
-		Webmailsendevent,
+		Webapi,
 		Webmail,
 		Webmailrequest,
 		Webmailquery,

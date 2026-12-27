@@ -12,7 +12,7 @@ import (
 var (
 	listWildcards  = "%*"
 	char           = charRange('\x01', '\x7f')
-	ctl            = charRange('\x01', '\x19')
+	ctl            = charRange('\x01', '\x1f') + "\x7f"
 	quotedSpecials = `"\`
 	respSpecials   = "]"
 	atomChar       = charRemove(char, "(){ "+ctl+listWildcards+quotedSpecials+respSpecials)
@@ -54,6 +54,7 @@ type parser struct {
 	contexts    []string // What we're parsing, for error messages.
 	literals    int      // Literals in command, for limit.
 	literalSize int64    // Total size of literals in command, for limit.
+	searchDepth int      // Nesting of search keys, for limit.
 	conn        *conn
 }
 
@@ -72,7 +73,7 @@ func toUpper(s string) string {
 }
 
 func newParser(s string, conn *conn) *parser {
-	return &parser{s, toUpper(s), 0, nil, 0, 0, conn}
+	return &parser{orig: s, upper: toUpper(s), conn: conn}
 }
 
 func (p *parser) xerrorf(format string, args ...any) {
@@ -279,27 +280,26 @@ func (p *parser) xtakelist(l ...string) string {
 	return w
 }
 
-func (p *parser) xstring() (r string) {
+func (p *parser) xstring() string {
 	if p.take(`"`) {
 		esc := false
-		r := ""
+		var b strings.Builder
 		for i, c := range p.orig[p.o:] {
-			if c == '\\' {
-				esc = true
-			} else if c == '\x00' || c == '\r' || c == '\n' {
+			if c == '\x00' || c == '\r' || c == '\n' {
 				p.xerrorf("invalid nul, cr or lf in string")
 			} else if esc {
-				if c == '\\' || c == '"' {
-					r += string(c)
-					esc = false
-				} else {
+				if c != '\\' && c != '"' {
 					p.xerrorf("invalid escape char %c", c)
 				}
+				b.WriteRune(c)
+				esc = false
+			} else if c == '\\' {
+				esc = true
 			} else if c == '"' {
 				p.o += i + 1
-				return r
+				return b.String()
 			} else {
-				r += string(c)
+				b.WriteRune(c)
 			}
 		}
 		p.xerrorf("missing closing dquote in string")
@@ -684,14 +684,6 @@ func (p *parser) xdigit() string {
 	return s
 }
 
-// ../rfc/9051:6492 ../rfc/3501:4695
-func (p *parser) xdateDayFixed() int {
-	if p.take(" ") {
-		return xint(p, p.xdigit())
-	}
-	return xint(p, p.xdigit()+p.xdigit())
-}
-
 var months = []string{"jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
 
 // ../rfc/9051:6495 ../rfc/3501:4698
@@ -706,44 +698,22 @@ func (p *parser) xdateMonth() time.Month {
 	return 0
 }
 
-// ../rfc/9051:7120 ../rfc/3501:5067
-func (p *parser) xtime() (int, int, int) {
-	h := xint(p, p.xtaken(2))
-	p.xtake(":")
-	m := xint(p, p.xtaken(2))
-	p.xtake(":")
-	s := xint(p, p.xtaken(2))
-	return h, m, s
-}
-
-// ../rfc/9051:7159 ../rfc/3501:5083
-func (p *parser) xzone() (string, int) {
-	sign := p.xtakelist("+", "-")
-	s := p.xtaken(4)
-	v := xint(p, s)
-	seconds := (v/100)*3600 + (v%100)*60
-	if sign[0] == '-' {
-		seconds = -seconds
-	}
-	return sign + s, seconds
-}
-
 // ../rfc/9051:6502 ../rfc/3501:4713
 func (p *parser) xdateTime() time.Time {
 	// DQUOTE date-day-fixed "-" date-month "-" date-year SP time SP zone DQUOTE
+	const layout = "_2-Jan-2006 15:04:05 -0700"
 	p.xtake(`"`)
-	day := p.xdateDayFixed()
-	p.xtake("-")
-	month := p.xdateMonth()
-	p.xtake("-")
-	year := xint(p, p.xtaken(4))
-	p.xspace()
-	hours, minutes, seconds := p.xtime()
-	p.xspace()
-	name, zoneSeconds := p.xzone()
+	s := p.xtaken(len(layout))
 	p.xtake(`"`)
-	loc := time.FixedZone(name, zoneSeconds)
-	return time.Date(year, month, day, hours, minutes, seconds, 0, loc)
+	tm, err := time.Parse(layout, s)
+	if err != nil {
+		p.xerrorf("bad date-time: %v", err)
+	}
+	// Such a time cannot be written as JSON, for the webmail and webhooks.
+	if _, offset := tm.Zone(); offset <= -24*3600 || offset >= 24*3600 {
+		p.xerrorf("bad time zone")
+	}
+	return tm
 }
 
 // xcheckAppendSize refuses a message for APPEND or REPLACE larger than
@@ -829,9 +799,19 @@ var searchKeyWords = []string{
 	"SAVEDBEFORE", "SAVEDON", "SAVEDSINCE", "SAVEDATESUPPORTED", // SAVEDATE extension, ../rfc/8514:203
 }
 
+// Nesting of search keys, with parentheses, NOT and OR. Without a limit, a command
+// of about 3 MB, continued over lines with literals, recursed past the stack limit,
+// a fatal error that ended the process.
+const searchDepthMax = 100
+
 // ../rfc/9051:6923 ../rfc/3501:4957, MODSEQ ../rfc/7162:2492
 // differences: rfc 9051 removes NEW, OLD, RECENT and makes SMALLER and LARGER number64 instead of number.
 func (p *parser) xsearchKey() *searchKey {
+	p.searchDepth++
+	defer func() { p.searchDepth-- }()
+	if p.searchDepth > searchDepthMax {
+		p.xerrorf("search keys nested more than %d deep", searchDepthMax)
+	}
 	if p.take("(") {
 		sk := p.xsearchKey()
 		l := []searchKey{*sk}
@@ -850,61 +830,24 @@ func (p *parser) xsearchKey() *searchKey {
 
 	sk := &searchKey{op: w}
 	switch sk.op {
-	case "ALL":
-	case "ANSWERED":
-	case "BCC":
+	case "ALL", "ANSWERED", "DELETED", "DRAFT", "FLAGGED", "NEW", "OLD", "RECENT", "SEEN",
+		"UNANSWERED", "UNDELETED", "UNDRAFT", "UNFLAGGED", "UNSEEN", "SAVEDATESUPPORTED":
+	case "BCC", "BODY", "CC", "FROM", "SUBJECT", "TEXT", "TO":
 		p.xspace()
 		sk.astring = p.xastring()
-	case "BEFORE":
-		p.xspace()
-		sk.date = p.xdate()
-	case "BODY":
-		p.xspace()
-		sk.astring = p.xastring()
-	case "CC":
-		p.xspace()
-		sk.astring = p.xastring()
-	case "DELETED":
-	case "FLAGGED":
-	case "FROM":
-		p.xspace()
-		sk.astring = p.xastring()
-	case "KEYWORD":
-		p.xspace()
-		sk.atom = p.xatom()
-	case "NEW":
-	case "OLD":
-	case "ON":
-		p.xspace()
-		sk.date = p.xdate()
-	case "RECENT":
-	case "SEEN":
-	case "SINCE":
-		p.xspace()
-		sk.date = p.xdate()
-	case "SUBJECT":
-		p.xspace()
-		sk.astring = p.xastring()
-	case "TEXT":
-		p.xspace()
-		sk.astring = p.xastring()
-	case "TO":
-		p.xspace()
-		sk.astring = p.xastring()
-	case "UNANSWERED":
-	case "UNDELETED":
-	case "UNFLAGGED":
-	case "UNKEYWORD":
-		p.xspace()
-		sk.atom = p.xatom()
-	case "UNSEEN":
-	case "DRAFT":
 	case "HEADER":
 		p.xspace()
 		sk.headerField = p.xastring()
 		p.xspace()
 		sk.astring = p.xastring()
-	case "LARGER":
+	case "BEFORE", "ON", "SINCE", "SENTBEFORE", "SENTON", "SENTSINCE",
+		"SAVEDBEFORE", "SAVEDON", "SAVEDSINCE": // ../rfc/8514:267
+		p.xspace()
+		sk.date = p.xdate()
+	case "KEYWORD", "UNKEYWORD":
+		p.xspace()
+		sk.atom = p.xatom()
+	case "LARGER", "SMALLER":
 		p.xspace()
 		sk.number = p.xnumber64()
 	case "NOT":
@@ -915,22 +858,9 @@ func (p *parser) xsearchKey() *searchKey {
 		sk.searchKey = p.xsearchKey()
 		p.xspace()
 		sk.searchKey2 = p.xsearchKey()
-	case "SENTBEFORE":
-		p.xspace()
-		sk.date = p.xdate()
-	case "SENTON":
-		p.xspace()
-		sk.date = p.xdate()
-	case "SENTSINCE":
-		p.xspace()
-		sk.date = p.xdate()
-	case "SMALLER":
-		p.xspace()
-		sk.number = p.xnumber64()
 	case "UID":
 		p.xspace()
 		sk.uidSet = p.xnumSet()
-	case "UNDRAFT":
 	case "MODSEQ":
 		// ../rfc/7162:1045 ../rfc/7162:2499
 		p.xspace()
@@ -950,10 +880,6 @@ func (p *parser) xsearchKey() *searchKey {
 		sk.clientModseq = &v
 		// MODSEQ is a CONDSTORE-enabling parameter. ../rfc/7162:377
 		p.conn.enabled[capCondstore] = true
-	case "SAVEDBEFORE", "SAVEDON", "SAVEDSINCE":
-		p.xspace()
-		sk.date = p.xdate() // ../rfc/8514:267
-	case "SAVEDATESUPPORTED":
 	case "OLDER", "YOUNGER":
 		p.xspace()
 		sk.number = int64(p.xnznumber())

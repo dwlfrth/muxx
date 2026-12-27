@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestCheckMailboxName(t *testing.T) {
 	tests := []struct {
@@ -15,6 +18,8 @@ func TestCheckMailboxName(t *testing.T) {
 		{"Inbox", true, "Inbox", false, false},
 		{"Inbox", false, "", true, true},
 		{"bad//name", false, "", false, true},
+		{strings.Repeat("a", 1000), false, strings.Repeat("a", 1000), false, false},
+		{strings.Repeat("a", 1001), false, "", false, true},
 	}
 
 	for _, test := range tests {

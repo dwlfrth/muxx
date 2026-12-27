@@ -107,16 +107,16 @@ func TestDMARCDB(t *testing.T) {
 
 	start := time.Unix(1596412800, 0)
 	end := time.Unix(1596499199, 0)
-	records, err = RecordsPeriodDomain(ctxbg, start, end, "example.org")
+	records, err = recordsPeriod(start, end, "example.org")
 	if err != nil || len(records) != 1 || !reflect.DeepEqual(&records[0].Feedback, feedback) {
 		t.Fatalf("records: got err %v, records %#v, expected no error, single record with feedback %#v", err, records, feedback)
 	}
 
-	records, err = RecordsPeriodDomain(ctxbg, end, end, "example.org")
+	records, err = recordsPeriod(end, end, "example.org")
 	if err != nil || len(records) != 0 {
 		t.Fatalf("records: got err %v, records %#v, expected no error and no records", err, records)
 	}
-	records, err = RecordsPeriodDomain(ctxbg, start, end, "other.example")
+	records, err = recordsPeriod(start, end, "other.example")
 	if err != nil || len(records) != 0 {
 		t.Fatalf("records: got err %v, records %#v, expected no error and no records", err, records)
 	}
@@ -183,15 +183,12 @@ func TestReportLimits(t *testing.T) {
 		}
 	}
 
-	if err := AddReport(ctxbg, report(maxReportRecords+1), dns.Domain{ASCII: "sender.example"}); err == nil {
-		t.Fatalf("report with %d records stored, want error", maxReportRecords+1)
-	}
 	big := report(1)
 	big.Records[0].Identifiers.EnvelopeTo = strings.Repeat("x", reportday.MaxReportSize)
 	if err := AddReport(ctxbg, big, dns.Domain{ASCII: "sender.example"}); !errors.Is(err, ErrReportLimit) {
 		t.Fatalf("report over reportday.MaxReportSize: got err %v, expected ErrReportLimit", err)
 	}
-	err := AddReport(ctxbg, report(maxReportRecords), dns.Domain{ASCII: "sender.example"})
+	err := AddReport(ctxbg, report(dmarcrpt.MaxRecords), dns.Domain{ASCII: "sender.example"})
 	tcheckf(t, err, "report with maximum records")
 
 	// Subdomains count for their organizational domain.
@@ -207,9 +204,9 @@ func TestReportLimits(t *testing.T) {
 
 	// All senders together store at most maxRecordsPerDay records a day, each sender
 	// within its own limits. 10,100 are stored above.
-	stored := maxReportRecords + maxReportsPerDay
+	stored := dmarcrpt.MaxRecords + maxReportsPerDay
 	for i := 0; stored < maxRecordsPerDay; i++ {
-		n := min(maxReportRecords, maxRecordsPerDay-stored)
+		n := min(dmarcrpt.MaxRecords, maxRecordsPerDay-stored)
 		err := AddReport(ctxbg, report(n), dns.Domain{ASCII: fmt.Sprintf("sender%d.example", i)})
 		tcheckf(t, err, "report within limit for all senders")
 		stored += n
@@ -238,4 +235,12 @@ func TestReportLimitIndex(t *testing.T) {
 	if n := after.Records.Get - before.Records.Get; n >= nold {
 		t.Fatalf("adding a report read %d records, expected fewer than the %d old reports", n, nold)
 	}
+}
+
+func recordsPeriod(start, end time.Time, domain string) (l []DomainFeedback, err error) {
+	err = RecordsPeriodDomain(ctxbg, start, end, domain, func(r DomainFeedback) error {
+		l = append(l, r)
+		return nil
+	})
+	return
 }

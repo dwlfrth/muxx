@@ -259,20 +259,286 @@
 		}
 		return i < 0 ? void 0 : v.substring(i + 1);
 	}, "oidcCSRFTokenTake");
+	var errmsg = /* @__PURE__ */ __name((err) => "" + (err.message || "(no error message)"), "errmsg");
+	var localStorageGet = /* @__PURE__ */ __name((k) => {
+		try {
+			return window.localStorage.getItem(k);
+		} catch (err) {
+			return null;
+		}
+	}, "localStorageGet");
+	var localStorageRemove = /* @__PURE__ */ __name((k) => {
+		try {
+			return window.localStorage.removeItem(k);
+		} catch (err) {
+		}
+	}, "localStorageRemove");
+	var popupStyle = { backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" };
+	var loginStyles = {
+		overlay: style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }),
+		reason: style({ marginBottom: "2ex", textAlign: "center" }),
+		popup: style({ ...popupStyle, marginBottom: "20vh" })
+	};
+	var loginForm = /* @__PURE__ */ __name((kind, title, client2, reason, styles = loginStyles) => {
+		return new Promise((resolve, _) => {
+			const origFocus = document.activeElement;
+			const isAdmin = kind === "webadmin";
+			let reasonElem;
+			let fieldset;
+			let autosize;
+			let username;
+			let password;
+			let code;
+			let codeLabel;
+			let codeStep = false;
+			let sso;
+			const root = dom.div(styles.overlay, dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(styles.reason, reason) : dom.div(), dom.div(styles.popup, dom.form(/* @__PURE__ */ __name(async function submit(e) {
+				e.preventDefault();
+				e.stopPropagation();
+				reasonElem.remove();
+				try {
+					fieldset.disabled = true;
+					const loginToken = await client2.LoginPrep();
+					const token = await client2.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
+					const address = codeStep ? oidcCSRFTokenTake(kind) || "" : username.value;
+					try {
+						window.localStorage.setItem(kind + "csrftoken", token);
+						if (kind === "webaccount") {
+							window.localStorage.setItem("webaccountaddress", address);
+						}
+					} catch (err) {
+						console.log("saving csrf token in localStorage", err);
+					}
+					if (codeStep) {
+						oidcCodeStepEnd();
+					}
+					root.remove();
+					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
+						origFocus.focus();
+					}
+					resolve(token);
+				} catch (err) {
+					if (codeStep && err.code === "user:oidcExpired") {
+						window.alert("Error: " + errmsg(err));
+						oidcCodeStepEnd();
+						window.location.reload();
+						return;
+					}
+					if (err.code === "user:totpRequired") {
+						codeLabel.style.display = "block";
+						code.required = true;
+						code.focus();
+						return;
+					}
+					console.log("login error", err);
+					window.alert("Error: " + errmsg(err));
+				} finally {
+					fieldset.disabled = false;
+				}
+			}, "submit"), fieldset = dom.fieldset(dom.h1(title), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div(isAdmin ? "Email address of an account with admin rights" : "Email address", style({ marginBottom: ".5ex" })), autosize = dom.span(dom._class("autosize"), username = dom.input(isAdmin ? [] : attr.required(""), attr.autocomplete("email"), attr.placeholder(isAdmin ? "empty for the admin password" : "jane@example.org"), /* @__PURE__ */ __name(function change() {
+				autosize.dataset.value = username.value;
+			}, "change"), /* @__PURE__ */ __name(function input() {
+				autosize.dataset.value = username.value;
+			}, "input")))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
+			document.body.appendChild(root);
+			client2.LoginOIDCEnabled().then((ok) => {
+				if (ok) {
+					sso.style.display = "";
+				}
+			}, (err) => console.log("checking single sign-on", err));
+			codeStep = oidcCodeStep(username, password, code);
+			if (codeStep) {
+				code.focus();
+			} else {
+				username.focus();
+			}
+		});
+	}, "loginForm");
+	var popupStyled = /* @__PURE__ */ __name((overlay, content, closed, ...kids) => {
+		const origFocus = document.activeElement;
+		const close = /* @__PURE__ */ __name(() => {
+			if (!root.parentNode) {
+				return;
+			}
+			closed();
+			root.remove();
+			if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
+				origFocus.focus();
+			}
+		}, "close");
+		let contentElem;
+		const root = dom.div(overlay, /* @__PURE__ */ __name(function keydown(e) {
+			if (e.key === "Escape") {
+				e.stopPropagation();
+				close();
+			}
+		}, "keydown"), /* @__PURE__ */ __name(function click(e) {
+			e.stopPropagation();
+			close();
+		}, "click"), contentElem = dom.div(attr.tabindex("0"), content, /* @__PURE__ */ __name(function click(e) {
+			e.stopPropagation();
+		}, "click"), kids));
+		document.body.appendChild(root);
+		contentElem.focus();
+		return close;
+	}, "popupStyled");
+	var popup = /* @__PURE__ */ __name((...kids) => popupStyled(style({ position: "fixed", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0, 0, 0, 0.1)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1" }), style(popupStyle), () => {
+	}, ...kids), "popup");
+	var check = /* @__PURE__ */ __name(async (elem, p) => {
+		try {
+			elem.disabled = true;
+			return await p;
+		} catch (err) {
+			console.log({ err });
+			window.alert("Error: " + errmsg(err));
+			throw err;
+		} finally {
+			elem.disabled = false;
+		}
+	}, "check");
+	var prewrap = /* @__PURE__ */ __name((...l) => dom.span(style({ whiteSpace: "pre-wrap" }), l), "prewrap");
+	var crumblink = /* @__PURE__ */ __name((text, path) => {
+		return {
+			text,
+			path
+		};
+	}, "crumblink");
+	var pageHeader = /* @__PURE__ */ __name((kind, version, client2, user, l) => {
+		const crumbs2 = l.map((e) => typeof e === "string" ? { text: productTitled(e, version), path: "" } : { text: productTitled(e.text, version), path: e.path });
+		document.title = crumbs2.map((e) => e.text).join(" - ");
+		return [
+			dom.div(style({ float: "right" }), user, " ", dom.clickbutton("Logout", attr.title("Logout, invalidating this session."), /* @__PURE__ */ __name(async function click(e) {
+				const b = e.target;
+				try {
+					b.disabled = true;
+					await client2.Logout();
+				} catch (err) {
+					console.log("logout", err);
+					window.alert("Error: " + errmsg(err));
+				} finally {
+					b.disabled = false;
+				}
+				localStorageRemove(kind + "address");
+				localStorageRemove(kind + "csrftoken");
+				window.location.reload();
+			}, "click"))),
+			dom.h1(crumbs2.map((e, index2) => [index2 === 0 ? [] : " / ", e.path ? dom.a(e.text, attr.href(e.path)) : prewrap(e.text)])),
+			dom.br()
+		];
+	}, "pageHeader");
+	var pageFooter = /* @__PURE__ */ __name((version, goos, goarch) => dom.div(style({ marginTop: "6ex", opacity: 0.75 }), productName(version) === "mox" ? [dom.a(attr.href("https://www.xmox.nl"), attr.rel("noopener noreferrer"), "mox"), " "] : [], version, " ", goos, "/", goarch, ", ", dom.a(attr.href("licenses.txt"), "licenses")), "pageFooter");
+	var second = 1e3 * 1e3 * 1e3;
+	var minute = 60 * second;
+	var hour = 60 * minute;
+	var day = 24 * hour;
+	var week = 7 * day;
+	var parseDuration = /* @__PURE__ */ __name((s) => {
+		if (!s) {
+			return 0;
+		}
+		const m = s.match(/^([0-9]+)([wdhms])$/);
+		if (!m) {
+			throw new Error('bad duration "' + s + '", expected a whole number and a unit, e.g. "3d"');
+		}
+		return parseInt(m[1]) * { w: week, d: day, h: hour, m: minute, s: second }[m[2]];
+	}, "parseDuration");
+	var formatDuration = /* @__PURE__ */ __name((v, goDuration) => {
+		if (v === 0) {
+			return "";
+		}
+		const is = /* @__PURE__ */ __name((period2) => v > 0 && Math.round(v / period2) === v / period2, "is");
+		const format = /* @__PURE__ */ __name((period2, s) => "" + v / period2 + s, "format");
+		if (!goDuration && is(week)) {
+			return format(week, "w");
+		}
+		if (!goDuration && is(day)) {
+			return format(day, "d");
+		}
+		if (is(hour)) {
+			return format(hour, "h");
+		}
+		if (is(minute)) {
+			return format(minute, "m");
+		}
+		return format(second, "s");
+	}, "formatDuration");
+	var randomPassword = /* @__PURE__ */ __name(() => {
+		const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_;:,<.>/";
+		const b = new Uint8Array(1);
+		let s = "";
+		while (s.length < 12) {
+			self.crypto.getRandomValues(b);
+			if (b[0] < 256 - 256 % chars.length) {
+				s += chars[b[0] % chars.length];
+			}
+		}
+		return s;
+	}, "randomPassword");
+	var domainName = /* @__PURE__ */ __name((d) => d.Unicode || d.ASCII, "domainName");
+	var domainString = /* @__PURE__ */ __name((d) => d.Unicode ? d.Unicode + " (" + d.ASCII + ")" : d.ASCII, "domainString");
+	var box = /* @__PURE__ */ __name((color, ...l) => [
+		dom.div(style({
+			display: "inline-block",
+			padding: ".125em .25em",
+			backgroundColor: color,
+			borderRadius: "3px",
+			margin: ".5ex 0"
+		}), l),
+		dom.br()
+	], "box");
+	var formatQuotaSize = /* @__PURE__ */ __name((v) => {
+		if (v === 0) {
+			return "0";
+		}
+		const m = 1024 * 1024;
+		const g = m * 1024;
+		const t = g * 1024;
+		if (Math.floor(v / t) * t === v) {
+			return "" + v / t + "t";
+		} else if (Math.floor(v / g) * g === v) {
+			return "" + v / g + "g";
+		} else if (Math.floor(v / m) * m === v) {
+			return "" + v / m + "m";
+		}
+		return "" + v;
+	}, "formatQuotaSize");
+	var routePages = /* @__PURE__ */ __name((elem, render) => {
+		let curhash;
+		let last = 0;
+		const hashChange = /* @__PURE__ */ __name(async () => {
+			const hash = window.location.hash;
+			if (curhash === hash) {
+				last++;
+				elem.classList.remove("loading");
+				return;
+			}
+			const n = ++last;
+			elem.classList.add("loading");
+			try {
+				const root = await render(hash.replace(/^#/, "").split("/").map(decodeURIComponent));
+				if (n !== last) {
+					return;
+				}
+				if (window.moxBeforeDisplay) {
+					window.moxBeforeDisplay(root);
+				}
+				dom._kids(elem, root);
+				curhash = hash;
+			} catch (err) {
+				console.log({ err });
+				if (n !== last) {
+					return;
+				}
+				window.alert("Error: " + errmsg(err));
+				window.location.hash = curhash || "";
+			}
+			elem.classList.remove("loading");
+		}, "hashChange");
+		window.addEventListener("hashchange", hashChange);
+		hashChange();
+	}, "routePages");
 
 	// .js/webadmin/api.js
-	var DMARCPolicy;
-	(function(DMARCPolicy2) {
-		DMARCPolicy2["PolicyEmpty"] = "";
-		DMARCPolicy2["PolicyNone"] = "none";
-		DMARCPolicy2["PolicyQuarantine"] = "quarantine";
-		DMARCPolicy2["PolicyReject"] = "reject";
-	})(DMARCPolicy || (DMARCPolicy = {}));
-	var Align;
-	(function(Align2) {
-		Align2["AlignStrict"] = "s";
-		Align2["AlignRelaxed"] = "r";
-	})(Align || (Align = {}));
 	var Mode;
 	(function(Mode2) {
 		Mode2["ModeEnforce"] = "enforce";
@@ -291,46 +557,28 @@
 		AuthResult2["AuthError"] = "error";
 		AuthResult2["AuthAborted"] = "aborted";
 	})(AuthResult || (AuthResult = {}));
+	var DMARCPolicy;
+	(function(DMARCPolicy2) {
+		DMARCPolicy2["PolicyEmpty"] = "";
+		DMARCPolicy2["PolicyNone"] = "none";
+		DMARCPolicy2["PolicyQuarantine"] = "quarantine";
+		DMARCPolicy2["PolicyReject"] = "reject";
+	})(DMARCPolicy || (DMARCPolicy = {}));
+	var Align;
+	(function(Align2) {
+		Align2["AlignStrict"] = "s";
+		Align2["AlignRelaxed"] = "r";
+	})(Align || (Align = {}));
 	var structTypes = { "Account": true, "Address": true, "AddressAlias": true, "Alias": true, "AliasAddress": true, "AppPassword": true, "AuthResults": true, "AutoconfCheckResult": true, "AutodiscoverCheckResult": true, "AutodiscoverSRV": true, "AutomaticJunkFlags": true, "Canonicalization": true, "CheckResult": true, "ClientConfigs": true, "ClientConfigsEntry": true, "ConfigDomain": true, "DANECheckResult": true, "DKIM": true, "DKIMAuthResult": true, "DKIMCheckResult": true, "DKIMRecord": true, "DMARC": true, "DMARCCheckResult": true, "DMARCRecord": true, "DMARCSummary": true, "DNSSECResult": true, "DateRange": true, "Destination": true, "Directive": true, "Domain": true, "DomainFeedback": true, "Dynamic": true, "Evaluation": true, "EvaluationStat": true, "Extension": true, "FailureDetails": true, "Filter": true, "HoldRule": true, "Hook": true, "HookFilter": true, "HookResult": true, "HookRetired": true, "HookRetiredFilter": true, "HookRetiredSort": true, "HookSort": true, "IPDomain": true, "IPRevCheckResult": true, "Identifiers": true, "IncomingWebhook": true, "JunkFilter": true, "LoginAttempt": true, "MTASTS": true, "MTASTSCheckResult": true, "MTASTSRecord": true, "MX": true, "MXCheckResult": true, "Modifier": true, "Msg": true, "MsgResult": true, "MsgRetired": true, "OutgoingWebhook": true, "Pair": true, "Policy": true, "PolicyEvaluated": true, "PolicyOverrideReason": true, "PolicyPublished": true, "PolicyRecord": true, "Record": true, "Report": true, "ReportMetadata": true, "ReportRecord": true, "Result": true, "ResultPolicy": true, "RetiredFilter": true, "RetiredSort": true, "Reverse": true, "Route": true, "Row": true, "RspamdBayes": true, "RspamdStatus": true, "Ruleset": true, "SMTPAuth": true, "SPFAuthResult": true, "SPFCheckResult": true, "SPFRecord": true, "SRV": true, "SRVConfCheckResult": true, "STSMX": true, "Selector": true, "Sort": true, "SubjectPass": true, "Summary": true, "SuppressAddress": true, "TLSCheckResult": true, "TLSPublicKey": true, "TLSRPT": true, "TLSRPTCheckResult": true, "TLSRPTDateRange": true, "TLSRPTRecord": true, "TLSRPTSummary": true, "TLSRPTSuppressAddress": true, "TLSReportRecord": true, "TLSResult": true, "Transport": true, "TransportDirect": true, "TransportFail": true, "TransportSMTP": true, "TransportSocks": true, "URI": true, "WebForward": true, "WebHandler": true, "WebInternal": true, "WebRedirect": true, "WebStatic": true, "WebserverConfig": true };
 	var stringsTypes = { "Align": true, "AuthResult": true, "CSRFToken": true, "DMARCPolicy": true, "IP": true, "Localpart": true, "Mode": true, "RUA": true };
 	var intsTypes = {};
 	var types = {
-		"CheckResult": { "Name": "CheckResult", "Docs": "", "Fields": [{ "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "DNSSEC", "Docs": "", "Typewords": ["DNSSECResult"] }, { "Name": "IPRev", "Docs": "", "Typewords": ["IPRevCheckResult"] }, { "Name": "MX", "Docs": "", "Typewords": ["MXCheckResult"] }, { "Name": "TLS", "Docs": "", "Typewords": ["TLSCheckResult"] }, { "Name": "DANE", "Docs": "", "Typewords": ["DANECheckResult"] }, { "Name": "SPF", "Docs": "", "Typewords": ["SPFCheckResult"] }, { "Name": "DKIM", "Docs": "", "Typewords": ["DKIMCheckResult"] }, { "Name": "DMARC", "Docs": "", "Typewords": ["DMARCCheckResult"] }, { "Name": "HostTLSRPT", "Docs": "", "Typewords": ["TLSRPTCheckResult"] }, { "Name": "DomainTLSRPT", "Docs": "", "Typewords": ["TLSRPTCheckResult"] }, { "Name": "MTASTS", "Docs": "", "Typewords": ["MTASTSCheckResult"] }, { "Name": "SRVConf", "Docs": "", "Typewords": ["SRVConfCheckResult"] }, { "Name": "Autoconf", "Docs": "", "Typewords": ["AutoconfCheckResult"] }, { "Name": "Autodiscover", "Docs": "", "Typewords": ["AutodiscoverCheckResult"] }] },
-		"DNSSECResult": { "Name": "DNSSECResult", "Docs": "", "Fields": [{ "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"IPRevCheckResult": { "Name": "IPRevCheckResult", "Docs": "", "Fields": [{ "Name": "Hostname", "Docs": "", "Typewords": ["Domain"] }, { "Name": "IPNames", "Docs": "", "Typewords": ["{}", "[]", "string"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"Domain": { "Name": "Domain", "Docs": "", "Fields": [{ "Name": "ASCII", "Docs": "", "Typewords": ["string"] }, { "Name": "Unicode", "Docs": "", "Typewords": ["string"] }] },
-		"MXCheckResult": { "Name": "MXCheckResult", "Docs": "", "Fields": [{ "Name": "Records", "Docs": "", "Typewords": ["[]", "MX"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"MX": { "Name": "MX", "Docs": "", "Fields": [{ "Name": "Host", "Docs": "", "Typewords": ["string"] }, { "Name": "Pref", "Docs": "", "Typewords": ["int32"] }, { "Name": "IPs", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"TLSCheckResult": { "Name": "TLSCheckResult", "Docs": "", "Fields": [{ "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"DANECheckResult": { "Name": "DANECheckResult", "Docs": "", "Fields": [{ "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"SPFCheckResult": { "Name": "SPFCheckResult", "Docs": "", "Fields": [{ "Name": "DomainTXT", "Docs": "", "Typewords": ["string"] }, { "Name": "DomainRecord", "Docs": "", "Typewords": ["nullable", "SPFRecord"] }, { "Name": "HostTXT", "Docs": "", "Typewords": ["string"] }, { "Name": "HostRecord", "Docs": "", "Typewords": ["nullable", "SPFRecord"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"SPFRecord": { "Name": "SPFRecord", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Directives", "Docs": "", "Typewords": ["[]", "Directive"] }, { "Name": "Redirect", "Docs": "", "Typewords": ["string"] }, { "Name": "Explanation", "Docs": "", "Typewords": ["string"] }, { "Name": "Other", "Docs": "", "Typewords": ["[]", "Modifier"] }] },
-		"Directive": { "Name": "Directive", "Docs": "", "Fields": [{ "Name": "Qualifier", "Docs": "", "Typewords": ["string"] }, { "Name": "Mechanism", "Docs": "", "Typewords": ["string"] }, { "Name": "DomainSpec", "Docs": "", "Typewords": ["string"] }, { "Name": "IPstr", "Docs": "", "Typewords": ["string"] }, { "Name": "IP4CIDRLen", "Docs": "", "Typewords": ["nullable", "int32"] }, { "Name": "IP6CIDRLen", "Docs": "", "Typewords": ["nullable", "int32"] }] },
-		"Modifier": { "Name": "Modifier", "Docs": "", "Fields": [{ "Name": "Key", "Docs": "", "Typewords": ["string"] }, { "Name": "Value", "Docs": "", "Typewords": ["string"] }] },
-		"DKIMCheckResult": { "Name": "DKIMCheckResult", "Docs": "", "Fields": [{ "Name": "Records", "Docs": "", "Typewords": ["[]", "DKIMRecord"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"DKIMRecord": { "Name": "DKIMRecord", "Docs": "", "Fields": [{ "Name": "Selector", "Docs": "", "Typewords": ["string"] }, { "Name": "TXT", "Docs": "", "Typewords": ["string"] }, { "Name": "Record", "Docs": "", "Typewords": ["nullable", "Record"] }] },
-		"Record": { "Name": "Record", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Hashes", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Key", "Docs": "", "Typewords": ["string"] }, { "Name": "Notes", "Docs": "", "Typewords": ["string"] }, { "Name": "Pubkey", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "Services", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Flags", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"DMARCCheckResult": { "Name": "DMARCCheckResult", "Docs": "", "Fields": [{ "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "TXT", "Docs": "", "Typewords": ["string"] }, { "Name": "Record", "Docs": "", "Typewords": ["nullable", "DMARCRecord"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"DMARCRecord": { "Name": "DMARCRecord", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Policy", "Docs": "", "Typewords": ["DMARCPolicy"] }, { "Name": "SubdomainPolicy", "Docs": "", "Typewords": ["DMARCPolicy"] }, { "Name": "AggregateReportAddresses", "Docs": "", "Typewords": ["[]", "URI"] }, { "Name": "FailureReportAddresses", "Docs": "", "Typewords": ["[]", "URI"] }, { "Name": "ADKIM", "Docs": "", "Typewords": ["Align"] }, { "Name": "ASPF", "Docs": "", "Typewords": ["Align"] }, { "Name": "AggregateReportingInterval", "Docs": "", "Typewords": ["int32"] }, { "Name": "FailureReportingOptions", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "ReportingFormat", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Percentage", "Docs": "", "Typewords": ["int32"] }] },
-		"URI": { "Name": "URI", "Docs": "", "Fields": [{ "Name": "Address", "Docs": "", "Typewords": ["string"] }, { "Name": "MaxSize", "Docs": "", "Typewords": ["uint64"] }, { "Name": "Unit", "Docs": "", "Typewords": ["string"] }] },
-		"TLSRPTCheckResult": { "Name": "TLSRPTCheckResult", "Docs": "", "Fields": [{ "Name": "TXT", "Docs": "", "Typewords": ["string"] }, { "Name": "Record", "Docs": "", "Typewords": ["nullable", "TLSRPTRecord"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"TLSRPTRecord": { "Name": "TLSRPTRecord", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "RUAs", "Docs": "", "Typewords": ["[]", "[]", "RUA"] }, { "Name": "Extensions", "Docs": "", "Typewords": ["[]", "Extension"] }] },
-		"Extension": { "Name": "Extension", "Docs": "", "Fields": [{ "Name": "Key", "Docs": "", "Typewords": ["string"] }, { "Name": "Value", "Docs": "", "Typewords": ["string"] }] },
-		"MTASTSCheckResult": { "Name": "MTASTSCheckResult", "Docs": "", "Fields": [{ "Name": "TXT", "Docs": "", "Typewords": ["string"] }, { "Name": "Record", "Docs": "", "Typewords": ["nullable", "MTASTSRecord"] }, { "Name": "PolicyText", "Docs": "", "Typewords": ["string"] }, { "Name": "Policy", "Docs": "", "Typewords": ["nullable", "Policy"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"MTASTSRecord": { "Name": "MTASTSRecord", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "ID", "Docs": "", "Typewords": ["string"] }, { "Name": "Extensions", "Docs": "", "Typewords": ["[]", "Pair"] }] },
-		"Pair": { "Name": "Pair", "Docs": "", "Fields": [{ "Name": "Key", "Docs": "", "Typewords": ["string"] }, { "Name": "Value", "Docs": "", "Typewords": ["string"] }] },
-		"Policy": { "Name": "Policy", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Mode", "Docs": "", "Typewords": ["Mode"] }, { "Name": "MX", "Docs": "", "Typewords": ["[]", "STSMX"] }, { "Name": "MaxAgeSeconds", "Docs": "", "Typewords": ["int32"] }, { "Name": "Extensions", "Docs": "", "Typewords": ["[]", "Pair"] }] },
-		"STSMX": { "Name": "STSMX", "Docs": "", "Fields": [{ "Name": "Wildcard", "Docs": "", "Typewords": ["bool"] }, { "Name": "Domain", "Docs": "", "Typewords": ["Domain"] }] },
-		"SRVConfCheckResult": { "Name": "SRVConfCheckResult", "Docs": "", "Fields": [{ "Name": "SRVs", "Docs": "", "Typewords": ["{}", "[]", "SRV"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"SRV": { "Name": "SRV", "Docs": "", "Fields": [{ "Name": "Target", "Docs": "", "Typewords": ["string"] }, { "Name": "Port", "Docs": "", "Typewords": ["uint16"] }, { "Name": "Priority", "Docs": "", "Typewords": ["uint16"] }, { "Name": "Weight", "Docs": "", "Typewords": ["uint16"] }] },
-		"AutoconfCheckResult": { "Name": "AutoconfCheckResult", "Docs": "", "Fields": [{ "Name": "ClientSettingsDomainIPs", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "IPs", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"AutodiscoverCheckResult": { "Name": "AutodiscoverCheckResult", "Docs": "", "Fields": [{ "Name": "Records", "Docs": "", "Typewords": ["[]", "AutodiscoverSRV"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
-		"AutodiscoverSRV": { "Name": "AutodiscoverSRV", "Docs": "", "Fields": [{ "Name": "Target", "Docs": "", "Typewords": ["string"] }, { "Name": "Port", "Docs": "", "Typewords": ["uint16"] }, { "Name": "Priority", "Docs": "", "Typewords": ["uint16"] }, { "Name": "Weight", "Docs": "", "Typewords": ["uint16"] }, { "Name": "IPs", "Docs": "", "Typewords": ["[]", "string"] }] },
 		"ConfigDomain": { "Name": "ConfigDomain", "Docs": "", "Fields": [{ "Name": "Disabled", "Docs": "", "Typewords": ["bool"] }, { "Name": "ExternalMX", "Docs": "", "Typewords": ["bool"] }, { "Name": "Description", "Docs": "", "Typewords": ["string"] }, { "Name": "LoginOIDC", "Docs": "", "Typewords": ["bool"] }, { "Name": "ClientSettingsDomain", "Docs": "", "Typewords": ["string"] }, { "Name": "LocalpartCatchallSeparator", "Docs": "", "Typewords": ["string"] }, { "Name": "LocalpartCatchallSeparators", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "LocalpartCaseSensitive", "Docs": "", "Typewords": ["bool"] }, { "Name": "DKIM", "Docs": "", "Typewords": ["DKIM"] }, { "Name": "DMARC", "Docs": "", "Typewords": ["nullable", "DMARC"] }, { "Name": "MTASTS", "Docs": "", "Typewords": ["nullable", "MTASTS"] }, { "Name": "TLSRPT", "Docs": "", "Typewords": ["nullable", "TLSRPT"] }, { "Name": "Routes", "Docs": "", "Typewords": ["[]", "Route"] }, { "Name": "Aliases", "Docs": "", "Typewords": ["{}", "Alias"] }, { "Name": "Domain", "Docs": "", "Typewords": ["Domain"] }, { "Name": "LocalpartCatchallSeparatorsEffective", "Docs": "", "Typewords": ["[]", "string"] }] },
 		"DKIM": { "Name": "DKIM", "Docs": "", "Fields": [{ "Name": "Selectors", "Docs": "", "Typewords": ["{}", "Selector"] }, { "Name": "Sign", "Docs": "", "Typewords": ["[]", "string"] }] },
 		"Selector": { "Name": "Selector", "Docs": "", "Fields": [{ "Name": "Hash", "Docs": "", "Typewords": ["string"] }, { "Name": "HashEffective", "Docs": "", "Typewords": ["string"] }, { "Name": "Canonicalization", "Docs": "", "Typewords": ["Canonicalization"] }, { "Name": "Headers", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "HeadersEffective", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "DontSealHeaders", "Docs": "", "Typewords": ["bool"] }, { "Name": "Expiration", "Docs": "", "Typewords": ["string"] }, { "Name": "PrivateKeyFile", "Docs": "", "Typewords": ["string"] }, { "Name": "Algorithm", "Docs": "", "Typewords": ["string"] }] },
 		"Canonicalization": { "Name": "Canonicalization", "Docs": "", "Fields": [{ "Name": "HeaderRelaxed", "Docs": "", "Typewords": ["bool"] }, { "Name": "BodyRelaxed", "Docs": "", "Typewords": ["bool"] }] },
 		"DMARC": { "Name": "DMARC", "Docs": "", "Fields": [{ "Name": "Localpart", "Docs": "", "Typewords": ["string"] }, { "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "Account", "Docs": "", "Typewords": ["string"] }, { "Name": "Mailbox", "Docs": "", "Typewords": ["string"] }, { "Name": "ParsedLocalpart", "Docs": "", "Typewords": ["Localpart"] }, { "Name": "DNSDomain", "Docs": "", "Typewords": ["Domain"] }] },
+		"Domain": { "Name": "Domain", "Docs": "", "Fields": [{ "Name": "ASCII", "Docs": "", "Typewords": ["string"] }, { "Name": "Unicode", "Docs": "", "Typewords": ["string"] }] },
 		"MTASTS": { "Name": "MTASTS", "Docs": "", "Fields": [{ "Name": "PolicyID", "Docs": "", "Typewords": ["string"] }, { "Name": "Mode", "Docs": "", "Typewords": ["Mode"] }, { "Name": "MaxAge", "Docs": "", "Typewords": ["int64"] }, { "Name": "MX", "Docs": "", "Typewords": ["[]", "string"] }] },
 		"TLSRPT": { "Name": "TLSRPT", "Docs": "", "Fields": [{ "Name": "Localpart", "Docs": "", "Typewords": ["string"] }, { "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "Account", "Docs": "", "Typewords": ["string"] }, { "Name": "Mailbox", "Docs": "", "Typewords": ["string"] }, { "Name": "ParsedLocalpart", "Docs": "", "Typewords": ["Localpart"] }, { "Name": "DNSDomain", "Docs": "", "Typewords": ["Domain"] }] },
 		"Route": { "Name": "Route", "Docs": "", "Fields": [{ "Name": "FromDomain", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "ToDomain", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "MinimumAttempts", "Docs": "", "Typewords": ["int32"] }, { "Name": "Transport", "Docs": "", "Typewords": ["string"] }, { "Name": "FromDomainASCII", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "ToDomainASCII", "Docs": "", "Typewords": ["[]", "string"] }] },
@@ -347,6 +595,8 @@
 		"JunkFilter": { "Name": "JunkFilter", "Docs": "", "Fields": [{ "Name": "Threshold", "Docs": "", "Typewords": ["float64"] }, { "Name": "Onegrams", "Docs": "", "Typewords": ["bool"] }, { "Name": "Twograms", "Docs": "", "Typewords": ["bool"] }, { "Name": "Threegrams", "Docs": "", "Typewords": ["bool"] }, { "Name": "MaxPower", "Docs": "", "Typewords": ["float64"] }, { "Name": "TopWords", "Docs": "", "Typewords": ["int32"] }, { "Name": "IgnoreWords", "Docs": "", "Typewords": ["float64"] }, { "Name": "RareWords", "Docs": "", "Typewords": ["int32"] }] },
 		"AddressAlias": { "Name": "AddressAlias", "Docs": "", "Fields": [{ "Name": "SubscriptionAddress", "Docs": "", "Typewords": ["string"] }, { "Name": "Alias", "Docs": "", "Typewords": ["Alias"] }, { "Name": "MemberAddresses", "Docs": "", "Typewords": ["[]", "string"] }] },
 		"PolicyRecord": { "Name": "PolicyRecord", "Docs": "", "Fields": [{ "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "Inserted", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "ValidEnd", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "LastUpdate", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "LastUse", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Backoff", "Docs": "", "Typewords": ["bool"] }, { "Name": "RecordID", "Docs": "", "Typewords": ["string"] }, { "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Mode", "Docs": "", "Typewords": ["Mode"] }, { "Name": "MX", "Docs": "", "Typewords": ["[]", "STSMX"] }, { "Name": "MaxAgeSeconds", "Docs": "", "Typewords": ["int32"] }, { "Name": "Extensions", "Docs": "", "Typewords": ["[]", "Pair"] }, { "Name": "PolicyText", "Docs": "", "Typewords": ["string"] }] },
+		"STSMX": { "Name": "STSMX", "Docs": "", "Fields": [{ "Name": "Wildcard", "Docs": "", "Typewords": ["bool"] }, { "Name": "Domain", "Docs": "", "Typewords": ["Domain"] }] },
+		"Pair": { "Name": "Pair", "Docs": "", "Fields": [{ "Name": "Key", "Docs": "", "Typewords": ["string"] }, { "Name": "Value", "Docs": "", "Typewords": ["string"] }] },
 		"TLSReportRecord": { "Name": "TLSReportRecord", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "FromDomain", "Docs": "", "Typewords": ["string"] }, { "Name": "FromOrgDomain", "Docs": "", "Typewords": ["string"] }, { "Name": "Added", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "MailFrom", "Docs": "", "Typewords": ["string"] }, { "Name": "HostReport", "Docs": "", "Typewords": ["bool"] }, { "Name": "Report", "Docs": "", "Typewords": ["Report"] }] },
 		"Report": { "Name": "Report", "Docs": "", "Fields": [{ "Name": "OrganizationName", "Docs": "", "Typewords": ["string"] }, { "Name": "DateRange", "Docs": "", "Typewords": ["TLSRPTDateRange"] }, { "Name": "ContactInfo", "Docs": "", "Typewords": ["string"] }, { "Name": "ReportID", "Docs": "", "Typewords": ["string"] }, { "Name": "Policies", "Docs": "", "Typewords": ["[]", "Result"] }] },
 		"TLSRPTDateRange": { "Name": "TLSRPTDateRange", "Docs": "", "Fields": [{ "Name": "Start", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "End", "Docs": "", "Typewords": ["timestamp"] }] },
@@ -406,18 +656,46 @@
 		"Evaluation": { "Name": "Evaluation", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "PolicyDomain", "Docs": "", "Typewords": ["string"] }, { "Name": "Evaluated", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Optional", "Docs": "", "Typewords": ["bool"] }, { "Name": "IntervalHours", "Docs": "", "Typewords": ["int32"] }, { "Name": "Addresses", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "PolicyPublished", "Docs": "", "Typewords": ["PolicyPublished"] }, { "Name": "SourceIP", "Docs": "", "Typewords": ["string"] }, { "Name": "Disposition", "Docs": "", "Typewords": ["string"] }, { "Name": "AlignedDKIMPass", "Docs": "", "Typewords": ["bool"] }, { "Name": "AlignedSPFPass", "Docs": "", "Typewords": ["bool"] }, { "Name": "OverrideReasons", "Docs": "", "Typewords": ["[]", "PolicyOverrideReason"] }, { "Name": "EnvelopeTo", "Docs": "", "Typewords": ["string"] }, { "Name": "EnvelopeFrom", "Docs": "", "Typewords": ["string"] }, { "Name": "HeaderFrom", "Docs": "", "Typewords": ["string"] }, { "Name": "DKIMResults", "Docs": "", "Typewords": ["[]", "DKIMAuthResult"] }, { "Name": "SPFResults", "Docs": "", "Typewords": ["[]", "SPFAuthResult"] }] },
 		"SuppressAddress": { "Name": "SuppressAddress", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "Inserted", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "ReportingAddress", "Docs": "", "Typewords": ["string"] }, { "Name": "Until", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Comment", "Docs": "", "Typewords": ["string"] }] },
 		"TLSResult": { "Name": "TLSResult", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "PolicyDomain", "Docs": "", "Typewords": ["string"] }, { "Name": "DayUTC", "Docs": "", "Typewords": ["string"] }, { "Name": "RecipientDomain", "Docs": "", "Typewords": ["string"] }, { "Name": "Created", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Updated", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "IsHost", "Docs": "", "Typewords": ["bool"] }, { "Name": "SendReport", "Docs": "", "Typewords": ["bool"] }, { "Name": "SentToRecipientDomain", "Docs": "", "Typewords": ["bool"] }, { "Name": "RecipientDomainReportingAddresses", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "SentToPolicyDomain", "Docs": "", "Typewords": ["bool"] }, { "Name": "Results", "Docs": "", "Typewords": ["[]", "Result"] }] },
+		"TLSRPTRecord": { "Name": "TLSRPTRecord", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "RUAs", "Docs": "", "Typewords": ["[]", "[]", "RUA"] }, { "Name": "Extensions", "Docs": "", "Typewords": ["[]", "Extension"] }] },
+		"Extension": { "Name": "Extension", "Docs": "", "Fields": [{ "Name": "Key", "Docs": "", "Typewords": ["string"] }, { "Name": "Value", "Docs": "", "Typewords": ["string"] }] },
 		"TLSRPTSuppressAddress": { "Name": "TLSRPTSuppressAddress", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "Inserted", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "ReportingAddress", "Docs": "", "Typewords": ["string"] }, { "Name": "Until", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Comment", "Docs": "", "Typewords": ["string"] }] },
 		"Dynamic": { "Name": "Dynamic", "Docs": "", "Fields": [{ "Name": "Domains", "Docs": "", "Typewords": ["{}", "ConfigDomain"] }, { "Name": "Accounts", "Docs": "", "Typewords": ["{}", "Account"] }, { "Name": "WebDomainRedirects", "Docs": "", "Typewords": ["{}", "string"] }, { "Name": "WebHandlers", "Docs": "", "Typewords": ["[]", "WebHandler"] }, { "Name": "Routes", "Docs": "", "Typewords": ["[]", "Route"] }, { "Name": "MonitorDNSBLs", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "MonitorDNSBLZones", "Docs": "", "Typewords": ["[]", "Domain"] }] },
 		"TLSPublicKey": { "Name": "TLSPublicKey", "Docs": "", "Fields": [{ "Name": "Fingerprint", "Docs": "", "Typewords": ["string"] }, { "Name": "Created", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Type", "Docs": "", "Typewords": ["string"] }, { "Name": "Name", "Docs": "", "Typewords": ["string"] }, { "Name": "NoIMAPPreauth", "Docs": "", "Typewords": ["bool"] }, { "Name": "CertDER", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "Account", "Docs": "", "Typewords": ["string"] }, { "Name": "LoginAddress", "Docs": "", "Typewords": ["string"] }] },
 		"LoginAttempt": { "Name": "LoginAttempt", "Docs": "", "Fields": [{ "Name": "Key", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "Last", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "First", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Count", "Docs": "", "Typewords": ["int64"] }, { "Name": "AccountName", "Docs": "", "Typewords": ["string"] }, { "Name": "LoginAddress", "Docs": "", "Typewords": ["string"] }, { "Name": "RemoteIP", "Docs": "", "Typewords": ["string"] }, { "Name": "LocalIP", "Docs": "", "Typewords": ["string"] }, { "Name": "TLS", "Docs": "", "Typewords": ["string"] }, { "Name": "TLSPubKeyFingerprint", "Docs": "", "Typewords": ["string"] }, { "Name": "Protocol", "Docs": "", "Typewords": ["string"] }, { "Name": "UserAgent", "Docs": "", "Typewords": ["string"] }, { "Name": "AuthMech", "Docs": "", "Typewords": ["string"] }, { "Name": "Result", "Docs": "", "Typewords": ["AuthResult"] }] },
+		"CheckResult": { "Name": "CheckResult", "Docs": "", "Fields": [{ "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "DNSSEC", "Docs": "", "Typewords": ["DNSSECResult"] }, { "Name": "IPRev", "Docs": "", "Typewords": ["IPRevCheckResult"] }, { "Name": "MX", "Docs": "", "Typewords": ["MXCheckResult"] }, { "Name": "TLS", "Docs": "", "Typewords": ["TLSCheckResult"] }, { "Name": "DANE", "Docs": "", "Typewords": ["DANECheckResult"] }, { "Name": "SPF", "Docs": "", "Typewords": ["SPFCheckResult"] }, { "Name": "DKIM", "Docs": "", "Typewords": ["DKIMCheckResult"] }, { "Name": "DMARC", "Docs": "", "Typewords": ["DMARCCheckResult"] }, { "Name": "HostTLSRPT", "Docs": "", "Typewords": ["TLSRPTCheckResult"] }, { "Name": "DomainTLSRPT", "Docs": "", "Typewords": ["TLSRPTCheckResult"] }, { "Name": "MTASTS", "Docs": "", "Typewords": ["MTASTSCheckResult"] }, { "Name": "SRVConf", "Docs": "", "Typewords": ["SRVConfCheckResult"] }, { "Name": "Autoconf", "Docs": "", "Typewords": ["AutoconfCheckResult"] }, { "Name": "Autodiscover", "Docs": "", "Typewords": ["AutodiscoverCheckResult"] }] },
+		"DNSSECResult": { "Name": "DNSSECResult", "Docs": "", "Fields": [{ "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"IPRevCheckResult": { "Name": "IPRevCheckResult", "Docs": "", "Fields": [{ "Name": "Hostname", "Docs": "", "Typewords": ["Domain"] }, { "Name": "IPNames", "Docs": "", "Typewords": ["{}", "[]", "string"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"MXCheckResult": { "Name": "MXCheckResult", "Docs": "", "Fields": [{ "Name": "Records", "Docs": "", "Typewords": ["[]", "MX"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"MX": { "Name": "MX", "Docs": "", "Fields": [{ "Name": "Host", "Docs": "", "Typewords": ["string"] }, { "Name": "Pref", "Docs": "", "Typewords": ["int32"] }, { "Name": "IPs", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"TLSCheckResult": { "Name": "TLSCheckResult", "Docs": "", "Fields": [{ "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"DANECheckResult": { "Name": "DANECheckResult", "Docs": "", "Fields": [{ "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"SPFCheckResult": { "Name": "SPFCheckResult", "Docs": "", "Fields": [{ "Name": "DomainTXT", "Docs": "", "Typewords": ["string"] }, { "Name": "DomainRecord", "Docs": "", "Typewords": ["nullable", "SPFRecord"] }, { "Name": "HostTXT", "Docs": "", "Typewords": ["string"] }, { "Name": "HostRecord", "Docs": "", "Typewords": ["nullable", "SPFRecord"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"SPFRecord": { "Name": "SPFRecord", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Directives", "Docs": "", "Typewords": ["[]", "Directive"] }, { "Name": "Redirect", "Docs": "", "Typewords": ["string"] }, { "Name": "Explanation", "Docs": "", "Typewords": ["string"] }, { "Name": "Other", "Docs": "", "Typewords": ["[]", "Modifier"] }] },
+		"Directive": { "Name": "Directive", "Docs": "", "Fields": [{ "Name": "Qualifier", "Docs": "", "Typewords": ["string"] }, { "Name": "Mechanism", "Docs": "", "Typewords": ["string"] }, { "Name": "DomainSpec", "Docs": "", "Typewords": ["string"] }, { "Name": "IPstr", "Docs": "", "Typewords": ["string"] }, { "Name": "IP4CIDRLen", "Docs": "", "Typewords": ["nullable", "int32"] }, { "Name": "IP6CIDRLen", "Docs": "", "Typewords": ["nullable", "int32"] }] },
+		"Modifier": { "Name": "Modifier", "Docs": "", "Fields": [{ "Name": "Key", "Docs": "", "Typewords": ["string"] }, { "Name": "Value", "Docs": "", "Typewords": ["string"] }] },
+		"DKIMCheckResult": { "Name": "DKIMCheckResult", "Docs": "", "Fields": [{ "Name": "Records", "Docs": "", "Typewords": ["[]", "DKIMRecord"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"DKIMRecord": { "Name": "DKIMRecord", "Docs": "", "Fields": [{ "Name": "Selector", "Docs": "", "Typewords": ["string"] }, { "Name": "TXT", "Docs": "", "Typewords": ["string"] }, { "Name": "Record", "Docs": "", "Typewords": ["nullable", "Record"] }] },
+		"Record": { "Name": "Record", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Hashes", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Key", "Docs": "", "Typewords": ["string"] }, { "Name": "Notes", "Docs": "", "Typewords": ["string"] }, { "Name": "Pubkey", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "Services", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Flags", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"DMARCCheckResult": { "Name": "DMARCCheckResult", "Docs": "", "Fields": [{ "Name": "Domain", "Docs": "", "Typewords": ["string"] }, { "Name": "TXT", "Docs": "", "Typewords": ["string"] }, { "Name": "Record", "Docs": "", "Typewords": ["nullable", "DMARCRecord"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"DMARCRecord": { "Name": "DMARCRecord", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Policy", "Docs": "", "Typewords": ["DMARCPolicy"] }, { "Name": "SubdomainPolicy", "Docs": "", "Typewords": ["DMARCPolicy"] }, { "Name": "AggregateReportAddresses", "Docs": "", "Typewords": ["[]", "URI"] }, { "Name": "FailureReportAddresses", "Docs": "", "Typewords": ["[]", "URI"] }, { "Name": "ADKIM", "Docs": "", "Typewords": ["Align"] }, { "Name": "ASPF", "Docs": "", "Typewords": ["Align"] }, { "Name": "AggregateReportingInterval", "Docs": "", "Typewords": ["int32"] }, { "Name": "FailureReportingOptions", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "ReportingFormat", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Percentage", "Docs": "", "Typewords": ["int32"] }] },
+		"URI": { "Name": "URI", "Docs": "", "Fields": [{ "Name": "Address", "Docs": "", "Typewords": ["string"] }, { "Name": "MaxSize", "Docs": "", "Typewords": ["uint64"] }, { "Name": "Unit", "Docs": "", "Typewords": ["string"] }] },
+		"TLSRPTCheckResult": { "Name": "TLSRPTCheckResult", "Docs": "", "Fields": [{ "Name": "TXT", "Docs": "", "Typewords": ["string"] }, { "Name": "Record", "Docs": "", "Typewords": ["nullable", "TLSRPTRecord"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"MTASTSCheckResult": { "Name": "MTASTSCheckResult", "Docs": "", "Fields": [{ "Name": "TXT", "Docs": "", "Typewords": ["string"] }, { "Name": "Record", "Docs": "", "Typewords": ["nullable", "MTASTSRecord"] }, { "Name": "PolicyText", "Docs": "", "Typewords": ["string"] }, { "Name": "Policy", "Docs": "", "Typewords": ["nullable", "Policy"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"MTASTSRecord": { "Name": "MTASTSRecord", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "ID", "Docs": "", "Typewords": ["string"] }, { "Name": "Extensions", "Docs": "", "Typewords": ["[]", "Pair"] }] },
+		"Policy": { "Name": "Policy", "Docs": "", "Fields": [{ "Name": "Version", "Docs": "", "Typewords": ["string"] }, { "Name": "Mode", "Docs": "", "Typewords": ["Mode"] }, { "Name": "MX", "Docs": "", "Typewords": ["[]", "STSMX"] }, { "Name": "MaxAgeSeconds", "Docs": "", "Typewords": ["int32"] }, { "Name": "Extensions", "Docs": "", "Typewords": ["[]", "Pair"] }] },
+		"SRVConfCheckResult": { "Name": "SRVConfCheckResult", "Docs": "", "Fields": [{ "Name": "SRVs", "Docs": "", "Typewords": ["{}", "[]", "SRV"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"SRV": { "Name": "SRV", "Docs": "", "Fields": [{ "Name": "Target", "Docs": "", "Typewords": ["string"] }, { "Name": "Port", "Docs": "", "Typewords": ["uint16"] }, { "Name": "Priority", "Docs": "", "Typewords": ["uint16"] }, { "Name": "Weight", "Docs": "", "Typewords": ["uint16"] }] },
+		"AutoconfCheckResult": { "Name": "AutoconfCheckResult", "Docs": "", "Fields": [{ "Name": "ClientSettingsDomainIPs", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "IPs", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"AutodiscoverCheckResult": { "Name": "AutodiscoverCheckResult", "Docs": "", "Fields": [{ "Name": "Records", "Docs": "", "Typewords": ["[]", "AutodiscoverSRV"] }, { "Name": "Errors", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Warnings", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Instructions", "Docs": "", "Typewords": ["[]", "string"] }] },
+		"AutodiscoverSRV": { "Name": "AutodiscoverSRV", "Docs": "", "Fields": [{ "Name": "Target", "Docs": "", "Typewords": ["string"] }, { "Name": "Port", "Docs": "", "Typewords": ["uint16"] }, { "Name": "Priority", "Docs": "", "Typewords": ["uint16"] }, { "Name": "Weight", "Docs": "", "Typewords": ["uint16"] }, { "Name": "IPs", "Docs": "", "Typewords": ["[]", "string"] }] },
 		"CSRFToken": { "Name": "CSRFToken", "Docs": "", "Values": null },
-		"DMARCPolicy": { "Name": "DMARCPolicy", "Docs": "", "Values": [{ "Name": "PolicyEmpty", "Value": "", "Docs": "" }, { "Name": "PolicyNone", "Value": "none", "Docs": "" }, { "Name": "PolicyQuarantine", "Value": "quarantine", "Docs": "" }, { "Name": "PolicyReject", "Value": "reject", "Docs": "" }] },
-		"Align": { "Name": "Align", "Docs": "", "Values": [{ "Name": "AlignStrict", "Value": "s", "Docs": "" }, { "Name": "AlignRelaxed", "Value": "r", "Docs": "" }] },
-		"RUA": { "Name": "RUA", "Docs": "", "Values": null },
-		"Mode": { "Name": "Mode", "Docs": "", "Values": [{ "Name": "ModeEnforce", "Value": "enforce", "Docs": "" }, { "Name": "ModeTesting", "Value": "testing", "Docs": "" }, { "Name": "ModeNone", "Value": "none", "Docs": "" }] },
 		"Localpart": { "Name": "Localpart", "Docs": "", "Values": null },
+		"Mode": { "Name": "Mode", "Docs": "", "Values": [{ "Name": "ModeEnforce", "Value": "enforce", "Docs": "" }, { "Name": "ModeTesting", "Value": "testing", "Docs": "" }, { "Name": "ModeNone", "Value": "none", "Docs": "" }] },
 		"IP": { "Name": "IP", "Docs": "", "Values": [] },
-		"AuthResult": { "Name": "AuthResult", "Docs": "", "Values": [{ "Name": "AuthSuccess", "Value": "ok", "Docs": "" }, { "Name": "AuthBadUser", "Value": "baduser", "Docs": "" }, { "Name": "AuthBadPassword", "Value": "badpassword", "Docs": "" }, { "Name": "AuthBadCredentials", "Value": "badcreds", "Docs": "" }, { "Name": "AuthBadChannelBinding", "Value": "badchanbind", "Docs": "" }, { "Name": "AuthBadProtocol", "Value": "badprotocol", "Docs": "" }, { "Name": "AuthLoginDisabled", "Value": "logindisabled", "Docs": "" }, { "Name": "AuthError", "Value": "error", "Docs": "" }, { "Name": "AuthAborted", "Value": "aborted", "Docs": "" }] }
+		"RUA": { "Name": "RUA", "Docs": "", "Values": null },
+		"AuthResult": { "Name": "AuthResult", "Docs": "", "Values": [{ "Name": "AuthSuccess", "Value": "ok", "Docs": "" }, { "Name": "AuthBadUser", "Value": "baduser", "Docs": "" }, { "Name": "AuthBadPassword", "Value": "badpassword", "Docs": "" }, { "Name": "AuthBadCredentials", "Value": "badcreds", "Docs": "" }, { "Name": "AuthBadChannelBinding", "Value": "badchanbind", "Docs": "" }, { "Name": "AuthBadProtocol", "Value": "badprotocol", "Docs": "" }, { "Name": "AuthLoginDisabled", "Value": "logindisabled", "Docs": "" }, { "Name": "AuthError", "Value": "error", "Docs": "" }, { "Name": "AuthAborted", "Value": "aborted", "Docs": "" }] },
+		"DMARCPolicy": { "Name": "DMARCPolicy", "Docs": "", "Values": [{ "Name": "PolicyEmpty", "Value": "", "Docs": "" }, { "Name": "PolicyNone", "Value": "none", "Docs": "" }, { "Name": "PolicyQuarantine", "Value": "quarantine", "Docs": "" }, { "Name": "PolicyReject", "Value": "reject", "Docs": "" }] },
+		"Align": { "Name": "Align", "Docs": "", "Values": [{ "Name": "AlignStrict", "Value": "s", "Docs": "" }, { "Name": "AlignRelaxed", "Value": "r", "Docs": "" }] }
 	};
 	var defaultOptions = { slicesNullable: true, mapsNullable: true, nullableOptional: true };
 	var Client = class _Client {
@@ -489,15 +767,6 @@
 			const paramTypes = [];
 			const returnTypes = [["string"], ["string"], ["string"]];
 			const params = [];
-			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
-		}
-		// CheckDomain checks the configuration for the domain, such as MX, SMTP STARTTLS,
-		// SPF, DKIM, DMARC, TLSRPT, MTASTS, autoconfig, autodiscover.
-		async CheckDomain(domainName2) {
-			const fn = "CheckDomain";
-			const paramTypes = [["string"]];
-			const returnTypes = [["CheckResult"]];
-			const params = [domainName2];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// Domains returns all configured domain names.
@@ -574,11 +843,12 @@
 		}
 		// TLSReports returns TLS reports overlapping with period start/end, for the given
 		// policy domain (or all domains if empty). The reports are sorted first by period
-		// end (most recent first), then by policy domain.
+		// end (most recent first), then by policy domain. If more is set, only the most
+		// recent reports are returned.
 		async TLSReports(start, end, policyDomain) {
 			const fn = "TLSReports";
 			const paramTypes = [["timestamp"], ["timestamp"], ["string"]];
-			const returnTypes = [["[]", "TLSReportRecord"]];
+			const returnTypes = [["[]", "TLSReportRecord"], ["bool"]];
 			const params = [start, end, policyDomain];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
@@ -602,11 +872,12 @@
 		}
 		// DMARCReports returns DMARC reports overlapping with period start/end, for the
 		// given domain (or all domains if empty). The reports are sorted first by period
-		// end (most recent first), then by domain.
+		// end (most recent first), then by domain. If more is set, only the most recent
+		// reports are returned.
 		async DMARCReports(start, end, domain2) {
 			const fn = "DMARCReports";
 			const paramTypes = [["timestamp"], ["timestamp"], ["string"]];
-			const returnTypes = [["[]", "DomainFeedback"]];
+			const returnTypes = [["[]", "DomainFeedback"], ["bool"]];
 			const params = [start, end, domain2];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
@@ -650,6 +921,8 @@
 			const params = [];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// MonitorDNSBLsSave saves the DNSBL zones to monitor for our IPs, one per line in
+		// text, in addition to those used for incoming messages.
 		async MonitorDNSBLsSave(text) {
 			const fn = "MonitorDNSBLsSave";
 			const paramTypes = [["string"]];
@@ -716,7 +989,7 @@
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 		// SetPassword saves a new password for an account, invalidating the previous password.
-		// Sessions are not interrupted, and will keep working. New login attempts must use the new password.
+		// Sessions and connections of the account end, and its app passwords are removed.
 		// Password must be at least 8 characters.
 		async SetPassword(accountName, password) {
 			const fn = "SetPassword";
@@ -1273,6 +1546,7 @@
 			const params = [domainName2, externalMX];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// AliasAdd adds an alias.
 		async AliasAdd(aliaslp, domainName2, alias) {
 			const fn = "AliasAdd";
 			const paramTypes = [["string"], ["string"], ["Alias"]];
@@ -1280,6 +1554,7 @@
 			const params = [aliaslp, domainName2, alias];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// AliasUpdate changes the settings of an alias, not its members.
 		async AliasUpdate(aliaslp, domainName2, postPublic, listMembers, allowMsgFrom) {
 			const fn = "AliasUpdate";
 			const paramTypes = [["string"], ["string"], ["bool"], ["bool"], ["bool"]];
@@ -1287,6 +1562,7 @@
 			const params = [aliaslp, domainName2, postPublic, listMembers, allowMsgFrom];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// AliasRemove removes an alias.
 		async AliasRemove(aliaslp, domainName2) {
 			const fn = "AliasRemove";
 			const paramTypes = [["string"], ["string"]];
@@ -1294,6 +1570,7 @@
 			const params = [aliaslp, domainName2];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// AliasAddressesAdd adds members to an alias.
 		async AliasAddressesAdd(aliaslp, domainName2, addresses) {
 			const fn = "AliasAddressesAdd";
 			const paramTypes = [["string"], ["string"], ["[]", "string"]];
@@ -1301,6 +1578,7 @@
 			const params = [aliaslp, domainName2, addresses];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// AliasAddressesRemove removes members from an alias.
 		async AliasAddressesRemove(aliaslp, domainName2, addresses) {
 			const fn = "AliasAddressesRemove";
 			const paramTypes = [["string"], ["string"], ["[]", "string"]];
@@ -1308,6 +1586,8 @@
 			const params = [aliaslp, domainName2, addresses];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// TLSPublicKeys returns the TLS public keys for logins of an account, or of all
+		// accounts if accountOpt is empty.
 		async TLSPublicKeys(accountOpt) {
 			const fn = "TLSPublicKeys";
 			const paramTypes = [["string"]];
@@ -1315,11 +1595,22 @@
 			const params = [accountOpt];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
+		// LoginAttempts returns the most recent login attempts of an account, or of all
+		// accounts if accountName is empty.
 		async LoginAttempts(accountName, limit) {
 			const fn = "LoginAttempts";
 			const paramTypes = [["string"], ["int32"]];
 			const returnTypes = [["[]", "LoginAttempt"]];
 			const params = [accountName, limit];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// CheckDomain checks the configuration for the domain, such as MX, SMTP STARTTLS,
+		// SPF, DKIM, DMARC, TLSRPT, MTASTS, autoconfig, autodiscover.
+		async CheckDomain(domainName2) {
+			const fn = "CheckDomain";
+			const paramTypes = [["string"]];
+			const returnTypes = [["CheckResult"]];
+			const params = [domainName2];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
 	};
@@ -1659,165 +1950,15 @@
 	var moxversion;
 	var moxgoos;
 	var moxgoarch;
-	var login = /* @__PURE__ */ __name(async (reason) => {
-		return new Promise((resolve, _) => {
-			const origFocus = document.activeElement;
-			let reasonElem;
-			let fieldset;
-			let username;
-			let password;
-			let code;
-			let codeLabel;
-			let codeStep = false;
-			let sso;
-			const root = dom.div(style({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "#eee", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1", animation: "fadein .15s ease-in" }), dom.div(style({ display: "flex", flexDirection: "column", alignItems: "center" }), reasonElem = reason ? dom.div(style({ marginBottom: "2ex", textAlign: "center" }), reason) : dom.div(), dom.div(style({ backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto", marginBottom: "20vh" }), dom.form(/* @__PURE__ */ __name(async function submit(e) {
-				e.preventDefault();
-				e.stopPropagation();
-				reasonElem.remove();
-				try {
-					fieldset.disabled = true;
-					const loginToken = await client.LoginPrep();
-					const token = await client.Login(loginToken, codeStep ? "" : username.value, codeStep ? "" : password.value, code.value);
-					try {
-						window.localStorage.setItem("webadmincsrftoken", token);
-						if (codeStep) {
-							oidcCSRFTokenTake("webadmin");
-						}
-					} catch (err) {
-						console.log("saving csrf token in localStorage", err);
-					}
-					if (codeStep) {
-						oidcCodeStepEnd();
-					}
-					root.remove();
-					if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-						origFocus.focus();
-					}
-					resolve(token);
-				} catch (err) {
-					if (codeStep && err.code === "user:oidcExpired") {
-						window.alert("Error: " + errmsg(err));
-						oidcCodeStepEnd();
-						window.location.reload();
-						return;
-					}
-					if (err.code === "user:totpRequired") {
-						codeLabel.style.display = "block";
-						code.required = true;
-						code.focus();
-						return;
-					}
-					console.log("login error", err);
-					window.alert("Error: " + errmsg(err));
-				} finally {
-					fieldset.disabled = false;
-				}
-			}, "submit"), fieldset = dom.fieldset(dom.h1("Admin"), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Email address of an account with admin rights", style({ marginBottom: ".5ex" })), username = dom.input(attr.autocomplete("email"), attr.placeholder("empty for the admin password"))), dom.label(style({ display: "block", marginBottom: "2ex" }), dom.div("Password", style({ marginBottom: ".5ex" })), password = dom.input(attr.type("password"), attr.autocomplete("current-password"), attr.required(""))), codeLabel = dom.label(style({ display: "none", marginBottom: "2ex" }), dom.div("Two-factor authentication code, or a recovery code", style({ marginBottom: ".5ex" })), code = dom.input(attr.autocomplete("one-time-code"))), dom.div(style({ textAlign: "center" }), dom.submitbutton("Login")), sso = dom.div(style({ textAlign: "center", marginTop: "1ex", display: "none" }), dom.a(attr.href("oidc/login"), "Log in with single sign-on")))))));
-			document.body.appendChild(root);
-			client.LoginOIDCEnabled().then((ok) => {
-				if (ok) {
-					sso.style.display = "";
-				}
-			}, (err) => console.log("checking single sign-on", err));
-			codeStep = oidcCodeStep(username, password, code);
-			if (codeStep) {
-				code.focus();
-			} else {
-				username.focus();
-			}
-		});
-	}, "login");
-	var popup = /* @__PURE__ */ __name((...kids) => {
-		const origFocus = document.activeElement;
-		const close = /* @__PURE__ */ __name(() => {
-			if (!root.parentNode) {
-				return;
-			}
-			root.remove();
-			if (origFocus && origFocus instanceof HTMLElement && origFocus.parentNode) {
-				origFocus.focus();
-			}
-		}, "close");
-		let content;
-		const root = dom.div(style({ position: "fixed", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0, 0, 0, 0.1)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: "1" }), /* @__PURE__ */ __name(function keydown(e) {
-			if (e.key === "Escape") {
-				e.stopPropagation();
-				close();
-			}
-		}, "keydown"), /* @__PURE__ */ __name(function click(e) {
-			e.stopPropagation();
-			close();
-		}, "click"), content = dom.div(attr.tabindex("0"), style({ backgroundColor: "white", borderRadius: ".25em", padding: "1em", boxShadow: "0 0 20px rgba(0, 0, 0, 0.1)", border: "1px solid #ddd", maxWidth: "95vw", overflowX: "auto", maxHeight: "95vh", overflowY: "auto" }), /* @__PURE__ */ __name(function click(e) {
-			e.stopPropagation();
-		}, "click"), kids));
-		document.body.appendChild(root);
-		content.focus();
-		return close;
-	}, "popup");
-	var localStorageGet = /* @__PURE__ */ __name((k) => {
-		try {
-			return window.localStorage.getItem(k);
-		} catch (err) {
-			return null;
-		}
-	}, "localStorageGet");
-	var localStorageRemove = /* @__PURE__ */ __name((k) => {
-		try {
-			return window.localStorage.removeItem(k);
-		} catch (err) {
-		}
-	}, "localStorageRemove");
+	var login = /* @__PURE__ */ __name((reason) => loginForm("webadmin", "Admin", client, reason), "login");
 	oidcCSRFTokenTake("webadmin");
 	var client = new Client().withOptions({ csrfHeader: "x-mox-csrf", login }).withAuthToken(localStorageGet("webadmincsrftoken") || "");
-	var check = /* @__PURE__ */ __name(async (elem, p) => {
-		try {
-			elem.disabled = true;
-			return await p;
-		} catch (err) {
-			console.log({ err });
-			window.alert("Error: " + errmsg(err));
-			throw err;
-		} finally {
-			elem.disabled = false;
-		}
-	}, "check");
-	var prewrap = /* @__PURE__ */ __name((...l) => dom.span(style({ whiteSpace: "pre-wrap" }), l), "prewrap");
 	var green = "#1dea20";
 	var yellow = "#ffe400";
 	var red = "#ff7443";
 	var link = /* @__PURE__ */ __name((href, anchorOpt) => dom.a(attr.href(href), attr.rel("noopener noreferrer"), anchorOpt || href), "link");
-	var crumblink = /* @__PURE__ */ __name((text, path) => {
-		return {
-			text,
-			path
-		};
-	}, "crumblink");
-	var crumbs = /* @__PURE__ */ __name((...l) => {
-		l = l.map((e) => typeof e === "string" ? productTitled(e, moxversion) : { text: productTitled(e.text, moxversion), path: e.path });
-		const crumbtext = /* @__PURE__ */ __name((e) => typeof e === "string" ? e : e.text, "crumbtext");
-		document.title = l.map((e) => crumbtext(e)).join(" - ");
-		const crumblink2 = /* @__PURE__ */ __name((e) => typeof e === "string" ? prewrap(e) : dom.a(e.text, attr.href(e.path)), "crumblink");
-		return [
-			dom.div(style({ float: "right" }), dom.clickbutton("Logout", attr.title("Logout, invalidating this session."), /* @__PURE__ */ __name(async function click(e) {
-				const b = e.target;
-				try {
-					b.disabled = true;
-					await client.Logout();
-				} catch (err) {
-					console.log("logout", err);
-					window.alert("Error: " + errmsg(err));
-				} finally {
-					b.disabled = false;
-				}
-				localStorageRemove("webadmincsrftoken");
-				window.location.reload();
-			}, "click"))),
-			dom.h1(l.map((e, index2) => index2 === 0 ? crumblink2(e) : [" / ", crumblink2(e)])),
-			dom.br()
-		];
-	}, "crumbs");
-	var errmsg = /* @__PURE__ */ __name((err) => "" + (err.message || "(no error message)"), "errmsg");
-	var footer = /* @__PURE__ */ __name(() => dom.div(style({ marginTop: "6ex", opacity: 0.75 }), productName(moxversion) === "mox" ? [link("https://www.xmox.nl", "mox"), " "] : [], moxversion, " ", moxgoos, "/", moxgoarch, ", ", dom.a(attr.href("licenses.txt"), "licenses")), "footer");
+	var crumbs = /* @__PURE__ */ __name((...l) => pageHeader("webadmin", moxversion, client, [], l), "crumbs");
+	var footer = /* @__PURE__ */ __name(() => pageFooter(moxversion, moxgoos, moxgoarch), "footer");
 	var age = /* @__PURE__ */ __name((date, future, nowSecs) => {
 		if (!nowSecs) {
 			nowSecs = (/* @__PURE__ */ new Date()).getTime() / 1e3;
@@ -1853,73 +1994,9 @@
 		}
 		return dom.span(attr.title(date.toString()), s);
 	}, "age");
-	var domainName = /* @__PURE__ */ __name((d) => {
-		return d.Unicode || d.ASCII;
-	}, "domainName");
-	var domainString = /* @__PURE__ */ __name((d) => {
-		if (d.Unicode) {
-			return d.Unicode + " (" + d.ASCII + ")";
-		}
-		return d.ASCII;
-	}, "domainString");
-	var formatIP = /* @__PURE__ */ __name((s) => {
-		const buf = window.atob(s);
-		const bytes = Uint8Array.from(buf, (m) => m.codePointAt(0) || 0);
-		if (bytes.length === 4 || isIPv4MappedIPv6(bytes)) {
-			return [bytes.at(-4), bytes.at(-3), bytes.at(-2), bytes.at(-1)].join(".");
-		}
-		return formatIPv6(bytes);
-	}, "formatIP");
-	var v4v6Prefix = new Uint8Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255]);
-	var isIPv4MappedIPv6 = /* @__PURE__ */ __name((b) => {
-		if (b.length !== 16) {
-			return false;
-		}
-		for (let i = 0; i < v4v6Prefix.length; i++) {
-			if (b[i] !== v4v6Prefix[i]) {
-				return false;
-			}
-		}
-		return true;
-	}, "isIPv4MappedIPv6");
-	var formatIPv6 = /* @__PURE__ */ __name((b) => {
-		const hexchars = "0123456789abcdef";
-		const hex = /* @__PURE__ */ __name((v, skipzero) => (skipzero && (v >> 4 & 15) === 0 ? "" : hexchars[v >> 4 & 15]) + hexchars[v & 15], "hex");
-		let zeroStart = 0, zeroEnd = 0;
-		let i = 0;
-		while (i < 16) {
-			let j = i;
-			while (j < 16 && b[j] === 0) {
-				j++;
-			}
-			if (j - i > 2 && j - i > zeroEnd - zeroStart) {
-				zeroStart = i;
-				zeroEnd = j;
-				i = j;
-			} else if (j > i) {
-				i = j;
-			} else {
-				i++;
-			}
-		}
-		let s = "";
-		for (let i2 = 0; i2 < 16; i2++) {
-			if (i2 === zeroStart) {
-				s += "::";
-			} else if (i2 < zeroStart || i2 >= zeroEnd) {
-				if (i2 > 0 && i2 % 2 === 0 && !s.endsWith(":")) {
-					s += ":";
-				}
-				if (i2 % 2 === 1 || b[i2] !== 0) {
-					s += hex(b[i2], s === "" || s.endsWith(":"));
-				}
-			}
-		}
-		return s;
-	}, "formatIPv6");
 	var ipdomainString = /* @__PURE__ */ __name((ipd) => {
 		if (ipd.IP !== "") {
-			return formatIP(ipd.IP);
+			return ipd.IP;
 		}
 		return domainString(ipd.Domain);
 	}, "ipdomainString");
@@ -1931,6 +2008,19 @@
 		}
 		return n + " bytes";
 	}, "formatSize");
+	var accountPath = /* @__PURE__ */ __name((name) => "#accounts/l/" + encodeURIComponent(name), "accountPath");
+	var sourceIP = /* @__PURE__ */ __name((ip) => {
+		const r = dom.span(ip, attr.title("Click to do a reverse lookup of the IP."), style({ cursor: "pointer" }), /* @__PURE__ */ __name(async function click(e) {
+			e.preventDefault();
+			try {
+				const rev = await client.LookupIP(ip);
+				r.innerText = ip + "\n" + (rev.Hostnames || []).join("\n");
+			} catch (err) {
+				r.innerText = ip + "\nerror: " + errmsg(err);
+			}
+		}, "click"));
+		return r;
+	}, "sourceIP");
 	var index = /* @__PURE__ */ __name(async () => {
 		const [domains, queueSize, hooksQueueSize, [accounts2, accountsDisabled]] = await Promise.all([
 			client.Domains(),
@@ -1980,7 +2070,7 @@
 				e.preventDefault();
 				e.stopPropagation();
 				await check(fieldset, client.DomainAdd(disabled.checked, domain2.value, account2.value, localpart.value));
-				window.location.hash = "#domains/" + domain2.value;
+				window.location.hash = "#domains/" + domainName(await client.ParseDomain(domain2.value));
 			}, "submit"), fieldset = dom.fieldset(dom.label(style({ display: "inline-block" }), dom.span("Domain", attr.title("Domain for incoming/outgoing email to add to mox. Can also be a subdomain of a domain already configured.")), dom.br(), domain2 = dom.input(attr.required(""))), " ", dom.label(style({ display: "inline-block" }), dom.span("Postmaster/reporting account", attr.title("Account that is considered the owner of this domain. If the account does not yet exist, it will be created and a a localpart is required for the initial email address.")), dom.br(), account2 = dom.input(attr.required(""), attr.list("accountList")), dom.datalist(attr.id("accountList"), (accounts2 || []).map((a) => dom.option(attr.value(a), a + (accountsDisabled?.includes(a) ? " (disabled)" : ""))))), " ", dom.label(style({ display: "inline-block" }), dom.span("Localpart (if new account)", attr.title('Must be set if and only if account does not yet exist. A localpart is the part before the "@"-sign of an email address. An account requires an email address, so creating a new account for a domain requires a localpart to form an initial email address.')), dom.br(), localpart = dom.input()), " ", dom.label(disabled = dom.input(attr.type("checkbox")), " Disabled", attr.title("Disabled domains do fetch new certificates with ACME and do not accept incoming or outgoing messages involving the domain. Accounts and addresses referencing a disabled domain can be created. Useful during/before migrations.")), " ", dom.submitbutton("Add domain", attr.title("Domain will be added and the config reloaded. Add the required DNS records after adding the domain.")))),
 			dom.br(),
 			dom.h2("Reports"),
@@ -2022,7 +2112,7 @@
 	}, "config");
 	var loglevels = /* @__PURE__ */ __name(async () => {
 		const loglevels2 = await client.LogLevels();
-		const levels = ["error", "warn", "info", "debug", "trace", "traceauth", "tracedata"];
+		const levels = ["print", "fatal", "error", "warn", "info", "debug", "trace", "traceauth", "tracedata"];
 		let form;
 		let fieldset;
 		let pkg;
@@ -2044,18 +2134,8 @@
 			await check(fieldset, client.LogLevelSet(pkg.value, level.value));
 			form.reset();
 			window.location.reload();
-		}, "submit"), fieldset = dom.fieldset(dom.label(style({ display: "inline-block" }), "Package", dom.br(), pkg = dom.input(attr.required(""))), " ", dom.label(style({ display: "inline-block" }), "Level", dom.br(), level = dom.select(attr.required(""), levels.map((l) => dom.option(l, l === "debug" ? attr.selected("") : [])))), " ", dom.submitbutton("Add")), dom.br(), dom.p("Suggestions for packages: autotls dkim dmarc dmarcdb dns dnsbl dsn http imapserver iprev junk message metrics mox moxio mtasts mtastsdb publicsuffix queue sendmail serve smtpserver spf store subjectpass tlsrpt tlsrptdb updates")));
+		}, "submit"), fieldset = dom.fieldset(dom.label(style({ display: "inline-block" }), "Package", dom.br(), pkg = dom.input(attr.required(""))), " ", dom.label(style({ display: "inline-block" }), "Level", dom.br(), level = dom.select(attr.required(""), levels.map((l) => dom.option(l, l === "debug" ? attr.selected("") : [])))), " ", dom.submitbutton("Add")), dom.br(), dom.p("Suggestions for packages: autotls dkim dmarc dmarcdb dns dnsbl dsn http imapserver iprev junk message metrics mox moxio mtasts mtastsdb publicsuffix queue sendmail serve smtpserver spf store subjectpass tlsrpt tlsrptdb")));
 	}, "loglevels");
-	var box = /* @__PURE__ */ __name((color, ...l) => [
-		dom.div(style({
-			display: "inline-block",
-			padding: ".125em .25em",
-			backgroundColor: color,
-			borderRadius: "3px",
-			margin: ".5ex 0"
-		}), l),
-		dom.br()
-	], "box");
 	var inlineBox = /* @__PURE__ */ __name((color, ...l) => dom.span(style({
 		display: "inline-block",
 		padding: color ? "0.05em 0.2em" : "",
@@ -2073,11 +2153,11 @@
 		let domain2;
 		let account2;
 		let accountModified = false;
-		return dom.div(crumbs(crumblink("Mox Admin", "#"), "Accounts"), dom.h2("Accounts"), (accounts2 || []).length === 0 ? dom.p("No accounts") : dom.ul((accounts2 || []).map((s) => dom.li(dom.a(attr.href("#accounts/l/" + s), s), accountsDisabled?.includes(s) ? " (disabled)" : ""))), dom.br(), dom.h2("Add account"), dom.form(/* @__PURE__ */ __name(async function submit(e) {
+		return dom.div(crumbs(crumblink("Mox Admin", "#"), "Accounts"), dom.h2("Accounts"), (accounts2 || []).length === 0 ? dom.p("No accounts") : dom.ul((accounts2 || []).map((s) => dom.li(dom.a(attr.href(accountPath(s)), s), accountsDisabled?.includes(s) ? " (disabled)" : ""))), dom.br(), dom.h2("Add account"), dom.form(/* @__PURE__ */ __name(async function submit(e) {
 			e.preventDefault();
 			e.stopPropagation();
 			await check(fieldset, client.AccountAdd(account2.value, localpart.value + "@" + domain2.value));
-			window.location.hash = "#accounts/l/" + account2.value;
+			window.location.hash = accountPath(account2.value);
 		}, "submit"), fieldset = dom.fieldset(dom.p("Start with the initial email address for the account. The localpart is the account name too by default, but the account name can be changed."), dom.label(style({ display: "inline-block" }), dom.span("Localpart", attr.title('The part before the "@" of an email address. More addresses, also at different domains, can be added after the account has been created.')), dom.br(), localpart = dom.input(attr.required(""), /* @__PURE__ */ __name(function keyup() {
 			if (!accountModified) {
 				account2.value = localpart.value;
@@ -2092,28 +2172,12 @@
 	}, "loginattempts");
 	var accountloginattempts = /* @__PURE__ */ __name(async (accountName) => {
 		const loginAttempts = await client.LoginAttempts(accountName, 0);
-		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("Accounts", "#accounts"), ["(admin)", "-"].includes(accountName) ? accountName : crumblink(accountName, "#accounts/l/" + accountName), "Login attempts"), dom.h2("Login attempts"), dom.p("Login attempts are stored for 30 days. At most 10000 failed login attempts are stored per account to prevent unlimited growth of the database."), renderLoginAttempts(false, loginAttempts || []));
+		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("Accounts", "#accounts"), ["(admin)", "-"].includes(accountName) ? accountName : crumblink(accountName, accountPath(accountName)), "Login attempts"), dom.h2("Login attempts"), dom.p("Login attempts are stored for 30 days. At most 10000 failed login attempts are stored per account to prevent unlimited growth of the database."), renderLoginAttempts(false, loginAttempts || []));
 	}, "accountloginattempts");
 	var renderLoginAttempts = /* @__PURE__ */ __name((accountLinks, loginAttempts) => {
 		const nowSecs = (/* @__PURE__ */ new Date()).getTime() / 1e3;
-		return dom.table(dom.thead(dom.tr(dom.th("Time"), dom.th("Result"), dom.th("Count"), dom.th("Account"), dom.th("Address"), dom.th("Protocol"), dom.th("Mechanism"), dom.th("User Agent"), dom.th("Remote IP"), dom.th("Local IP"), dom.th("TLS"), dom.th("TLS pubkey fingerprint"), dom.th("First seen"))), dom.tbody(loginAttempts.length ? [] : dom.tr(dom.td(attr.colspan("13"), "No login attempts in past 30 days.")), loginAttempts.map((la) => dom.tr(dom.td(age(la.Last, false, nowSecs)), dom.td(la.Result === "ok" ? la.Result : box(red, la.Result)), dom.td("" + la.Count), dom.td(accountLinks ? dom.a(attr.href("#accounts/l/" + la.AccountName + "/loginattempts"), la.AccountName) : la.AccountName), dom.td(la.LoginAddress), dom.td(la.Protocol), dom.td(la.AuthMech), dom.td(la.UserAgent), dom.td(la.RemoteIP), dom.td(la.LocalIP), dom.td(la.TLS), dom.td(la.TLSPubKeyFingerprint), dom.td(age(la.First, false, nowSecs))))));
+		return dom.table(dom.thead(dom.tr(dom.th("Time"), dom.th("Result"), dom.th("Count"), dom.th("Account"), dom.th("Address"), dom.th("Protocol"), dom.th("Mechanism"), dom.th("User Agent"), dom.th("Remote IP"), dom.th("Local IP"), dom.th("TLS"), dom.th("TLS pubkey fingerprint"), dom.th("First seen"))), dom.tbody(loginAttempts.length ? [] : dom.tr(dom.td(attr.colspan("13"), "No login attempts in past 30 days.")), loginAttempts.map((la) => dom.tr(dom.td(age(la.Last, false, nowSecs)), dom.td(la.Result === "ok" ? la.Result : box(red, la.Result)), dom.td("" + la.Count), dom.td(accountLinks ? dom.a(attr.href(accountPath(la.AccountName) + "/loginattempts"), la.AccountName) : la.AccountName), dom.td(la.LoginAddress), dom.td(la.Protocol), dom.td(la.AuthMech), dom.td(la.UserAgent), dom.td(la.RemoteIP), dom.td(la.LocalIP), dom.td(la.TLS), dom.td(la.TLSPubKeyFingerprint), dom.td(age(la.First, false, nowSecs))))));
 	}, "renderLoginAttempts");
-	var formatQuotaSize = /* @__PURE__ */ __name((v) => {
-		if (v === 0) {
-			return "0";
-		}
-		const m = 1024 * 1024;
-		const g = m * 1024;
-		const t = g * 1024;
-		if (Math.floor(v / t) * t === v) {
-			return "" + v / t + "t";
-		} else if (Math.floor(v / g) * g === v) {
-			return "" + v / g + "g";
-		} else if (Math.floor(v / m) * m === v) {
-			return "" + v / m + "m";
-		}
-		return "" + v;
-	}, "formatQuotaSize");
 	var RoutesEditor = /* @__PURE__ */ __name((kind, transports, routes, save) => {
 		const transportNames = Object.keys(transports || {});
 		transportNames.sort();
@@ -2274,18 +2338,8 @@
 			passwordHint.style.display = "";
 		}, "focus"))), " ", dom.submitbutton("Change password")), passwordHint = dom.div(style({ display: "none", marginTop: ".5ex" }), dom.clickbutton("Generate random password", /* @__PURE__ */ __name(function click(e) {
 			e.preventDefault();
-			let b = new Uint8Array(1);
-			let s = "";
-			const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*-_;:,<.>/";
-			while (s.length < 12) {
-				self.crypto.getRandomValues(b);
-				if (Math.ceil(b[0] / chars.length) * chars.length > 255) {
-					continue;
-				}
-				s += chars[b[0] % chars.length];
-			}
 			password.type = "text";
-			password.value = s;
+			password.value = randomPassword();
 		}, "click")), dom.div(dom._class("text"), box(yellow, "Important: Bots will try to bruteforce your password. Connections with failed authentication attempts will be rate limited but attackers WILL find passwords reused at other services and weak passwords. If your account is compromised, spammers are likely to abuse your system, spamming your address and the wider internet in your name. So please pick a random, unguessable password, preferrably at least 12 characters."))), /* @__PURE__ */ __name(async function submit(e) {
 			e.stopPropagation();
 			e.preventDefault();
@@ -2329,7 +2383,7 @@
 				close();
 				window.location.reload();
 			}, "submit"), fieldset2 = dom.fieldset(dom.label(dom.div("Message to user"), loginDisabled = dom.input(attr.required(""), style({ width: "100%" })), dom.p(style({ fontStyle: "italic" }), "Will be shown to user on login attempts. Single line, no special and maximum 256 characters since message is used in IMAP/SMTP.")), dom.div(dom.submitbutton("Disable login")))));
-		}, "click"))), dom.br(), dom.h2("Recent login attempts", attr.title("Login attempts are stored for 30 days. At most 10000 failed login attempts are stored per account to prevent unlimited growth of the database.")), renderLoginAttempts(false, loginAttempts || []), dom.br(), loginAttempts && loginAttempts.length >= 10 ? dom.p("See ", dom.a(attr.href("#accounts/l/" + name + "/loginattempts"), "all login attempts"), " for this account.") : [], dom.br(), dom.clickbutton("Remove account", /* @__PURE__ */ __name(async function click(e) {
+		}, "click"))), dom.br(), dom.h2("Recent login attempts", attr.title("Login attempts are stored for 30 days. At most 10000 failed login attempts are stored per account to prevent unlimited growth of the database.")), renderLoginAttempts(false, loginAttempts || []), dom.br(), loginAttempts && loginAttempts.length >= 10 ? dom.p("See ", dom.a(attr.href(accountPath(name) + "/loginattempts"), "all login attempts"), " for this account.") : [], dom.br(), dom.clickbutton("Remove account", /* @__PURE__ */ __name(async function click(e) {
 			e.preventDefault();
 			if (!window.confirm("Are you sure you want to remove this account? All account data, including messages will be removed.")) {
 				return;
@@ -2338,59 +2392,27 @@
 			window.location.hash = "#accounts";
 		}, "click")));
 	}, "account");
-	var second = 1e3 * 1e3 * 1e3;
-	var minute = 60 * second;
-	var hour = 60 * minute;
-	var day = 24 * hour;
-	var week = 7 * day;
-	var parseDuration = /* @__PURE__ */ __name((s) => {
-		if (!s) {
-			return 0;
-		}
-		const xparseint = /* @__PURE__ */ __name(() => {
-			const v = parseInt(s.substring(0, s.length - 1));
-			if (isNaN(v) || Math.round(v) !== v) {
-				throw new Error("bad number in duration");
+	var reportAddressForm = /* @__PURE__ */ __name((kind, recommended, address, accounts2, accountsDisabled, save) => {
+		let fieldset;
+		let localpart;
+		let domain2;
+		let account2;
+		let mailbox;
+		return dom.form(style({ marginTop: "1ex" }), /* @__PURE__ */ __name(async function submit(e) {
+			e.preventDefault();
+			e.stopPropagation();
+			if (!localpart.value) {
+				domain2.value = "";
+				account2.value = "";
+				mailbox.value = "";
 			}
-			return v;
-		}, "xparseint");
-		if (s.endsWith("w")) {
-			return xparseint() * week;
-		}
-		if (s.endsWith("d")) {
-			return xparseint() * day;
-		}
-		if (s.endsWith("h")) {
-			return xparseint() * hour;
-		}
-		if (s.endsWith("m")) {
-			return xparseint() * minute;
-		}
-		if (s.endsWith("s")) {
-			return xparseint() * second;
-		}
-		throw new Error("bad duration " + s);
-	}, "parseDuration");
-	var formatDuration = /* @__PURE__ */ __name((v, goDuration) => {
-		if (v === 0) {
-			return "";
-		}
-		const is = /* @__PURE__ */ __name((period2) => v > 0 && Math.round(v / period2) === v / period2, "is");
-		const format = /* @__PURE__ */ __name((period2, s) => "" + v / period2 + s, "format");
-		if (!goDuration && is(week)) {
-			return format(week, "w");
-		}
-		if (!goDuration && is(day)) {
-			return format(day, "d");
-		}
-		if (is(hour)) {
-			return format(hour, "h");
-		}
-		if (is(minute)) {
-			return format(minute, "m");
-		}
-		return format(second, "s");
-	}, "formatDuration");
+			await check(fieldset, save(localpart.value, domain2.value, account2.value, mailbox.value));
+			if (localpart.value !== (address?.Localpart || "") || domain2.value !== (address?.Domain || "")) {
+				window.alert("Do not forget to update the DNS records with the updated reporting address (rua).");
+			}
+			address = { Localpart: localpart.value, Domain: domain2.value };
+		}, "submit"), fieldset = dom.fieldset(style({ display: "flex", gap: "1em" }), dom.label(attr.title("Address-part before the @ that accepts " + kind + " reports. Must be non-internationalized. Recommended value: " + recommended + "."), dom.div("Localpart"), localpart = dom.input(attr.value(address?.Localpart || ""))), dom.label(attr.title("Alternative domain for reporting address, for incoming reports. Typically empty, causing this domain to be used. Can be used to receive reports for domains that aren't fully hosted on this server. Configure such a domain as a hosted domain without making all the DNS changes, and configure this field with a domain that is fully hosted on this server, so the localpart and the domain of this field form a reporting address. Then only update the " + kind + ' DNS record for the hosted domain, ensuring the reporting address is specified in its "rua" field as shown in the DNS settings for this domain. Unicode name.'), dom.div("Alternative domain (optional)"), domain2 = dom.input(attr.value(address?.Domain || ""))), dom.label(attr.title("Account to deliver to."), dom.div("Account"), account2 = dom.select(dom.option(""), accounts2.map((s) => dom.option(attr.value(s), s + (accountsDisabled.includes(s) ? " (disabled)" : ""), s === address?.Account ? attr.selected("") : [])))), dom.label(attr.title("Mailbox to deliver to, e.g. " + kind + "."), dom.div("Mailbox"), mailbox = dom.input(attr.value(address?.Mailbox || ""))), dom.div(dom.span("\xA0"), dom.div(dom.submitbutton("Save")))));
+	}, "reportAddressForm");
 	var domain = /* @__PURE__ */ __name(async (d) => {
 		const end = /* @__PURE__ */ new Date();
 		const start = new Date((/* @__PURE__ */ new Date()).getTime() - 30 * 24 * 3600 * 1e3);
@@ -2418,16 +2440,6 @@
 		let clientSettingsDomain;
 		let localpartFieldset;
 		let localpartCaseSensitive;
-		let dmarcFieldset;
-		let dmarcLocalpart;
-		let dmarcDomain;
-		let dmarcAccount;
-		let dmarcMailbox;
-		let tlsrptFieldset;
-		let tlsrptLocalpart;
-		let tlsrptDomain;
-		let tlsrptAccount;
-		let tlsrptMailbox;
 		let mtastsFieldset;
 		let mtastsPolicyID;
 		let mtastsMode;
@@ -2473,7 +2485,7 @@
 				window.location.reload();
 			}, "submit"), fieldset = dom.fieldset(dom.div(style({ display: "flex", gap: "1em" }), dom.div(dom.label(style({ display: "block", marginBottom: "1ex" }), "Selector", attr.title("Used in the DKIM-Signature header, and used to form a DNS record under ._domainkey.<domain>."), dom.div(selector = dom.input(attr.required(""), attr.value(defaultSelector())))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Algorithm", attr.title("For signing messages. RSA is common at the time of writing, not all mail servers recognize ed25519 signature."), dom.div(algorithm = dom.select(dom.option("rsa"), dom.option("ed25519")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Hash", attr.title("Used in signing messages. Don't use sha1 unless you understand the consequences."), dom.div(hash = dom.select(dom.option("sha256")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Canonicalization - header", attr.title("Canonicalization processes the message headers before signing. Relaxed allows more whitespace changes, making it more likely for DKIM signatures to validate after transit through servers that make whitespace modifications. Simple is more strict."), dom.div(canonHeader = dom.select(dom.option("relaxed"), dom.option("simple")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Canonicalization - body", attr.title("Like canonicalization for headers, but for the bodies."), dom.div(canonBody = dom.select(dom.option("relaxed"), dom.option("simple")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Signature lifetime", attr.title("How long a signature remains valid. Should be as long as a message may take to be delivered. The signature must be valid at the time a message is being delivered to the final destination."), dom.div(lifetime = dom.input(attr.value("3d"), attr.required("")))), dom.label(style({ display: "block", marginBottom: "1ex" }), "Seal headers", attr.title("DKIM-signatures cover headers. If headers are not sealed, additional message headers can be added with the same key without invalidating the signature. This may confuse software about which headers are trustworthy. Sealing is the safer option."), dom.div(seal = dom.input(attr.type("checkbox"), attr.checked(""))))), dom.div(dom.label(style({ display: "block", marginBottom: "1ex" }), "Headers (optional)", attr.title("Headers to sign. If left empty, a set of standard headers are signed. The (standard set of) headers are most easily edited after creating the selector/key."), dom.div(headers = dom.textarea(attr.rows("15")))))), dom.div(dom.submitbutton("Add")))));
 		}, "popupDKIMAdd");
-		return dom.div(crumbs(crumblink("Mox Admin", "#"), "Domain " + domainString(dnsdomain)), domainConfig.Disabled ? dom.p(box(yellow, "Warning: Domain is disabled. Incoming/outgoing messages involving this domain are rejected and ACME for new TLS certificates is disabled.")) : [], domainConfig.ExternalMX ? dom.p(box(yellow, "Domain has an external MX. This host does not receive email for the domain: messages to its addresses are delivered to its MX hosts, incoming deliveries are rejected.")) : [], dom.ul(dom.li(dom.a("Required DNS records", attr.href("#domains/" + d + "/dnsrecords"))), dom.li(dom.a("Check current actual DNS records and domain configuration", attr.href("#domains/" + d + "/dnscheck")))), dom.br(), dom.h2("Client configuration"), dom.p("If autoconfig/autodiscover does not work with an email client, use the settings below for this domain. Authenticate with email address and password, or an app password, using the normal password method (PLAIN or LOGIN) over TLS. CRAM-MD5 and SCRAM are not offered."), dom.table(dom.thead(dom.tr(dom.th("Protocol"), dom.th("Host"), dom.th("Port"), dom.th("Listener"), dom.th("Note"))), dom.tbody((clientConfigs.Entries || []).map((e) => dom.tr(dom.td(e.Protocol), dom.td(domainString(e.Host)), dom.td("" + e.Port), dom.td("" + e.Listener), dom.td("" + e.Note))))), dom.br(), dom.h2("DMARC aggregate reports summary"), renderDMARCSummaries(dmarcSummaries || []), dom.br(), dom.h2("TLS reports summary"), renderTLSRPTSummaries(tlsrptSummaries || []), dom.br(), dom.h2("Addresses"), dom.table(dom.thead(dom.tr(dom.th("Address"), dom.th("Account"), dom.th("Action"))), dom.tbody(Object.entries(localpartAccounts).map((t) => dom.tr(dom.td(prewrap(t[0]) || "(catchall)"), dom.td(dom.a(t[1], attr.href("#accounts/l/" + t[1]))), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
+		return dom.div(crumbs(crumblink("Mox Admin", "#"), "Domain " + domainString(dnsdomain)), domainConfig.Disabled ? dom.p(box(yellow, "Warning: Domain is disabled. Incoming/outgoing messages involving this domain are rejected and ACME for new TLS certificates is disabled.")) : [], domainConfig.ExternalMX ? dom.p(box(yellow, "Domain has an external MX. This host does not receive email for the domain: messages to its addresses are delivered to its MX hosts, incoming deliveries are rejected.")) : [], dom.ul(dom.li(dom.a("Required DNS records", attr.href("#domains/" + d + "/dnsrecords"))), dom.li(dom.a("Check current actual DNS records and domain configuration", attr.href("#domains/" + d + "/dnscheck")))), dom.br(), dom.h2("Client configuration"), dom.p("If autoconfig/autodiscover does not work with an email client, use the settings below for this domain. Authenticate with email address and password, or an app password, using the normal password method (PLAIN or LOGIN) over TLS. CRAM-MD5 and SCRAM are not offered."), dom.table(dom.thead(dom.tr(dom.th("Protocol"), dom.th("Host"), dom.th("Port"), dom.th("Listener"), dom.th("Note"))), dom.tbody((clientConfigs.Entries || []).map((e) => dom.tr(dom.td(e.Protocol), dom.td(domainString(e.Host)), dom.td("" + e.Port), dom.td("" + e.Listener), dom.td("" + e.Note))))), dom.br(), dom.h2("DMARC aggregate reports summary"), renderDMARCSummaries(dmarcSummaries || []), dom.br(), dom.h2("TLS reports summary"), renderTLSRPTSummaries(tlsrptSummaries || []), dom.br(), dom.h2("Addresses"), dom.table(dom.thead(dom.tr(dom.th("Address"), dom.th("Account"), dom.th("Action"))), dom.tbody(Object.entries(localpartAccounts).map((t) => dom.tr(dom.td(prewrap(t[0]) || "(catchall)"), dom.td(dom.a(t[1], attr.href(accountPath(t[1])))), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
 			e.preventDefault();
 			if (!window.confirm("Are you sure you want to remove this address? If it is a member of an alias, it will be removed from the alias.")) {
 				return;
@@ -2545,43 +2557,7 @@
 				addSeparatorView(sep);
 			}
 			return elem;
-		})(), dom.br(), dom.h2("DMARC reporting address"), dom.form(style({ marginTop: "1ex" }), /* @__PURE__ */ __name(async function submit(e) {
-			e.preventDefault();
-			e.stopPropagation();
-			if (!dmarcLocalpart.value) {
-				dmarcDomain.value = "";
-				dmarcAccount.value = "";
-				dmarcMailbox.value = "";
-			}
-			const needChange = dmarcLocalpart.value === "" !== (domainConfig.DMARC === null) || domainConfig.DMARC && (domainConfig.DMARC.Localpart !== dmarcLocalpart.value || domainConfig.DMARC?.Domain !== dmarcDomain.value);
-			await check(dmarcFieldset, client.DomainDMARCAddressSave(d, dmarcLocalpart.value, dmarcDomain.value, dmarcAccount.value, dmarcMailbox.value));
-			if (needChange) {
-				window.alert("Do not forget to update the DNS records with the updated reporting address (rua).");
-				if (dmarcLocalpart.value) {
-					domainConfig.DMARC = { Localpart: dmarcLocalpart.value, Domain: dmarcDomain.value, Account: dmarcAccount.value, Mailbox: dmarcMailbox.value, ParsedLocalpart: "", DNSDomain: { ASCII: "", Unicode: "" } };
-				} else {
-					domainConfig.DMARC = null;
-				}
-			}
-		}, "submit"), dmarcFieldset = dom.fieldset(style({ display: "flex", gap: "1em" }), dom.label(attr.title("Address-part before the @ that accepts DMARC reports. Must be non-internationalized. Recommended value: dmarcreports."), dom.div("Localpart"), dmarcLocalpart = dom.input(attr.value(domainConfig.DMARC?.Localpart || ""))), dom.label(attr.title(`Alternative domain for reporting address, for incoming reports. Typically empty, causing this domain to be used. Can be used to receive reports for domains that aren't fully hosted on this server. Configure such a domain as a hosted domain without making all the DNS changes, and configure this field with a domain that is fully hosted on this server, so the localpart and the domain of this field form a reporting address. Then only update the DMARC DNS record for the hosted domain, ensuring the reporting address is specified in its "rua" field as shown in the DNS settings for this domain. Unicode name.`), dom.div("Alternative domain (optional)"), dmarcDomain = dom.input(attr.value(domainConfig.DMARC?.Domain || ""))), dom.label(attr.title("Account to deliver to."), dom.div("Account"), dmarcAccount = dom.select(dom.option(""), (accounts2 || []).map((s) => dom.option(attr.value(s), s + (accountsDisabled?.includes(s) ? " (disabled)" : ""), s === domainConfig.DMARC?.Account ? attr.selected("") : [])))), dom.label(attr.title("Mailbox to deliver to, e.g. DMARC."), dom.div("Mailbox"), dmarcMailbox = dom.input(attr.value(domainConfig.DMARC?.Mailbox || ""))), dom.div(dom.span("\xA0"), dom.div(dom.submitbutton("Save"))))), dom.br(), dom.h2("TLS reporting address"), dom.form(style({ marginTop: "1ex" }), /* @__PURE__ */ __name(async function submit(e) {
-			e.preventDefault();
-			e.stopPropagation();
-			if (!tlsrptLocalpart.value) {
-				tlsrptDomain.value = "";
-				tlsrptAccount.value = "";
-				tlsrptMailbox.value = "";
-			}
-			const needChange = tlsrptLocalpart.value === "" !== (domainConfig.TLSRPT === null) || domainConfig.TLSRPT && (domainConfig.TLSRPT.Localpart !== tlsrptLocalpart.value || domainConfig.TLSRPT?.Domain !== tlsrptDomain.value);
-			await check(tlsrptFieldset, client.DomainTLSRPTAddressSave(d, tlsrptLocalpart.value, tlsrptDomain.value, tlsrptAccount.value, tlsrptMailbox.value));
-			if (needChange) {
-				window.alert("Do not forget to update the DNS records with the updated reporting address (rua).");
-				if (tlsrptLocalpart.value) {
-					domainConfig.TLSRPT = { Localpart: tlsrptLocalpart.value, Domain: tlsrptDomain.value, Account: tlsrptAccount.value, Mailbox: tlsrptMailbox.value, ParsedLocalpart: "", DNSDomain: { ASCII: "", Unicode: "" } };
-				} else {
-					domainConfig.TLSRPT = null;
-				}
-			}
-		}, "submit"), tlsrptFieldset = dom.fieldset(style({ display: "flex", gap: "1em" }), dom.label(attr.title("Address-part before the @ that accepts TLSRPT reports. Must be non-internationalized. Recommended value: tlsrpt-reports."), dom.div("Localpart"), tlsrptLocalpart = dom.input(attr.value(domainConfig.TLSRPT?.Localpart || ""))), dom.label(attr.title(`Alternative domain for reporting address, for incoming reports. Typically empty, causing the domain wherein this config exists to be used. Can be used to receive reports for domains that aren't fully hosted on this server. Configure such a domain as a hosted domain without making all the DNS changes, and configure this field with a domain that is fully hosted on this server, so the localpart and the domain of this field form a reporting address. Then only update the TLSRPT DNS record for the not fully hosted domain, ensuring the reporting address is specified in its "rua" field as shown in the suggested DNS settings. Unicode name.`), dom.div("Alternative domain (optional)"), tlsrptDomain = dom.input(attr.value(domainConfig.TLSRPT?.Domain || ""))), dom.label(attr.title("Account to deliver to."), dom.div("Account"), tlsrptAccount = dom.select(dom.option(""), (accounts2 || []).map((s) => dom.option(attr.value(s), s + (accountsDisabled?.includes(s) ? " (disabled)" : ""), s === domainConfig.TLSRPT?.Account ? attr.selected("") : [])))), dom.label(attr.title("Mailbox to deliver to, e.g. TLSRPT."), dom.div("Mailbox"), tlsrptMailbox = dom.input(attr.value(domainConfig.TLSRPT?.Mailbox || ""))), dom.div(dom.span("\xA0"), dom.div(dom.submitbutton("Save"))))), dom.br(), dom.h2("MTA-STS policy", attr.title(`MTA-STS is a mechanism that allows publishing a policy with requirements for WebPKI-verified SMTP STARTTLS connections for email delivered to a domain. Existence of a policy is announced in a DNS TXT record (often unprotected/unverified, MTA-STS's weak spot). If a policy exists, it is fetched with a WebPKI-verified HTTPS request. The policy can indicate that WebPKI-verified SMTP STARTTLS is required, and which MX hosts (optionally with a wildcard pattern) are allowd. MX hosts to deliver to are still taken from DNS (again, not necessarily protected/verified), but messages will only be delivered to domains matching the MX hosts from the published policy. Mail servers look up the MTA-STS policy when first delivering to a domain, then keep a cached copy, periodically checking the DNS record if a new policy is available, and fetching and caching it if so. To update a policy, first serve a new policy with an updated policy ID, then update the DNS record (not the other way around). To remove an enforced policy, publish an updated policy with mode "none" for a long enough period so all cached policies have been refreshed (taking DNS TTL and policy max age into account), then remove the policy from DNS, wait for TTL to expire, and stop serving the policy.`)), dom.form(style({ marginTop: "1ex" }), /* @__PURE__ */ __name(async function submit(e) {
+		})(), dom.br(), dom.h2("DMARC reporting address"), reportAddressForm("DMARC", "dmarcreports", domainConfig.DMARC, accounts2 || [], accountsDisabled || [], (...args) => client.DomainDMARCAddressSave(d, ...args)), dom.br(), dom.h2("TLS reporting address"), reportAddressForm("TLSRPT", "tlsrpt-reports", domainConfig.TLSRPT, accounts2 || [], accountsDisabled || [], (...args) => client.DomainTLSRPTAddressSave(d, ...args)), dom.br(), dom.h2("MTA-STS policy", attr.title(`MTA-STS is a mechanism that allows publishing a policy with requirements for WebPKI-verified SMTP STARTTLS connections for email delivered to a domain. Existence of a policy is announced in a DNS TXT record (often unprotected/unverified, MTA-STS's weak spot). If a policy exists, it is fetched with a WebPKI-verified HTTPS request. The policy can indicate that WebPKI-verified SMTP STARTTLS is required, and which MX hosts (optionally with a wildcard pattern) are allowd. MX hosts to deliver to are still taken from DNS (again, not necessarily protected/verified), but messages will only be delivered to domains matching the MX hosts from the published policy. Mail servers look up the MTA-STS policy when first delivering to a domain, then keep a cached copy, periodically checking the DNS record if a new policy is available, and fetching and caching it if so. To update a policy, first serve a new policy with an updated policy ID, then update the DNS record (not the other way around). To remove an enforced policy, publish an updated policy with mode "none" for a long enough period so all cached policies have been refreshed (taking DNS TTL and policy max age into account), then remove the policy from DNS, wait for TTL to expire, and stop serving the policy.`)), dom.form(style({ marginTop: "1ex" }), /* @__PURE__ */ __name(async function submit(e) {
 			e.preventDefault();
 			e.stopPropagation();
 			let mx = [];
@@ -2703,12 +2679,14 @@
 			box(yellow, "Domain is currently disabled."),
 			dom.clickbutton("Enable domain", /* @__PURE__ */ __name(async function click(e) {
 				if (window.confirm("Are you sure you want to enable this domain? Incoming/outgoing messages involving this domain will be accepted, and ACME for new TLS certificates will be enabled.")) {
-					check(e.target, client.DomainDisabledSave(d, false));
+					await check(e.target, client.DomainDisabledSave(d, false));
+					window.location.reload();
 				}
 			}, "click"))
 		] : dom.clickbutton("Disable domain", /* @__PURE__ */ __name(async function click(e) {
 			if (window.confirm("Are you sure you want to disable this domain? Incoming/outgoing messages involving this domain will be rejected with a temporary error code, and ACME for new TLS certificates will be disabled.")) {
-				check(e.target, client.DomainDisabledSave(d, true));
+				await check(e.target, client.DomainDisabledSave(d, true));
+				window.location.reload();
 			}
 		}, "click"))), dom.br(), dom.clickbutton("Remove domain", /* @__PURE__ */ __name(async function click(e) {
 			e.preventDefault();
@@ -2738,7 +2716,7 @@
 			check(aliasFieldset, client.AliasUpdate(aliasLocalpart, d, postPublic.checked, listMembers.checked, allowMsgFrom.checked));
 		}, "submit"), aliasFieldset = dom.fieldset(style({ display: "flex", flexDirection: "column", gap: ".5ex" }), dom.label(postPublic = dom.input(attr.type("checkbox"), alias.PostPublic ? attr.checked("") : []), " Public, anyone is allowed to send to the alias, instead of only members of the alias", attr.title("Based on address in message From header, which must be validated (aligned SPF or DKIM, or DMARC pass). If this setting is disabled and a non-member, or a member without validated From address, sends a message to the alias, the message is rejected.")), dom.label(listMembers = dom.input(attr.type("checkbox"), alias.ListMembers ? attr.checked("") : []), " Members can list other members"), dom.label(allowMsgFrom = dom.input(attr.type("checkbox"), alias.AllowMsgFrom ? attr.checked("") : []), " Allow messages to use the alias address in the message From header"), dom.div(style({ marginTop: "1ex" }), dom.submitbutton("Save")))), dom.br(), dom.h2("Members"), dom.p("Members receive messages sent to the alias. If a member address is in the message From header, the member will not receive the message."), dom.table(dom.thead(dom.tr(dom.th("Address"), dom.th("Account"), dom.th())), dom.tbody((alias.Addresses || []).map((address, index2) => {
 			const pa = (alias.ParsedAddresses || [])[index2];
-			return dom.tr(dom.td(prewrap(address)), dom.td(dom.a(pa.AccountName, attr.href("#accounts/l/" + pa.AccountName))), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
+			return dom.tr(dom.td(prewrap(address)), dom.td(dom.a(pa.AccountName, attr.href(accountPath(pa.AccountName)))), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
 				await check(e.target, client.AliasAddressesRemove(aliasLocalpart, d, [address]));
 				window.location.reload();
 			}, "click"))));
@@ -2868,6 +2846,29 @@
 			summaries.length === 0 ? dom.div(box(yellow, "No domains with reports.")) : dom.table(dom.thead(dom.tr(dom.th("Domain", attr.title("Domain to which the DMARC policy applied. If example.com has a DMARC policy, and email is sent with a From-header with subdomain.example.com, and there is no DMARC record for that subdomain, but there is one for example.com, then the DMARC policy of example.com applies and reports are sent for that that domain.")), dom.th("Messages", attr.title("Total number of messages that had the DMARC policy applied and reported. Actual messages sent is likely higher because not all email servers send DMARC aggregate reports, or perform DMARC checks at all.")), dom.th('DMARC "quarantine"/"reject"', attr.title("Messages for which policy was to mark them as spam (quarantine) or reject them during SMTP delivery.")), dom.th('DKIM "fail"', attr.title("Messages with a failing DKIM check. This can happen when sending through a mailing list where that list keeps your address in the message From-header but also strips DKIM-Signature headers in the message. DMARC evaluation passes if either DKIM passes or SPF passes.")), dom.th('SPF "fail"', attr.title("Message with a failing SPF check. This can happen with email forwarding and with mailing list. Other mail servers have sent email with this domain in the message From-header. DMARC evaluation passes if at least SPF or DKIM passes.")), dom.th("Policy overrides", attr.title("Mail servers can override the DMARC policy. E.g. a mail server may be able to detect emails coming from mailing lists that do not pass DMARC and would have to be rejected, but for which an override has been configured.")))), dom.tbody(summaries.map((r) => dom.tr(dom.td(dom.a(attr.href("#domains/" + r.Domain + "/dmarc"), attr.title("See report details."), r.Domain)), dom.td(style({ textAlign: "right" }), "" + r.Total), dom.td(style({ textAlign: "right" }), r.DispositionQuarantine === 0 && r.DispositionReject === 0 ? "0/0" : box(red, "" + r.DispositionQuarantine + "/" + r.DispositionReject)), dom.td(style({ textAlign: "right" }), box(r.DKIMFail === 0 ? green : red, "" + r.DKIMFail)), dom.td(style({ textAlign: "right" }), box(r.SPFFail === 0 ? green : red, "" + r.SPFFail)), dom.td(!r.PolicyOverrides ? [] : Object.entries(r.PolicyOverrides).map((kv) => (kv[0] || "(no reason)") + ": " + kv[1]).join("; "))))))
 		];
 	}, "renderDMARCSummaries");
+	var suppressions = /* @__PURE__ */ __name((addresses, add, remove, extend) => {
+		let fieldset;
+		let reportingAddress;
+		let until;
+		let comment;
+		const nextmonth = new Date((/* @__PURE__ */ new Date()).getTime() + 31 * 24 * 3600 * 1e3);
+		return [
+			dom.form(/* @__PURE__ */ __name(async function submit(e) {
+				e.stopPropagation();
+				e.preventDefault();
+				await check(fieldset, add(reportingAddress.value, new Date(until.value), comment.value));
+				window.location.reload();
+			}, "submit"), fieldset = dom.fieldset(dom.label(style({ display: "inline-block" }), "Reporting address", dom.br(), reportingAddress = dom.input(attr.required(""))), " ", dom.label(style({ display: "inline-block" }), "Until", dom.br(), until = dom.input(attr.type("date"), attr.required(""), attr.value(nextmonth.toISOString().substring(0, 10)))), " ", dom.label(style({ display: "inline-block" }), dom.span("Comment (optional)"), dom.br(), comment = dom.input()), " ", dom.submitbutton("Add", attr.title("Outgoing reports to this reporting address will be suppressed until the end time.")))),
+			dom.br(),
+			dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("Reporting address"), dom.th("Until"), dom.th("Comment"), dom.th("Action"))), dom.tbody(addresses.length === 0 ? dom.tr(dom.td(attr.colspan("4"), "No suppressed reporting addresses.")) : [], addresses.map((ba) => dom.tr(dom.td(prewrap(ba.ReportingAddress)), dom.td(ba.Until.toISOString()), dom.td(ba.Comment), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
+				await check(e.target, remove(ba.ID));
+				window.location.reload();
+			}, "click")), " ", dom.clickbutton("Extend for 1 month", /* @__PURE__ */ __name(async function click(e) {
+				await check(e.target, extend(ba.ID, new Date((/* @__PURE__ */ new Date()).getTime() + 31 * 24 * 3600 * 1e3)));
+				window.location.reload();
+			}, "click")))))))
+		];
+	}, "suppressions");
 	var dmarcEvaluations = /* @__PURE__ */ __name(async () => {
 		const [evalStats, suppressAddresses] = await Promise.all([
 			client.DMARCEvaluationStats(),
@@ -2879,23 +2880,7 @@
 			}
 			return true;
 		}, "isEmpty");
-		let fieldset;
-		let reportingAddress;
-		let until;
-		let comment;
-		const nextmonth = new Date((/* @__PURE__ */ new Date()).getTime() + 31 * 24 * 3600 * 1e3);
-		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("DMARC", "#dmarc"), "Evaluations"), dom.p("Incoming messages are checked against the DMARC policy of the domain in the message From header. If the policy requests reporting on the resulting evaluations, they are stored in the database. Each interval of 1 to 24 hours, the evaluations may be sent to a reporting address specified in the domain's DMARC policy. Not all evaluations are a reason to send a report, but if a report is sent all evaluations are included."), dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("Domain", attr.title("Domain in the message From header. Keep in mind these can be forged, so this does not necessarily mean someone from this domain authentically tried delivering email.")), dom.th("Dispositions", attr.title("Unique dispositions occurring in report.")), dom.th("Evaluations", attr.title("Total number of message delivery attempts, including retries.")), dom.th("Send report", attr.title("Whether the current evaluations will cause a report to be sent.")))), dom.tbody(Object.entries(evalStats).sort((a, b) => a[0] < b[0] ? -1 : 1).map((t) => dom.tr(dom.td(dom.a(attr.href("#dmarc/evaluations/" + domainName(t[1].Domain)), domainString(t[1].Domain))), dom.td((t[1].Dispositions || []).join(" ")), dom.td(style({ textAlign: "right" }), "" + t[1].Count), dom.td(style({ textAlign: "right" }), t[1].SendReport ? "\u2713" : ""))), isEmpty(evalStats) ? dom.tr(dom.td(attr.colspan("3"), "No evaluations.")) : [])), dom.br(), dom.br(), dom.h2("Suppressed reporting addresses"), dom.p("In practice, sending a DMARC report to a reporting address can cause DSN to be sent back. Such addresses can be added to a suppression list for a period, to reduce noise in the postmaster mailbox."), dom.form(/* @__PURE__ */ __name(async function submit(e) {
-			e.stopPropagation();
-			e.preventDefault();
-			await check(fieldset, client.DMARCSuppressAdd(reportingAddress.value, new Date(until.value), comment.value));
-			window.location.reload();
-		}, "submit"), fieldset = dom.fieldset(dom.label(style({ display: "inline-block" }), "Reporting address", dom.br(), reportingAddress = dom.input(attr.required(""))), " ", dom.label(style({ display: "inline-block" }), "Until", dom.br(), until = dom.input(attr.type("date"), attr.required(""), attr.value(nextmonth.getFullYear() + "-" + (1 + nextmonth.getMonth()) + "-" + nextmonth.getDate()))), " ", dom.label(style({ display: "inline-block" }), dom.span("Comment (optional)"), dom.br(), comment = dom.input()), " ", dom.submitbutton("Add", attr.title("Outgoing reports to this reporting address will be suppressed until the end time.")))), dom.br(), dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("Reporting address"), dom.th("Until"), dom.th("Comment"), dom.th("Action"))), dom.tbody((suppressAddresses || []).length === 0 ? dom.tr(dom.td(attr.colspan("4"), "No suppressed reporting addresses.")) : [], (suppressAddresses || []).map((ba) => dom.tr(dom.td(prewrap(ba.ReportingAddress)), dom.td(ba.Until.toISOString()), dom.td(ba.Comment), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
-			await check(e.target, client.DMARCSuppressRemove(ba.ID));
-			window.location.reload();
-		}, "click")), " ", dom.clickbutton("Extend for 1 month", /* @__PURE__ */ __name(async function click(e) {
-			await check(e.target, client.DMARCSuppressExtend(ba.ID, new Date((/* @__PURE__ */ new Date()).getTime() + 31 * 24 * 3600 * 1e3)));
-			window.location.reload();
-		}, "click"))))))));
+		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("DMARC", "#dmarc"), "Evaluations"), dom.p("Incoming messages are checked against the DMARC policy of the domain in the message From header. If the policy requests reporting on the resulting evaluations, they are stored in the database. Each interval of 1 to 24 hours, the evaluations may be sent to a reporting address specified in the domain's DMARC policy. Not all evaluations are a reason to send a report, but if a report is sent all evaluations are included."), dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("Domain", attr.title("Domain in the message From header. Keep in mind these can be forged, so this does not necessarily mean someone from this domain authentically tried delivering email.")), dom.th("Dispositions", attr.title("Unique dispositions occurring in report.")), dom.th("Evaluations", attr.title("Total number of message delivery attempts, including retries.")), dom.th("Send report", attr.title("Whether the current evaluations will cause a report to be sent.")))), dom.tbody(Object.entries(evalStats).sort((a, b) => a[0] < b[0] ? -1 : 1).map((t) => dom.tr(dom.td(dom.a(attr.href("#dmarc/evaluations/" + domainName(t[1].Domain)), domainString(t[1].Domain))), dom.td((t[1].Dispositions || []).join(" ")), dom.td(style({ textAlign: "right" }), "" + t[1].Count), dom.td(style({ textAlign: "right" }), t[1].SendReport ? "\u2713" : ""))), isEmpty(evalStats) ? dom.tr(dom.td(attr.colspan("4"), "No evaluations.")) : [])), dom.br(), dom.br(), dom.h2("Suppressed reporting addresses"), dom.p("In practice, sending a DMARC report to a reporting address can cause DSN to be sent back. Such addresses can be added to a suppression list for a period, to reduce noise in the postmaster mailbox."), suppressions(suppressAddresses || [], (...args) => client.DMARCSuppressAdd(...args), (id) => client.DMARCSuppressRemove(id), (id, until) => client.DMARCSuppressExtend(id, until)));
 	}, "dmarcEvaluations");
 	var dmarcEvaluationsDomain = /* @__PURE__ */ __name(async (domain2) => {
 		const [d, evaluations] = await client.DMARCEvaluationsDomain(domain2);
@@ -2921,18 +2906,6 @@
 		const authStatus = /* @__PURE__ */ __name((v) => inlineBox(v ? "" : yellow, v ? "pass" : "fail"), "authStatus");
 		const formatDKIMResults = /* @__PURE__ */ __name((results) => results.map((r) => dom.div("selector " + r.Selector + (r.Domain !== domain2 ? ", domain " + r.Domain : "") + ": ", inlineBox(r.Result === "pass" ? "" : yellow, r.Result))), "formatDKIMResults");
 		const formatSPFResults = /* @__PURE__ */ __name((alignedpass, results) => results.map((r) => dom.div("" + r.Scope + (r.Domain !== domain2 ? ", domain " + r.Domain : "") + ": ", inlineBox(r.Result === "pass" && alignedpass ? "" : yellow, r.Result))), "formatSPFResults");
-		const sourceIP = /* @__PURE__ */ __name((ip) => {
-			const r = dom.span(ip, attr.title("Click to do a reverse lookup of the IP."), style({ cursor: "pointer" }), /* @__PURE__ */ __name(async function click(e) {
-				e.preventDefault();
-				try {
-					const rev = await client.LookupIP(ip);
-					r.innerText = ip + "\n" + (rev.Hostnames || []).join("\n");
-				} catch (err) {
-					r.innerText = ip + "\nerror: " + errmsg(err);
-				}
-			}, "click"));
-			return r;
-		}, "sourceIP");
 		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("DMARC", "#dmarc"), crumblink("Evaluations", "#dmarc/evaluations"), "Domain " + domainString(d)), dom.div(dom.clickbutton("Remove evaluations", /* @__PURE__ */ __name(async function click(e) {
 			await check(e.target, client.DMARCRemoveEvaluations(domain2));
 			window.location.reload();
@@ -2975,11 +2948,11 @@
 	var domainDMARC = /* @__PURE__ */ __name(async (d) => {
 		const end = /* @__PURE__ */ new Date();
 		const start = new Date((/* @__PURE__ */ new Date()).getTime() - 30 * 24 * 3600 * 1e3);
-		const [reports, dnsdomain] = await Promise.all([
+		const [[reports, more], dnsdomain] = await Promise.all([
 			client.DMARCReports(start, end, d),
 			client.Domain(d)
 		]);
-		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("Domain " + domainString(dnsdomain), "#domains/" + d), "DMARC aggregate reports"), dom.p('DMARC reports are periodically sent by other mail servers that received an email message with a "From" header with our domain. Domains can have a DMARC DNS record that asks other mail servers to send these aggregate reports for analysis.'), dom.p("Below the DMARC aggregate reports for the past 30 days."), (reports || []).length === 0 ? dom.div("No DMARC reports for domain.") : dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("ID"), dom.th("Organisation", attr.title("Organization that sent the DMARC report.")), dom.th("Period (UTC)", attr.title("Period this reporting period is about. Mail servers are recommended to stick to whole UTC days.")), dom.th("Policy", attr.title("The DMARC policy that the remote mail server had fetched and applied to the message. A policy that changed during the reporting period may result in unexpected policy evaluations.")), dom.th("Source IP", attr.title("Remote IP address of session at remote mail server.")), dom.th("Messages", attr.title("Total messages that the results apply to.")), dom.th("Result", attr.title("DMARC evaluation result.")), dom.th("ADKIM", attr.title("DKIM alignment. For a pass, one of the DKIM signatures that pass must be strict/relaxed-aligned with the domain, as specified by the policy.")), dom.th("ASPF", attr.title("SPF alignment. For a pass, the SPF policy must pass and be strict/relaxed-aligned with the domain, as specified by the policy.")), dom.th("SMTP to", attr.title("Domain of destination address, as specified during the SMTP session.")), dom.th("SMTP from", attr.title("Domain of originating address, as specified during the SMTP session.")), dom.th("Header from", attr.title("Domain of address in From-header of message.")), dom.th("Auth Results", attr.title("Details of DKIM and/or SPF authentication results. DMARC requires at least one aligned DKIM or SPF pass.")))), dom.tbody((reports || []).map((r) => {
+		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("Domain " + domainString(dnsdomain), "#domains/" + d), "DMARC aggregate reports"), dom.p('DMARC reports are periodically sent by other mail servers that received an email message with a "From" header with our domain. Domains can have a DMARC DNS record that asks other mail servers to send these aggregate reports for analysis.'), dom.p("Below the DMARC aggregate reports for the past 30 days."), more ? dom.p(box(yellow, "Too many reports to show, only the most recent are listed.")) : [], (reports || []).length === 0 ? dom.div("No DMARC reports for domain.") : dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("ID"), dom.th("Organisation", attr.title("Organization that sent the DMARC report.")), dom.th("Period (UTC)", attr.title("Period this reporting period is about. Mail servers are recommended to stick to whole UTC days.")), dom.th("Policy", attr.title("The DMARC policy that the remote mail server had fetched and applied to the message. A policy that changed during the reporting period may result in unexpected policy evaluations.")), dom.th("Source IP", attr.title("Remote IP address of session at remote mail server.")), dom.th("Messages", attr.title("Total messages that the results apply to.")), dom.th("Result", attr.title("DMARC evaluation result.")), dom.th("ADKIM", attr.title("DKIM alignment. For a pass, one of the DKIM signatures that pass must be strict/relaxed-aligned with the domain, as specified by the policy.")), dom.th("ASPF", attr.title("SPF alignment. For a pass, the SPF policy must pass and be strict/relaxed-aligned with the domain, as specified by the policy.")), dom.th("SMTP to", attr.title("Domain of destination address, as specified during the SMTP session.")), dom.th("SMTP from", attr.title("Domain of originating address, as specified during the SMTP session.")), dom.th("Header from", attr.title("Domain of address in From-header of message.")), dom.th("Auth Results", attr.title("Details of DKIM and/or SPF authentication results. DMARC requires at least one aligned DKIM or SPF pass.")))), dom.tbody((reports || []).map((r) => {
 			const m = r.ReportMetadata;
 			let policy = [];
 			if (r.PolicyPublished.Domain !== d) {
@@ -3001,22 +2974,10 @@
 			if (r.PolicyPublished.Percentage !== 100) {
 				policy.push("" + r.PolicyPublished.Percentage + "%");
 			}
-			const sourceIP = /* @__PURE__ */ __name((ip) => {
-				const r2 = dom.span(ip, attr.title("Click to do a reverse lookup of the IP."), style({ cursor: "pointer" }), /* @__PURE__ */ __name(async function click(e) {
-					e.preventDefault();
-					try {
-						const rev = await client.LookupIP(ip);
-						r2.innerText = ip + "\n" + (rev.Hostnames || []).join("\n");
-					} catch (err) {
-						r2.innerText = ip + "\nerror: " + errmsg(err);
-					}
-				}, "click"));
-				return r2;
-			}, "sourceIP");
+			const resultRows = /* @__PURE__ */ __name((record) => Math.max(1, (record.AuthResults.DKIM || []).length + (record.AuthResults.SPF || []).length), "resultRows");
 			let authResults = 0;
 			for (const record of r.Records || []) {
-				authResults += (record.AuthResults.DKIM || []).length;
-				authResults += (record.AuthResults.SPF || []).length;
+				authResults += resultRows(record);
 			}
 			const reportRowspan = attr.rowspan("" + authResults);
 			return (r.Records || []).map((record, recordIndex) => {
@@ -3025,7 +2986,7 @@
 				const ids = record.Identifiers;
 				const dkims = record.AuthResults.DKIM || [];
 				const spfs = record.AuthResults.SPF || [];
-				const recordRowspan = attr.rowspan("" + (dkims.length + spfs.length));
+				const recordRowspan = attr.rowspan("" + resultRows(record));
 				const valignTop = style({ verticalAlign: "top" });
 				const dmarcStatuses = {
 					"": "(missing)",
@@ -3081,6 +3042,9 @@
 					};
 					addRow("spf: ", dom.span(spf.Result === "none" || spf.Result === "neutral" || spf.Result === "pass" ? spf.Result : box(yellow, spf.Result), attr.title(spf.Result + ": " + (statuses[spf.Result] || "invalid status"))), ", ", dom.span(spf.Scope, attr.title('scopes:\nhelo: "SMTP HELO"\nmfrom: SMTP "MAIL FROM"')), " ", dom.span(spf.Domain));
 				}
+				if (rows.length === 0) {
+					addRow("(none)");
+				}
 				return rows;
 			});
 		}))));
@@ -3100,11 +3064,6 @@
 			client.TLSRPTResults(),
 			client.TLSRPTSuppressList()
 		]);
-		let fieldset;
-		let reportingAddress;
-		let until;
-		let comment;
-		const nextmonth = new Date((/* @__PURE__ */ new Date()).getTime() + 31 * 24 * 3600 * 1e3);
 		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("TLSRPT", "#tlsrpt"), "Results"), dom.p("Messages are delivered with SMTP with TLS using STARTTLS if supported and/or required by the recipient domain's mail server. TLS connections may fail for various reasons, such as mismatching certificate host name, expired certificates or TLS protocol version/cipher suite incompatibilities. Statistics about successful connections and failed connections are tracked. Results can be tracked for recipient domains (for MTA-STS policies), and per MX host (for DANE). A domain/host can publish a TLSRPT DNS record with addresses that should receive TLS reports. Reports are sent every 24 hours. Not all results are enough reason to send a report, but if a report is sent all results are included. By default, reports are only sent if a report contains a connection failure. Sending reports about all-successful connections can be configured. Reports sent to recipient domains include the results for its MX hosts, and reports for an MX host reference the recipient domains."), dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("Day (UTC)", attr.title("Day covering these results, a whole day from 00:00 UTC to 24:00 UTC.")), dom.th("Recipient domain", attr.title("Domain of addressee. For delivery to a recipient, the recipient and policy domains will match for reporting on MTA-STS policies, but can also result in reports for hosts from the MX record of the recipient to report on DANE policies.")), dom.th("Policy domain", attr.title("Domain for TLSRPT policy, specifying URIs to which reports should be sent.")), dom.th("Host", attr.title("Whether policy domain is an (MX) host (for DANE), or a recipient domain (for MTA-STS).")), dom.th("Policies", attr.title("Policies found.")), dom.th("Success", attr.title("Total number of successful connections.")), dom.th("Failure", attr.title("Total number of failed connection attempts.")), dom.th("Failure details", attr.title("Total number of details about failures.")), dom.th("Send report", attr.title("Whether the current results may cause a report to be sent. To prevent report loops, reports are not sent for TLS connections used to deliver TLS or DMARC reports. Whether a report is eventually sent depends on more factors, such as whether the policy domain has a TLSRPT policy with reporting addresses, and whether TLS connection failures were registered (depending on configuration).")))), dom.tbody((results || []).sort((a, b) => {
 			if (a.DayUTC !== b.DayUTC) {
 				return a.DayUTC < b.DayUTC ? -1 : 1;
@@ -3130,18 +3089,7 @@
 				}
 			}
 			return dom.tr(dom.td(r.DayUTC), dom.td(r.RecipientDomain), dom.td(dom.a(attr.href("#tlsrpt/results/" + (r.RecipientDomain === r.PolicyDomain ? "rcptdom/" : "host/") + r.PolicyDomain), r.PolicyDomain)), dom.td(r.IsHost ? "\u2713" : ""), dom.td(policyTypes.join(", ")), dom.td(style({ textAlign: "right" }), "" + success), dom.td(style({ textAlign: "right" }), "" + failed), dom.td(style({ textAlign: "right" }), "" + failureDetails), dom.td(style({ textAlign: "right" }), r.SendReport ? "\u2713" : ""));
-		}), (results || []).length === 0 ? dom.tr(dom.td(attr.colspan("9"), "No results.")) : [])), dom.br(), dom.br(), dom.h2("Suppressed reporting addresses"), dom.p("In practice, sending a TLS report to a reporting address can cause DSN to be sent back. Such addresses can be added to a suppress list for a period, to reduce noise in the postmaster mailbox."), dom.form(/* @__PURE__ */ __name(async function submit(e) {
-			e.stopPropagation();
-			e.preventDefault();
-			await check(fieldset, client.TLSRPTSuppressAdd(reportingAddress.value, new Date(until.value), comment.value));
-			window.location.reload();
-		}, "submit"), fieldset = dom.fieldset(dom.label(style({ display: "inline-block" }), "Reporting address", dom.br(), reportingAddress = dom.input(attr.required(""))), " ", dom.label(style({ display: "inline-block" }), "Until", dom.br(), until = dom.input(attr.type("date"), attr.required(""), attr.value(nextmonth.getFullYear() + "-" + (1 + nextmonth.getMonth()) + "-" + nextmonth.getDate()))), " ", dom.label(style({ display: "inline-block" }), dom.span("Comment (optional)"), dom.br(), comment = dom.input()), " ", dom.submitbutton("Add", attr.title("Outgoing reports to this reporting address will be suppressed until the end time.")))), dom.br(), dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("Reporting address"), dom.th("Until"), dom.th("Comment"), dom.th("Action"))), dom.tbody((suppressAddresses || []).length === 0 ? dom.tr(dom.td(attr.colspan("4"), "No suppressed reporting addresses.")) : [], (suppressAddresses || []).map((ba) => dom.tr(dom.td(prewrap(ba.ReportingAddress)), dom.td(ba.Until.toISOString()), dom.td(ba.Comment), dom.td(dom.clickbutton("Remove", /* @__PURE__ */ __name(async function click(e) {
-			await check(e.target, client.TLSRPTSuppressRemove(ba.ID));
-			window.location.reload();
-		}, "click")), " ", dom.clickbutton("Extend for 1 month", /* @__PURE__ */ __name(async function click(e) {
-			await check(e.target, client.TLSRPTSuppressExtend(ba.ID, new Date((/* @__PURE__ */ new Date()).getTime() + 31 * 24 * 3600 * 1e3)));
-			window.location.reload();
-		}, "click"))))))));
+		}), (results || []).length === 0 ? dom.tr(dom.td(attr.colspan("9"), "No results.")) : [])), dom.br(), dom.br(), dom.h2("Suppressed reporting addresses"), dom.p("In practice, sending a TLS report to a reporting address can cause DSN to be sent back. Such addresses can be added to a suppress list for a period, to reduce noise in the postmaster mailbox."), suppressions(suppressAddresses || [], (...args) => client.TLSRPTSuppressAdd(...args), (id) => client.TLSRPTSuppressRemove(id), (id, until) => client.TLSRPTSuppressExtend(id, until)));
 	}, "tlsrptResults");
 	var tlsrptResultsPolicyDomain = /* @__PURE__ */ __name(async (isrcptdom, domain2) => {
 		const [d, tlsresults] = await client.TLSRPTResultsDomain(isrcptdom, domain2);
@@ -3192,7 +3140,7 @@
 	var domainTLSRPT = /* @__PURE__ */ __name(async (d) => {
 		const end = /* @__PURE__ */ new Date();
 		const start = new Date((/* @__PURE__ */ new Date()).getTime() - 30 * 24 * 3600 * 1e3);
-		const [records, dnsdomain] = await Promise.all([
+		const [[records, more], dnsdomain] = await Promise.all([
 			client.TLSReports(start, end, d),
 			client.ParseDomain(d)
 		]);
@@ -3206,7 +3154,7 @@
 			}
 			return s;
 		}, "policyType");
-		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("TLSRPT", "#tlsrpt"), crumblink("Reports", "#tlsrpt/reports"), "Domain " + domainString(dnsdomain)), dom.p("TLSRPT (TLS reporting) is a mechanism to request feedback from other mail servers about TLS connections to your mail server. If is typically used along with MTA-STS and/or DANE to enforce that SMTP connections are protected with TLS. Mail servers implementing TLSRPT will typically send a daily report with both successful and failed connection counts, including details about failures."), dom.p("Below the TLS reports for the past 30 days."), (records || []).length === 0 ? dom.div("No TLS reports for domain.") : dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("Report", attr.colspan("3")), dom.th("Policy", attr.colspan("3")), dom.th("Failure Details", attr.colspan("8"))), dom.tr(dom.th("ID"), dom.th("From", attr.title("SMTP mail from from which we received the report.")), dom.th("Period (UTC)", attr.title("Period this reporting period is about. Mail servers are recommended to stick to whole UTC days.")), dom.th("Policy", attr.title("The policy applied, typically STSv1.")), dom.th("Successes", attr.title("Total number of successful TLS connections for policy.")), dom.th("Failures", attr.title("Total number of failed TLS connections for policy.")), dom.th("Result Type", attr.title("Type of failure.")), dom.th("Sending MTA", attr.title("IP of sending MTA.")), dom.th("Receiving MX Host"), dom.th("Receiving MX HELO"), dom.th("Receiving IP"), dom.th("Count", attr.title("Number of TLS connections that failed with these details.")), dom.th("More", attr.title("Optional additional information about the failure.")), dom.th("Code", attr.title("Optional API error code relating to the failure.")))), dom.tbody((records || []).map((record) => {
+		return dom.div(crumbs(crumblink("Mox Admin", "#"), crumblink("TLSRPT", "#tlsrpt"), crumblink("Reports", "#tlsrpt/reports"), "Domain " + domainString(dnsdomain)), dom.p("TLSRPT (TLS reporting) is a mechanism to request feedback from other mail servers about TLS connections to your mail server. If is typically used along with MTA-STS and/or DANE to enforce that SMTP connections are protected with TLS. Mail servers implementing TLSRPT will typically send a daily report with both successful and failed connection counts, including details about failures."), dom.p("Below the TLS reports for the past 30 days."), more ? dom.p(box(yellow, "Too many reports to show, only the most recent are listed.")) : [], (records || []).length === 0 ? dom.div("No TLS reports for domain.") : dom.table(dom._class("hover"), dom.thead(dom.tr(dom.th("Report", attr.colspan("3")), dom.th("Policy", attr.colspan("3")), dom.th("Failure Details", attr.colspan("8"))), dom.tr(dom.th("ID"), dom.th("From", attr.title("SMTP mail from from which we received the report.")), dom.th("Period (UTC)", attr.title("Period this reporting period is about. Mail servers are recommended to stick to whole UTC days.")), dom.th("Policy", attr.title("The policy applied, typically STSv1.")), dom.th("Successes", attr.title("Total number of successful TLS connections for policy.")), dom.th("Failures", attr.title("Total number of failed TLS connections for policy.")), dom.th("Result Type", attr.title("Type of failure.")), dom.th("Sending MTA", attr.title("IP of sending MTA.")), dom.th("Receiving MX Host"), dom.th("Receiving MX HELO"), dom.th("Receiving IP"), dom.th("Count", attr.title("Number of TLS connections that failed with these details.")), dom.th("More", attr.title("Optional additional information about the failure.")), dom.th("Code", attr.title("Optional API error code relating to the failure.")))), dom.tbody((records || []).map((record) => {
 			const r = record.Report;
 			let nrows = 0;
 			(r.Policies || []).forEach((pr) => nrows += (pr.FailureDetails || []).length || 1);
@@ -3312,9 +3260,39 @@
 			e.preventDefault();
 			e.stopPropagation();
 			await check(fieldset, client.MonitorDNSBLsSave(monitorTextarea.value));
-			dnsbl();
+			window.location.reload();
 		}, "submit"), fieldset = dom.fieldset(dom.div("One per line"), dom.div(style({ marginBottom: ".5ex" }), monitorTextarea = dom.textarea(style({ width: "20rem" }), attr.rows("" + Math.max(5, 1 + (monitorZones || []).length)), new String((monitorZones || []).map((zone) => domainName(zone)).join("\n"))), dom.div("Examples: sbl.spamhaus.org or bl.spamcop.net")), dom.div(dom.submitbutton("Save")))));
 	}, "dnsbl");
+	var loadList = /* @__PURE__ */ __name(async (tbody, elem, p) => {
+		tbody.classList.add("loadstart");
+		try {
+			return await check(elem, p) || [];
+		} finally {
+			tbody.classList.remove("loadstart");
+		}
+	}, "loadList");
+	var popupMessage = /* @__PURE__ */ __name((m) => {
+		const nowSecs = (/* @__PURE__ */ new Date()).getTime() / 1e3;
+		popup(dom.h1("Details"), dom.table(dom.tr(dom.td("Message subject"), dom.td(m.Subject))), dom.br(), dom.h2("Results"), dom.table(dom.thead(dom.tr(dom.th("Start"), dom.th("Duration"), dom.th("Success"), dom.th("Code"), dom.th("Secode"), dom.th("Error"))), dom.tbody((m.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan("6"), "No results.")) : [], (m.Results || []).map((r) => dom.tr(dom.td(age(r.Start, false, nowSecs)), dom.td(Math.round(r.Duration / 1e6) + "ms"), dom.td(r.Success ? "\u2713" : ""), dom.td("" + (r.Code || "")), dom.td(r.Secode), dom.td(r.Error))))));
+	}, "popupMessage");
+	var nextAttemptButtons = /* @__PURE__ */ __name((what, set, add) => {
+		const button = /* @__PURE__ */ __name((text, minutes, fn) => dom.clickbutton(text, /* @__PURE__ */ __name(async function click(e) {
+			const n = await check(e.target, (async () => await fn(minutes))());
+			window.alert("" + n + " " + what + " updated");
+			window.location.reload();
+		}, "click")), "button");
+		const buttons = /* @__PURE__ */ __name((fn) => {
+			const l = [["1m", 1], ["5m", 5], ["30m", 30], ["1h", 60], ["2h", 2 * 60], ["4h", 4 * 60], ["8h", 8 * 60], ["16h", 16 * 60]];
+			return dom.div(l.map((t) => [button(t[0], t[1], fn), " "]));
+		}, "buttons");
+		return [
+			button("Now", 0, set),
+			" ",
+			dom.clickbutton("More...", /* @__PURE__ */ __name(function click(e) {
+				e.target.replaceWith(dom.div(dom.br(), dom.div("Scheduled time plus"), buttons(add), dom.br(), dom.div("Now plus"), buttons(set)));
+			}, "click"))
+		];
+	}, "nextAttemptButtons");
 	var queueList = /* @__PURE__ */ __name(async () => {
 		let filter = { Max: parseInt(localStorageGet("adminpaginationsize") || "") || 100, IDs: [], Account: "", From: "", To: "", Hold: null, Submitted: "", NextAttempt: "", Transport: null };
 		let sort = { Field: "NextAttempt", LastID: 0, Last: null, Asc: true };
@@ -3340,6 +3318,7 @@
 		let filterTransport;
 		let requiretlsFieldset;
 		let requiretls;
+		let transportFieldset;
 		let transport;
 		let toggles = /* @__PURE__ */ new Map();
 		const gatherIDs = /* @__PURE__ */ __name(() => {
@@ -3359,10 +3338,6 @@
 			}
 			return f;
 		}, "gatherIDs");
-		const popupDetails = /* @__PURE__ */ __name((m) => {
-			const nowSecs2 = (/* @__PURE__ */ new Date()).getTime() / 1e3;
-			popup(dom.h1("Details"), dom.table(dom.tr(dom.td("Message subject"), dom.td(m.Subject))), dom.br(), dom.h2("Results"), dom.table(dom.thead(dom.tr(dom.th("Start"), dom.th("Duration"), dom.th("Success"), dom.th("Code"), dom.th("Secode"), dom.th("Error"))), dom.tbody((m.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan("6"), "No results.")) : [], (m.Results || []).map((r) => dom.tr(dom.td(age(r.Start, false, nowSecs2)), dom.td(Math.round(r.Duration / 1e6) + "ms"), dom.td(r.Success ? "\u2713" : ""), dom.td("" + (r.Code || "")), dom.td(r.Secode), dom.td(r.Error))))));
-		}, "popupDetails");
 		let tbody = dom.tbody();
 		const render = /* @__PURE__ */ __name(() => {
 			toggles = /* @__PURE__ */ new Map();
@@ -3388,7 +3363,7 @@
 					dom.td(m.Transport || "(default)"),
 					dom.td(m.RequireTLS === true ? "Yes" : m.RequireTLS === false ? "No" : ""),
 					dom.td(dom.clickbutton("Details", /* @__PURE__ */ __name(function click() {
-						popupDetails(m);
+						popupMessage(m);
 					}, "click")))
 				);
 			}));
@@ -3396,16 +3371,6 @@
 			tbody = ntbody;
 		}, "render");
 		render();
-		const buttonNextAttemptSet = /* @__PURE__ */ __name((text, minutes) => dom.clickbutton(text, /* @__PURE__ */ __name(async function click(e) {
-			const n = await check(e.target, (async () => await client.QueueNextAttemptSet(gatherIDs(), minutes))());
-			window.alert("" + n + " message(s) updated");
-			window.location.reload();
-		}, "click")), "buttonNextAttemptSet");
-		const buttonNextAttemptAdd = /* @__PURE__ */ __name((text, minutes) => dom.clickbutton(text, /* @__PURE__ */ __name(async function click(e) {
-			const n = await check(e.target, (async () => await client.QueueNextAttemptAdd(gatherIDs(), minutes))());
-			window.alert("" + n + " message(s) updated");
-			window.location.reload();
-		}, "click")), "buttonNextAttemptAdd");
 		return dom.div(
 			crumbs(crumblink("Mox Admin", "#"), "Queue"),
 			dom.p(dom.a(attr.href("#queue/retired"), "Retired messages")),
@@ -3472,8 +3437,7 @@
 						Last: null,
 						Asc: sortElem.value.endsWith("asc")
 					};
-					tbody.classList.add("loadstart");
-					msgs = await check({ disabled: false }, client.QueueList(filter, sort)) || [];
+					msgs = await loadList(tbody, { disabled: false }, client.QueueList(filter, sort));
 					render();
 				}, "submit")
 			),
@@ -3534,8 +3498,7 @@
 							sort.Last = lm.NextAttempt;
 						}
 					}
-					tbody.classList.add("loadstart");
-					const l = await check(e.target, client.QueueList(filter, sort)) || [];
+					const l = await loadList(tbody, e.target, client.QueueList(filter, sort));
 					msgs.push(...l);
 					render();
 				}, "click"))
@@ -3550,18 +3513,16 @@
 				const n = await check(e.target, (async () => await client.QueueHoldSet(gatherIDs(), false))());
 				window.alert("" + n + " message(s) updated");
 				window.location.reload();
-			}, "click")))), dom.div(dom.div("Schedule next delivery attempt"), buttonNextAttemptSet("Now", 0), " ", dom.clickbutton("More...", /* @__PURE__ */ __name(function click(e) {
-				e.target.replaceWith(dom.div(dom.br(), dom.div("Scheduled time plus"), dom.div(buttonNextAttemptAdd("1m", 1), " ", buttonNextAttemptAdd("5m", 5), " ", buttonNextAttemptAdd("30m", 30), " ", buttonNextAttemptAdd("1h", 60), " ", buttonNextAttemptAdd("2h", 2 * 60), " ", buttonNextAttemptAdd("4h", 4 * 60), " ", buttonNextAttemptAdd("8h", 8 * 60), " ", buttonNextAttemptAdd("16h", 16 * 60), " "), dom.br(), dom.div("Now plus"), dom.div(buttonNextAttemptSet("1m", 1), " ", buttonNextAttemptSet("5m", 5), " ", buttonNextAttemptSet("30m", 30), " ", buttonNextAttemptSet("1h", 60), " ", buttonNextAttemptSet("2h", 2 * 60), " ", buttonNextAttemptSet("4h", 4 * 60), " ", buttonNextAttemptSet("8h", 8 * 60), " ", buttonNextAttemptSet("16h", 16 * 60), " ")));
-			}, "click"))), dom.div(dom.form(dom.label("Require TLS"), requiretlsFieldset = dom.fieldset(requiretls = dom.select(attr.title("How to use TLS for message delivery over SMTP:\n\nDefault: Delivery attempts follow the policies published by the recipient domain: Verification with MTA-STS and/or DANE, or optional opportunistic unverified STARTTLS if the domain does not specify a policy.\n\nWith RequireTLS: For sensitive messages, you may want to require verified TLS. The recipient destination domain SMTP server must support the REQUIRETLS SMTP extension for delivery to succeed. It is automatically chosen when the destination domain mail servers of all recipients are known to support it.\n\nFallback to insecure: If delivery fails due to MTA-STS and/or DANE policies specified by the recipient domain, and the content is not sensitive, you may choose to ignore the recipient domain TLS policies so delivery can succeed."), dom.option("Default", attr.value("")), dom.option("With RequireTLS", attr.value("yes")), dom.option("Fallback to insecure", attr.value("no"))), " ", dom.submitbutton("Change")), /* @__PURE__ */ __name(async function submit(e) {
+			}, "click")))), dom.div(dom.div("Schedule next delivery attempt"), nextAttemptButtons("message(s)", (minutes) => client.QueueNextAttemptSet(gatherIDs(), minutes), (minutes) => client.QueueNextAttemptAdd(gatherIDs(), minutes))), dom.div(dom.form(dom.label("Require TLS"), requiretlsFieldset = dom.fieldset(requiretls = dom.select(attr.title("How to use TLS for message delivery over SMTP:\n\nDefault: Delivery attempts follow the policies published by the recipient domain: Verification with MTA-STS and/or DANE, or optional opportunistic unverified STARTTLS if the domain does not specify a policy.\n\nWith RequireTLS: For sensitive messages, you may want to require verified TLS. The recipient destination domain SMTP server must support the REQUIRETLS SMTP extension for delivery to succeed. It is automatically chosen when the destination domain mail servers of all recipients are known to support it.\n\nFallback to insecure: If delivery fails due to MTA-STS and/or DANE policies specified by the recipient domain, and the content is not sensitive, you may choose to ignore the recipient domain TLS policies so delivery can succeed."), dom.option("Default", attr.value("")), dom.option("With RequireTLS", attr.value("yes")), dom.option("Fallback to insecure", attr.value("no"))), " ", dom.submitbutton("Change")), /* @__PURE__ */ __name(async function submit(e) {
 				e.preventDefault();
 				e.stopPropagation();
 				const n = await check(requiretlsFieldset, (async () => await client.QueueRequireTLSSet(gatherIDs(), requiretls.value === "" ? null : requiretls.value === "yes"))());
 				window.alert("" + n + " message(s) updated");
 				window.location.reload();
-			}, "submit"))), dom.div(dom.form(dom.label("Transport"), dom.fieldset(transport = dom.select(attr.title("Transport to use for delivery attempts. The default is direct delivery, connecting to the MX hosts of the domain."), dom.option("(default)", attr.value("")), Object.keys(transports || []).sort().map((t) => dom.option(t))), " ", dom.submitbutton("Change")), /* @__PURE__ */ __name(async function submit(e) {
+			}, "submit"))), dom.div(dom.form(dom.label("Transport"), transportFieldset = dom.fieldset(transport = dom.select(attr.title("Transport to use for delivery attempts. The default is direct delivery, connecting to the MX hosts of the domain."), dom.option("(default)", attr.value("")), Object.keys(transports || []).sort().map((t) => dom.option(t))), " ", dom.submitbutton("Change")), /* @__PURE__ */ __name(async function submit(e) {
 				e.preventDefault();
 				e.stopPropagation();
-				const n = await check(e.target, (async () => await client.QueueTransportSet(gatherIDs(), transport.value))());
+				const n = await check(transportFieldset, (async () => await client.QueueTransportSet(gatherIDs(), transport.value))());
 				window.alert("" + n + " message(s) updated");
 				window.location.reload();
 			}, "submit"))), dom.div(dom.div("Delivery"), dom.clickbutton("Fail delivery", attr.title("Cause delivery to fail, sending a DSN to the sender."), /* @__PURE__ */ __name(async function click(e) {
@@ -3602,10 +3563,6 @@
 		let filterLastActivity;
 		let filterTransport;
 		let filterSuccess;
-		const popupDetails = /* @__PURE__ */ __name((m) => {
-			const nowSecs2 = (/* @__PURE__ */ new Date()).getTime() / 1e3;
-			popup(dom.h1("Details"), dom.table(dom.tr(dom.td("Message subject"), dom.td(m.Subject))), dom.br(), dom.h2("Results"), dom.table(dom.thead(dom.tr(dom.th("Start"), dom.th("Duration"), dom.th("Success"), dom.th("Code"), dom.th("Secode"), dom.th("Error"))), dom.tbody((m.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan("6"), "No results.")) : [], (m.Results || []).map((r) => dom.tr(dom.td(age(r.Start, false, nowSecs2)), dom.td(Math.round(r.Duration / 1e6) + "ms"), dom.td(r.Success ? "\u2713" : ""), dom.td("" + (r.Code || "")), dom.td(r.Secode), dom.td(r.Error))))));
-		}, "popupDetails");
 		let tbody = dom.tbody();
 		const render = /* @__PURE__ */ __name(() => {
 			const ntbody = dom.tbody(dom._class("loadend"), retired.length === 0 ? dom.tr(dom.td(attr.colspan("14"), "No retired messages.")) : [], retired.map((m) => dom.tr(
@@ -3625,7 +3582,7 @@
 				dom.td(m.Transport || ""),
 				dom.td(m.RequireTLS === true ? "Yes" : m.RequireTLS === false ? "No" : ""),
 				dom.td(dom.clickbutton("Details", /* @__PURE__ */ __name(function click() {
-					popupDetails(m);
+					popupMessage(m);
 				}, "click")))
 			)));
 			tbody.replaceWith(ntbody);
@@ -3658,8 +3615,7 @@
 						Last: null,
 						Asc: sortElem.value.endsWith("asc")
 					};
-					tbody.classList.add("loadstart");
-					retired = await check({ disabled: false }, client.RetiredList(filter, sort)) || [];
+					retired = await loadList(tbody, { disabled: false }, client.RetiredList(filter, sort));
 					render();
 				}, "submit")
 			),
@@ -3700,7 +3656,7 @@
 						filterForm.requestSubmit();
 					}, "click"))
 				)
-			), dom.tr(dom.th("ID"), dom.th("Success"), dom.th("Last activity"), dom.th("Submitted"), dom.th("Account"), dom.th("From"), dom.th("To"), dom.th("Size"), dom.th("Attempts"), dom.th("Last attempt"), dom.th("Last error"), dom.th("Require TLS"), dom.th("Transport"), dom.th("Actions"))), tbody, dom.tfoot(dom.tr(dom.td(attr.colspan("14"), dom.clickbutton("Load more", attr.title("Try to load more entries. You can still try to load more entries when at the end of the list, new entries may have been appended since the previous call."), /* @__PURE__ */ __name(async function click(e) {
+			), dom.tr(dom.th("ID"), dom.th("Success"), dom.th("Last activity"), dom.th("Submitted"), dom.th("Account"), dom.th("From"), dom.th("To"), dom.th("Size"), dom.th("Attempts"), dom.th("Last attempt"), dom.th("Last error"), dom.th("Transport"), dom.th("Require TLS"), dom.th("Actions"))), tbody, dom.tfoot(dom.tr(dom.td(attr.colspan("14"), dom.clickbutton("Load more", attr.title("Try to load more entries. You can still try to load more entries when at the end of the list, new entries may have been appended since the previous call."), /* @__PURE__ */ __name(async function click(e) {
 				if (retired.length === 0) {
 					sort.LastID = 0;
 					sort.Last = null;
@@ -3713,8 +3669,7 @@
 						sort.Last = lm.LastActivity;
 					}
 				}
-				tbody.classList.add("loadstart");
-				const l = await check(e.target, client.RetiredList(filter, sort)) || [];
+				const l = await loadList(tbody, e.target, client.RetiredList(filter, sort));
 				retired.push(...l);
 				render();
 			}, "click"))))))
@@ -3726,6 +3681,10 @@
 		}
 		return Object.entries(extra).sort((a, b) => a[0] < b[0] ? -1 : 1).map((t) => t[0] + ": " + t[1]).join("; ");
 	}, "formatExtra");
+	var popupHook = /* @__PURE__ */ __name((h) => {
+		const nowSecs = (/* @__PURE__ */ new Date()).getTime() / 1e3;
+		popup(dom.h1("Details"), dom.div(dom._class("twocols"), dom.div(dom.table(dom.tr(dom.td("Message subject"), dom.td(h.Subject)), "SupersededByID" in h && h.SupersededByID !== 0 ? dom.tr(dom.td("Superseded by webhook ID"), dom.td("" + h.SupersededByID)) : []), dom.br(), dom.h2("Results"), dom.table(dom.thead(dom.tr(dom.th("Start"), dom.th("Duration"), dom.th("Success"), dom.th("Code"), dom.th("Error"), dom.th("URL"), dom.th("Response"))), dom.tbody((h.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan("7"), "No results.")) : [], (h.Results || []).map((r) => dom.tr(dom.td(age(r.Start, false, nowSecs)), dom.td(Math.round(r.Duration / 1e6) + "ms"), dom.td(r.Success ? "\u2713" : ""), dom.td("" + (r.Code || "")), dom.td(r.Error), dom.td(r.URL), dom.td(r.Response))))), dom.br()), dom.div(dom.h2("Webhook JSON body"), dom.pre(dom._class("literal"), JSON.stringify(JSON.parse(h.Payload), void 0, "	")))));
+	}, "popupHook");
 	var hooksList = /* @__PURE__ */ __name(async () => {
 		let filter = { Max: parseInt(localStorageGet("adminpaginationsize") || "") || 100, IDs: [], Account: "", Submitted: "", NextAttempt: "", Event: "" };
 		let sort = { Field: "NextAttempt", LastID: 0, Last: null, Asc: true };
@@ -3752,10 +3711,6 @@
 			}
 			return f;
 		}, "gatherIDs");
-		const popupDetails = /* @__PURE__ */ __name((h) => {
-			const nowSecs2 = (/* @__PURE__ */ new Date()).getTime() / 1e3;
-			popup(dom.h1("Details"), dom.div(dom._class("twocols"), dom.div(dom.table(dom.tr(dom.td("Message subject"), dom.td(h.Subject))), dom.br(), dom.h2("Results"), dom.table(dom.thead(dom.tr(dom.th("Start"), dom.th("Duration"), dom.th("Success"), dom.th("Code"), dom.th("Error"), dom.th("URL"), dom.th("Response"))), dom.tbody((h.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan("7"), "No results.")) : [], (h.Results || []).map((r) => dom.tr(dom.td(age(r.Start, false, nowSecs2)), dom.td(Math.round(r.Duration / 1e6) + "ms"), dom.td(r.Success ? "\u2713" : ""), dom.td("" + (r.Code || "")), dom.td(r.Error), dom.td(r.URL), dom.td(r.Response))))), dom.br()), dom.div(dom.h2("Webhook JSON body"), dom.pre(dom._class("literal"), JSON.stringify(JSON.parse(h.Payload), void 0, "	")))));
-		}, "popupDetails");
 		let tbody = dom.tbody();
 		const render = /* @__PURE__ */ __name(() => {
 			toggles = /* @__PURE__ */ new Map();
@@ -3779,23 +3734,13 @@
 				dom.td(h.Results && h.Results.length > 0 ? h.Results[h.Results.length - 1].Error : []),
 				dom.td(h.URL),
 				dom.td(dom.clickbutton("Details", /* @__PURE__ */ __name(function click() {
-					popupDetails(h);
+					popupHook(h);
 				}, "click")))
 			)));
 			tbody.replaceWith(ntbody);
 			tbody = ntbody;
 		}, "render");
 		render();
-		const buttonNextAttemptSet = /* @__PURE__ */ __name((text, minutes) => dom.clickbutton(text, /* @__PURE__ */ __name(async function click(e) {
-			const n = await check(e.target, (async () => await client.HookNextAttemptSet(gatherIDs(), minutes))());
-			window.alert("" + n + " hook(s) updated");
-			window.location.reload();
-		}, "click")), "buttonNextAttemptSet");
-		const buttonNextAttemptAdd = /* @__PURE__ */ __name((text, minutes) => dom.clickbutton(text, /* @__PURE__ */ __name(async function click(e) {
-			const n = await check(e.target, (async () => await client.HookNextAttemptAdd(gatherIDs(), minutes))());
-			window.alert("" + n + " hook(s) updated");
-			window.location.reload();
-		}, "click")), "buttonNextAttemptAdd");
 		return dom.div(
 			crumbs(crumblink("Mox Admin", "#"), "Webhook queue"),
 			dom.p(dom.a(attr.href("#webhookqueue/retired"), "Retired webhooks")),
@@ -3806,7 +3751,7 @@
 					filterForm.requestSubmit();
 				}, "change"),
 				dom.option(""),
-				// note: outgoing hook events are in ../webhook/webhook.go, ../mox-/config.go ../webadmin/admin.ts and ../webapi/gendoc.sh. keep in sync.
+				// note: outgoing hook events are in ../webhook/webhook.go, ../mox-/configdynamic.go ../webadmin/admin.ts and ../webapi/gendoc.sh. keep in sync.
 				["incoming", "delivered", "suppressed", "delayed", "failed", "relayed", "expanded", "canceled", "unrecognized"].map((s) => dom.option(s))
 			)), dom.td(), dom.td(), dom.td(filterNextAttempt = dom.input(attr.form("hooksfilter"), style({ width: "7em" }), attr.title('Example: ">1h" for filtering webhooks to be delivered in more than 1 hour, or "<now" for webhooks to be delivered as soon as possible.'))), dom.td(), dom.td(), dom.td(
 				attr.colspan("2"),
@@ -3841,8 +3786,7 @@
 						sort.Last = last.NextAttempt;
 					}
 				}
-				tbody.classList.add("loadstart");
-				const l = await check(e.target, client.HookList(filter, sort)) || [];
+				const l = await loadList(tbody, e.target, client.HookList(filter, sort));
 				hooks.push(...l);
 				render();
 			}, "click")))))),
@@ -3867,16 +3811,13 @@
 						Last: null,
 						Asc: sortElem.value.endsWith("asc")
 					};
-					tbody.classList.add("loadstart");
-					hooks = await check({ disabled: false }, client.HookList(filter, sort)) || [];
+					hooks = await loadList(tbody, { disabled: false }, client.HookList(filter, sort));
 					render();
 				}, "submit")
 			),
 			dom.br(),
 			dom.br(),
-			dom.div(dom._class("unclutter"), dom.h2("Change selected webhooks"), dom.div(style({ display: "flex", gap: "2em" }), dom.div(dom.div("Schedule next delivery attempt"), buttonNextAttemptSet("Now", 0), " ", dom.clickbutton("More...", /* @__PURE__ */ __name(function click(e) {
-				e.target.replaceWith(dom.div(dom.br(), dom.div("Scheduled time plus"), dom.div(buttonNextAttemptAdd("1m", 1), " ", buttonNextAttemptAdd("5m", 5), " ", buttonNextAttemptAdd("30m", 30), " ", buttonNextAttemptAdd("1h", 60), " ", buttonNextAttemptAdd("2h", 2 * 60), " ", buttonNextAttemptAdd("4h", 4 * 60), " ", buttonNextAttemptAdd("8h", 8 * 60), " ", buttonNextAttemptAdd("16h", 16 * 60), " "), dom.br(), dom.div("Now plus"), dom.div(buttonNextAttemptSet("1m", 1), " ", buttonNextAttemptSet("5m", 5), " ", buttonNextAttemptSet("30m", 30), " ", buttonNextAttemptSet("1h", 60), " ", buttonNextAttemptSet("2h", 2 * 60), " ", buttonNextAttemptSet("4h", 4 * 60), " ", buttonNextAttemptSet("8h", 8 * 60), " ", buttonNextAttemptSet("16h", 16 * 60), " ")));
-			}, "click"))), dom.div(dom.div("Delivery"), dom.clickbutton("Cancel", attr.title("Retires webhooks, preventing further delivery attempts."), /* @__PURE__ */ __name(async function click(e) {
+			dom.div(dom._class("unclutter"), dom.h2("Change selected webhooks"), dom.div(style({ display: "flex", gap: "2em" }), dom.div(dom.div("Schedule next delivery attempt"), nextAttemptButtons("hook(s)", (minutes) => client.HookNextAttemptSet(gatherIDs(), minutes), (minutes) => client.HookNextAttemptAdd(gatherIDs(), minutes))), dom.div(dom.div("Delivery"), dom.clickbutton("Cancel", attr.title("Retires webhooks, preventing further delivery attempts."), /* @__PURE__ */ __name(async function click(e) {
 				e.preventDefault();
 				if (!window.confirm("Are you sure you want to cancel these webhooks?")) {
 					return;
@@ -3898,14 +3839,10 @@
 		let filterAccount;
 		let filterEvent;
 		let filterLastActivity;
-		const popupDetails = /* @__PURE__ */ __name((h) => {
-			const nowSecs2 = (/* @__PURE__ */ new Date()).getTime() / 1e3;
-			popup(dom.h1("Details"), dom.div(dom._class("twocols"), dom.div(dom.table(dom.tr(dom.td("Message subject"), dom.td(h.Subject)), h.SupersededByID != 0 ? dom.tr(dom.td("Superseded by webhook ID"), dom.td("" + h.SupersededByID)) : []), dom.br(), dom.h2("Results"), dom.table(dom.thead(dom.tr(dom.th("Start"), dom.th("Duration"), dom.th("Success"), dom.th("Code"), dom.th("Error"), dom.th("URL"), dom.th("Response"))), dom.tbody((h.Results || []).length === 0 ? dom.tr(dom.td(attr.colspan("7"), "No results.")) : [], (h.Results || []).map((r) => dom.tr(dom.td(age(r.Start, false, nowSecs2)), dom.td(Math.round(r.Duration / 1e6) + "ms"), dom.td(r.Success ? "\u2713" : ""), dom.td("" + (r.Code || "")), dom.td(r.Error), dom.td(r.URL), dom.td(r.Response))))), dom.br()), dom.div(dom.h2("Webhook JSON body"), dom.pre(dom._class("literal"), JSON.stringify(JSON.parse(h.Payload), void 0, "	")))));
-		}, "popupDetails");
 		let tbody = dom.tbody();
 		const render = /* @__PURE__ */ __name(() => {
 			const ntbody = dom.tbody(dom._class("loadend"), hooks.length === 0 ? dom.tr(dom.td(attr.colspan("14"), "No retired webhooks.")) : [], hooks.map((h) => dom.tr(dom.td("" + h.ID), dom.td(h.Success ? "\u2713" : ""), dom.td(age(h.LastActivity, false, nowSecs)), dom.td(age(new Date(h.Submitted), false, nowSecs)), dom.td("" + (h.QueueMsgID || "")), dom.td("" + h.FromID), dom.td("" + h.MessageID), dom.td(h.Account || "-"), dom.td(h.IsIncoming ? "incoming" : h.OutgoingEvent), dom.td(formatExtra(h.Extra)), dom.td("" + h.Attempts), dom.td(h.Results && h.Results.length > 0 ? h.Results[h.Results.length - 1].Error : []), dom.td(h.URL), dom.td(dom.clickbutton("Details", /* @__PURE__ */ __name(function click() {
-				popupDetails(h);
+				popupHook(h);
 			}, "click"))))));
 			tbody.replaceWith(ntbody);
 			tbody = ntbody;
@@ -3920,7 +3857,7 @@
 					filterForm.requestSubmit();
 				}, "change"),
 				dom.option(""),
-				// note: outgoing hook events are in ../webhook/webhook.go, ../mox-/config.go ../webadmin/admin.ts and ../webapi/gendoc.sh. keep in sync.
+				// note: outgoing hook events are in ../webhook/webhook.go, ../mox-/configdynamic.go ../webadmin/admin.ts and ../webapi/gendoc.sh. keep in sync.
 				["incoming", "delivered", "suppressed", "delayed", "failed", "relayed", "expanded", "canceled", "unrecognized"].map((s) => dom.option(s))
 			)), dom.td(), dom.td(), dom.td(), dom.td(
 				attr.colspan("2"),
@@ -3929,7 +3866,7 @@
 				"Sort ",
 				sortElem = dom.select(attr.form("hooksfilter"), /* @__PURE__ */ __name(function change() {
 					filterForm.requestSubmit();
-				}, "change"), dom.option("Last activity \u2193", attr.value("nextattempt-desc")), dom.option("Last activity \u2191", attr.value("nextattempt-asc")), dom.option("Submitted \u2193", attr.value("submitted-desc")), dom.option("Submitted \u2191", attr.value("submitted-asc"))),
+				}, "change"), dom.option("Last activity \u2193", attr.value("lastactivity-desc")), dom.option("Last activity \u2191", attr.value("lastactivity-asc")), dom.option("Submitted \u2193", attr.value("submitted-desc")), dom.option("Submitted \u2191", attr.value("submitted-asc"))),
 				" ",
 				dom.submitbutton("Apply", attr.form("hooksfilter")),
 				" ",
@@ -3950,8 +3887,7 @@
 						sort.Last = last.LastActivity;
 					}
 				}
-				tbody.classList.add("loadstart");
-				const l = await check(e.target, client.HookRetiredList(filter, sort)) || [];
+				const l = await loadList(tbody, e.target, client.HookRetiredList(filter, sort));
 				hooks.push(...l);
 				render();
 			}, "click")))))),
@@ -3976,8 +3912,7 @@
 						Last: null,
 						Asc: sortElem.value.endsWith("asc")
 					};
-					tbody.classList.add("loadstart");
-					hooks = await check({ disabled: false }, client.HookRetiredList(filter, sort)) || [];
+					hooks = await loadList(tbody, { disabled: false }, client.HookRetiredList(filter, sort));
 					render();
 				}, "submit")
 			)
@@ -4044,6 +3979,9 @@
 			let forwardView = null;
 			let internalView = null;
 			let moveButtons;
+			const typeSelect = /* @__PURE__ */ __name((selected) => dom.select(attr.required(""), ["Static", "Redirect", "Forward", "Internal"].map((s) => dom.option(s, s === selected ? attr.selected("") : [])), /* @__PURE__ */ __name(function change(e) {
+				makeType(e.target.value);
+			}, "change")), "typeSelect");
 			const makeWebStatic = /* @__PURE__ */ __name((ws) => {
 				let view;
 				let stripPrefix;
@@ -4060,9 +3998,7 @@
 						ResponseHeaders: responseHeaders.get()
 					};
 				}, "get");
-				const root2 = dom.table(dom.tr(dom.td("Type"), dom.td("StripPrefix", attr.title("Path to strip from the request URL before evaluating to a local path. If the requested URL path does not start with this prefix and ContinueNotFound it is considered non-matching and next WebHandlers are tried. If ContinueNotFound is not set, a file not found (404) is returned in that case.")), dom.td("Root", attr.title("Directory to serve files from for this handler. Keep in mind that relative paths are relative to the working directory of mox.")), dom.td("ListFiles", attr.title("If set, and a directory is requested, and no index.html is present that can be served, a file listing is returned. Results in 403 if ListFiles is not set. If a directory is requested and the URL does not end with a slash, the response is a redirect to the path with trailing slash.")), dom.td("ContinueNotFound", attr.title("If a requested URL does not exist, don't return a file not found (404) response, but consider this handler non-matching and continue attempts to serve with later WebHandlers, which may be a reverse proxy generating dynamic content, possibly even writing a static file for a next request to serve statically. If ContinueNotFound is set, HTTP requests other than GET and HEAD do not match. This mechanism can be used to implement the equivalent of 'try_files' in other webservers.")), dom.td(dom.span("Response headers", attr.title("Headers to add to the response. Useful for cache-control, content-type, etc. By default, Content-Type headers are automatically added for recognized file types, unless added explicitly through this setting. For directory listings, a content-type header is skipped.")), " ", responseHeaders.add)), dom.tr(dom.td(dom.select(attr.required(""), dom.option("Static", attr.selected("")), dom.option("Redirect"), dom.option("Forward"), dom.option("Internal"), /* @__PURE__ */ __name(function change(e) {
-					makeType(e.target.value);
-				}, "change"))), dom.td(stripPrefix = dom.input(attr.value(ws.StripPrefix || ""))), dom.td(rootPath = dom.input(attr.required(""), attr.placeholder("web/..."), attr.value(ws.Root || ""))), dom.td(listFiles = dom.input(attr.type("checkbox"), ws.ListFiles ? attr.checked("") : [])), dom.td(continueNotFound = dom.input(attr.type("checkbox"), ws.ContinueNotFound ? attr.checked("") : [])), dom.td(responseHeaders)));
+				const root2 = dom.table(dom.tr(dom.td("Type"), dom.td("StripPrefix", attr.title("Path to strip from the request URL before evaluating to a local path. If the requested URL path does not start with this prefix and ContinueNotFound it is considered non-matching and next WebHandlers are tried. If ContinueNotFound is not set, a file not found (404) is returned in that case.")), dom.td("Root", attr.title("Directory to serve files from for this handler. Keep in mind that relative paths are relative to the working directory of mox.")), dom.td("ListFiles", attr.title("If set, and a directory is requested, and no index.html is present that can be served, a file listing is returned. Results in 403 if ListFiles is not set. If a directory is requested and the URL does not end with a slash, the response is a redirect to the path with trailing slash.")), dom.td("ContinueNotFound", attr.title("If a requested URL does not exist, don't return a file not found (404) response, but consider this handler non-matching and continue attempts to serve with later WebHandlers, which may be a reverse proxy generating dynamic content, possibly even writing a static file for a next request to serve statically. If ContinueNotFound is set, HTTP requests other than GET and HEAD do not match. This mechanism can be used to implement the equivalent of 'try_files' in other webservers.")), dom.td(dom.span("Response headers", attr.title("Headers to add to the response. Useful for cache-control, content-type, etc. By default, Content-Type headers are automatically added for recognized file types, unless added explicitly through this setting. For directory listings, a content-type header is skipped.")), " ", responseHeaders.add)), dom.tr(dom.td(typeSelect("Static")), dom.td(stripPrefix = dom.input(attr.value(ws.StripPrefix || ""))), dom.td(rootPath = dom.input(attr.required(""), attr.placeholder("web/..."), attr.value(ws.Root || ""))), dom.td(listFiles = dom.input(attr.type("checkbox"), ws.ListFiles ? attr.checked("") : [])), dom.td(continueNotFound = dom.input(attr.type("checkbox"), ws.ContinueNotFound ? attr.checked("") : [])), dom.td(responseHeaders)));
 				view = { root: root2, get: get2 };
 				return view;
 			}, "makeWebStatic");
@@ -4080,9 +4016,7 @@
 						StatusCode: statusCode.value ? parseInt(statusCode.value) : 0
 					};
 				}, "get");
-				const root2 = dom.table(dom.tr(dom.td("Type"), dom.td("BaseURL", attr.title("Base URL to redirect to. The path must be empty and will be replaced, either by the request URL path, or by OrigPathRegexp/ReplacePath. Scheme, host, port and fragment stay intact, and query strings are combined. If empty, the response redirects to a different path through OrigPathRegexp and ReplacePath, which must then be set. Use a URL without scheme to redirect without changing the protocol, e.g. //newdomain/. If a redirect would send a request to a URL with the same scheme, host and path, the WebRedirect does not match so a next WebHandler can be tried. This can be used to redirect all plain http traffic to https.")), dom.td("OrigPathRegexp", attr.title("Regular expression for matching path. If set and path does not match, a 404 is returned. The HTTP path used for matching always starts with a slash.")), dom.td("ReplacePath", attr.title("Replacement path for destination URL based on OrigPathRegexp. Implemented with Go's Regexp.ReplaceAllString: $1 is replaced with the text of the first submatch, etc. If both OrigPathRegexp and ReplacePath are empty, BaseURL must be set and all paths are redirected unaltered.")), dom.td("StatusCode", attr.title("Status code to use in redirect, e.g. 307. By default, a permanent redirect (308) is returned."))), dom.tr(dom.td(dom.select(attr.required(""), dom.option("Static"), dom.option("Redirect", attr.selected("")), dom.option("Forward"), dom.option("Internal"), /* @__PURE__ */ __name(function change(e) {
-					makeType(e.target.value);
-				}, "change"))), dom.td(baseURL = dom.input(attr.placeholder("empty or https://target/path?q=1#frag or //target/..."), attr.value(wr.BaseURL || ""))), dom.td(origPathRegexp = dom.input(attr.placeholder("^/old/(.*)"), attr.value(wr.OrigPathRegexp || ""))), dom.td(replacePath = dom.input(attr.placeholder("/new/$1"), attr.value(wr.ReplacePath || ""))), dom.td(statusCode = dom.input(style({ width: "4em" }), attr.type("number"), attr.value(wr.StatusCode ? "" + wr.StatusCode : ""), attr.min("300"), attr.max("399")))));
+				const root2 = dom.table(dom.tr(dom.td("Type"), dom.td("BaseURL", attr.title("Base URL to redirect to. The path must be empty and will be replaced, either by the request URL path, or by OrigPathRegexp/ReplacePath. Scheme, host, port and fragment stay intact, and query strings are combined. If empty, the response redirects to a different path through OrigPathRegexp and ReplacePath, which must then be set. Use a URL without scheme to redirect without changing the protocol, e.g. //newdomain/. If a redirect would send a request to a URL with the same scheme, host and path, the WebRedirect does not match so a next WebHandler can be tried. This can be used to redirect all plain http traffic to https.")), dom.td("OrigPathRegexp", attr.title("Regular expression for matching path. If set and path does not match, a 404 is returned. The HTTP path used for matching always starts with a slash.")), dom.td("ReplacePath", attr.title("Replacement path for destination URL based on OrigPathRegexp. Implemented with Go's Regexp.ReplaceAllString: $1 is replaced with the text of the first submatch, etc. If both OrigPathRegexp and ReplacePath are empty, BaseURL must be set and all paths are redirected unaltered.")), dom.td("StatusCode", attr.title("Status code to use in redirect, e.g. 307. By default, a permanent redirect (308) is returned."))), dom.tr(dom.td(typeSelect("Redirect")), dom.td(baseURL = dom.input(attr.placeholder("empty or https://target/path?q=1#frag or //target/..."), attr.value(wr.BaseURL || ""))), dom.td(origPathRegexp = dom.input(attr.placeholder("^/old/(.*)"), attr.value(wr.OrigPathRegexp || ""))), dom.td(replacePath = dom.input(attr.placeholder("/new/$1"), attr.value(wr.ReplacePath || ""))), dom.td(statusCode = dom.input(style({ width: "4em" }), attr.type("number"), attr.value(wr.StatusCode ? "" + wr.StatusCode : ""), attr.min("300"), attr.max("399")))));
 				view = { root: root2, get: get2 };
 				return view;
 			}, "makeWebRedirect");
@@ -4098,9 +4032,7 @@
 						ResponseHeaders: responseHeaders.get()
 					};
 				}, "get");
-				const root2 = dom.table(dom.tr(dom.td("Type"), dom.td("StripPath", attr.title("Strip the matching WebHandler path from the WebHandler before forwarding the request.")), dom.td("URL", attr.title("URL to forward HTTP requests to, e.g. http://127.0.0.1:8123/base. If StripPath is false the full request path is added to the URL. Host headers are sent unmodified. New X-Forwarded-{For,Host,Proto} headers are set. Any query string in the URL is ignored. Requests are made using Go's net/http.DefaultTransport that takes environment variables HTTP_PROXY and HTTPS_PROXY into account. Websocket connections are forwarded and data is copied between client and backend without looking at the framing. The websocket 'version' and 'key'/'accept' headers are verified during the handshake, but other websocket headers, including 'origin', 'protocol' and 'extensions' headers, are not inspected and the backend is responsible for verifying/interpreting them.")), dom.td(dom.span("Response headers", attr.title("Headers to add to the response. Useful for adding security- and cache-related headers.")), " ", responseHeaders.add)), dom.tr(dom.td(dom.select(attr.required(""), dom.option("Static"), dom.option("Redirect"), dom.option("Forward", attr.selected("")), dom.option("Internal"), /* @__PURE__ */ __name(function change(e) {
-					makeType(e.target.value);
-				}, "change"))), dom.td(stripPath = dom.input(attr.type("checkbox"), wf.StripPath || wf.StripPath === void 0 ? attr.checked("") : [])), dom.td(url = dom.input(attr.required(""), attr.placeholder("http://127.0.0.1:8888"), attr.value(wf.URL || ""))), dom.td(responseHeaders)));
+				const root2 = dom.table(dom.tr(dom.td("Type"), dom.td("StripPath", attr.title("Strip the matching WebHandler path from the WebHandler before forwarding the request.")), dom.td("URL", attr.title("URL to forward HTTP requests to, e.g. http://127.0.0.1:8123/base. If StripPath is false the full request path is added to the URL. Host headers are sent unmodified. New X-Forwarded-{For,Host,Proto} headers are set. A query string in the URL is added to that of the request. Requests are made using Go's net/http.DefaultTransport that takes environment variables HTTP_PROXY and HTTPS_PROXY into account. Websocket connections are forwarded and data is copied between client and backend without looking at the framing. The websocket 'version' and 'key'/'accept' headers are verified during the handshake, but other websocket headers, including 'origin', 'protocol' and 'extensions' headers, are not inspected and the backend is responsible for verifying/interpreting them.")), dom.td(dom.span("Response headers", attr.title("Headers to add to the response. Useful for adding security- and cache-related headers.")), " ", responseHeaders.add)), dom.tr(dom.td(typeSelect("Forward")), dom.td(stripPath = dom.input(attr.type("checkbox"), wf.StripPath || wf.StripPath === void 0 ? attr.checked("") : [])), dom.td(url = dom.input(attr.required(""), attr.placeholder("http://127.0.0.1:8888"), attr.value(wf.URL || ""))), dom.td(responseHeaders)));
 				view = { root: root2, get: get2 };
 				return view;
 			}, "makeWebForward");
@@ -4114,9 +4046,7 @@
 						Service: service.value
 					};
 				}, "get");
-				const root2 = dom.table(dom.tr(dom.td("Type"), dom.td("Base path", attr.title("Path to use as root of internal service, e.g. /webmail/.")), dom.td("Service")), dom.tr(dom.td(dom.select(attr.required(""), dom.option("Static"), dom.option("Redirect"), dom.option("Forward"), dom.option("Internal", attr.selected("")), /* @__PURE__ */ __name(function change(e) {
-					makeType(e.target.value);
-				}, "change"))), dom.td(basePath = dom.input(attr.value(wi.BasePath), attr.required(""), attr.placeholder("/.../"))), dom.td(service = dom.select(dom.option("Admin", attr.value("admin")), dom.option("Account", attr.value("account")), dom.option("Webmail", attr.value("webmail")), dom.option("Webapi", attr.value("webapi")), prop({ value: wi.Service })))));
+				const root2 = dom.table(dom.tr(dom.td("Type"), dom.td("Base path", attr.title("Path to use as root of internal service, e.g. /webmail/.")), dom.td("Service")), dom.tr(dom.td(typeSelect("Internal")), dom.td(basePath = dom.input(attr.value(wi.BasePath), attr.required(""), attr.placeholder("/.../"))), dom.td(service = dom.select(dom.option("Admin", attr.value("admin")), dom.option("Account", attr.value("account")), dom.option("Webmail", attr.value("webmail")), dom.option("Webapi", attr.value("webapi")), prop({ value: wi.Service })))));
 				view = { root: root2, get: get2 };
 				return view;
 			}, "makeWebInternal");
@@ -4269,7 +4199,7 @@
 						DNSDomain: { ASCII: "", Unicode: "" }
 					};
 					const row = handlerRow(nwh);
-					handlersTbody.appendChild(row.root);
+					handlersTbody.insertBefore(row.root, nohandler);
 					nohandler.style.display = handlerRows.length ? "none" : "";
 				}, "click")),
 				" ",
@@ -4285,107 +4215,82 @@
 			const row = redirectRow([{ ASCII: "", Unicode: "" }, { ASCII: "", Unicode: "" }]);
 			redirectsTbody.appendChild(row.root);
 			noredirect.style.display = redirectRows.length ? "none" : "";
-		}, "click"))))), redirectsTbody = dom.tbody((conf.WebDNSDomainRedirects || []).sort().map((t) => redirectRow([t[0], t[1]])), noredirect = dom.tr(style({ display: redirectRows.length ? "none" : "" }), dom.td(attr.colspan("3"), "No redirects.")))), dom.br(), dom.h2("Handlers", attr.title("Corresponds with WebHandlers in domains.conf")), dom.p("Each incoming request is matched against the configured handlers, in order. The first matching handler serves the request. System handlers such as for ACME validation, MTA-STS and autoconfig, come first. Then these webserver handlers. Finally the internal service handlers for admin, account, webmail and webapi configured in mox.conf. Don't forget to save after making a change."), dom.table(dom._class("long"), dom.thead(dom.tr(dom.th(), dom.th(handlerActions()))), handlersTbody = dom.tbody((conf.WebHandlers || []).map((wh) => handlerRow(wh)), nohandler = dom.tr(style({ display: handlerRows.length ? "none" : "" }), dom.td(attr.colspan("2"), "No handlers."))), dom.tfoot(dom.tr(dom.th(), dom.th(handlerActions())))), dom.br(), dom.submitbutton("Save", attr.title("Save config. If the configuration has changed since this page was loaded, an error will be returned. After saving, the changes take effect immediately."))), /* @__PURE__ */ __name(async function submit(e) {
+		}, "click"))))), redirectsTbody = dom.tbody((conf.WebDNSDomainRedirects || []).map((t) => redirectRow([t[0], t[1]])), noredirect = dom.tr(style({ display: redirectRows.length ? "none" : "" }), dom.td(attr.colspan("3"), "No redirects.")))), dom.br(), dom.h2("Handlers", attr.title("Corresponds with WebHandlers in domains.conf")), dom.p("Each incoming request is matched against the configured handlers, in order. The first matching handler serves the request. System handlers such as for ACME validation, MTA-STS and autoconfig, come first. Then these webserver handlers. Finally the internal service handlers for admin, account, webmail and webapi configured in mox.conf. Don't forget to save after making a change."), dom.table(dom._class("long"), dom.thead(dom.tr(dom.th(), dom.th(handlerActions()))), handlersTbody = dom.tbody((conf.WebHandlers || []).map((wh) => handlerRow(wh)), nohandler = dom.tr(style({ display: handlerRows.length ? "none" : "" }), dom.td(attr.colspan("2"), "No handlers."))), dom.tfoot(dom.tr(dom.th(), dom.th(handlerActions())))), dom.br(), dom.submitbutton("Save", attr.title("Save config. If the configuration has changed since this page was loaded, an error will be returned. After saving, the changes take effect immediately."))), /* @__PURE__ */ __name(async function submit(e) {
 			e.preventDefault();
 			e.stopPropagation();
 			conf = await check(fieldset, client.WebserverConfigSave(conf, gatherConf()));
 		}, "submit")));
 	}, "webserver");
 	var init = /* @__PURE__ */ __name(async () => {
-		let curhash;
 		[moxversion, moxgoos, moxgoarch] = await client.Version();
-		const hashChange = /* @__PURE__ */ __name(async () => {
-			if (curhash === window.location.hash) {
-				return;
+		routePages(page, async (t) => {
+			const h = t.join("/");
+			if (h === "") {
+				return await index();
+			} else if (h === "config") {
+				return await config();
+			} else if (h === "loglevels") {
+				return await loglevels();
+			} else if (h === "accounts") {
+				return await accounts();
+			} else if (h === "accounts/loginattempts") {
+				return await loginattempts();
+			} else if (t[0] === "accounts" && t.length === 3 && t[1] === "l") {
+				return await account(t[2]);
+			} else if (t[0] === "accounts" && t.length === 4 && t[1] === "l" && t[3] === "loginattempts") {
+				return await accountloginattempts(t[2]);
+			} else if (t[0] === "domains" && t.length === 2) {
+				return await domain(t[1]);
+			} else if (t[0] === "domains" && t.length === 4 && t[2] === "alias") {
+				return await domainAlias(t[1], t[3]);
+			} else if (t[0] === "domains" && t.length === 3 && t[2] === "dmarc") {
+				return await domainDMARC(t[1]);
+			} else if (t[0] === "domains" && t.length === 4 && t[2] === "dmarc" && parseInt(t[3])) {
+				return await domainDMARCReport(t[1], parseInt(t[3]));
+			} else if (t[0] === "domains" && t.length === 3 && t[2] === "dnscheck") {
+				return await domainDNSCheck(t[1]);
+			} else if (t[0] === "domains" && t.length === 3 && t[2] === "dnsrecords") {
+				return await domainDNSRecords(t[1]);
+			} else if (h === "queue") {
+				return await queueList();
+			} else if (h === "queue/retired") {
+				return await retiredList();
+			} else if (h === "webhookqueue") {
+				return await hooksList();
+			} else if (h === "webhookqueue/retired") {
+				return await hooksRetiredList();
+			} else if (h === "tlsrpt") {
+				return await tlsrptIndex();
+			} else if (h === "tlsrpt/reports") {
+				return await tlsrptReports();
+			} else if (t[0] === "tlsrpt" && t[1] === "reports" && t.length === 3) {
+				return await domainTLSRPT(t[2]);
+			} else if (t[0] === "tlsrpt" && t[1] === "reports" && t.length === 4 && parseInt(t[3])) {
+				return await domainTLSRPTID(t[2], parseInt(t[3]));
+			} else if (h === "tlsrpt/results") {
+				return await tlsrptResults();
+			} else if (t[0] === "tlsrpt" && t[1] === "results" && (t[2] === "rcptdom" || t[2] === "host") && t.length === 4) {
+				return await tlsrptResultsPolicyDomain(t[2] === "rcptdom", t[3]);
+			} else if (h === "dmarc") {
+				return await dmarcIndex();
+			} else if (h === "dmarc/reports") {
+				return await dmarcReports();
+			} else if (h === "dmarc/evaluations") {
+				return await dmarcEvaluations();
+			} else if (t[0] === "dmarc" && t[1] === "evaluations" && t.length === 3) {
+				return await dmarcEvaluationsDomain(t[2]);
+			} else if (h === "mtasts") {
+				return await mtasts();
+			} else if (h === "dnsbl") {
+				return await dnsbl();
+			} else if (h === "routes") {
+				return await globalRoutes();
+			} else if (h === "webserver") {
+				return await webserver();
+			} else {
+				return dom.div("page not found");
 			}
-			let h = decodeURIComponent(window.location.hash);
-			if (h !== "" && h.substring(0, 1) == "#") {
-				h = h.substring(1);
-			}
-			const t = h.split("/");
-			page.classList.add("loading");
-			try {
-				let root;
-				if (h == "") {
-					root = await index();
-				} else if (h === "config") {
-					root = await config();
-				} else if (h === "loglevels") {
-					root = await loglevels();
-				} else if (h === "accounts") {
-					root = await accounts();
-				} else if (h === "accounts/loginattempts") {
-					root = await loginattempts();
-				} else if (t[0] === "accounts" && t.length === 3 && t[1] === "l") {
-					root = await account(t[2]);
-				} else if (t[0] === "accounts" && t.length === 4 && t[1] === "l" && t[3] === "loginattempts") {
-					root = await accountloginattempts(t[2]);
-				} else if (t[0] === "domains" && t.length === 2) {
-					root = await domain(t[1]);
-				} else if (t[0] === "domains" && t.length === 4 && t[2] === "alias") {
-					root = await domainAlias(t[1], t[3]);
-				} else if (t[0] === "domains" && t.length === 3 && t[2] === "dmarc") {
-					root = await domainDMARC(t[1]);
-				} else if (t[0] === "domains" && t.length === 4 && t[2] === "dmarc" && parseInt(t[3])) {
-					root = await domainDMARCReport(t[1], parseInt(t[3]));
-				} else if (t[0] === "domains" && t.length === 3 && t[2] === "dnscheck") {
-					root = await domainDNSCheck(t[1]);
-				} else if (t[0] === "domains" && t.length === 3 && t[2] === "dnsrecords") {
-					root = await domainDNSRecords(t[1]);
-				} else if (h === "queue") {
-					root = await queueList();
-				} else if (h === "queue/retired") {
-					root = await retiredList();
-				} else if (h === "webhookqueue") {
-					root = await hooksList();
-				} else if (h === "webhookqueue/retired") {
-					root = await hooksRetiredList();
-				} else if (h === "tlsrpt") {
-					root = await tlsrptIndex();
-				} else if (h === "tlsrpt/reports") {
-					root = await tlsrptReports();
-				} else if (t[0] === "tlsrpt" && t[1] === "reports" && t.length === 3) {
-					root = await domainTLSRPT(t[2]);
-				} else if (t[0] === "tlsrpt" && t[1] === "reports" && t.length === 4 && parseInt(t[3])) {
-					root = await domainTLSRPTID(t[2], parseInt(t[3]));
-				} else if (h === "tlsrpt/results") {
-					root = await tlsrptResults();
-				} else if (t[0] == "tlsrpt" && t[1] == "results" && (t[2] === "rcptdom" || t[2] == "host") && t.length === 4) {
-					root = await tlsrptResultsPolicyDomain(t[2] === "rcptdom", t[3]);
-				} else if (h === "dmarc") {
-					root = await dmarcIndex();
-				} else if (h === "dmarc/reports") {
-					root = await dmarcReports();
-				} else if (h === "dmarc/evaluations") {
-					root = await dmarcEvaluations();
-				} else if (t[0] == "dmarc" && t[1] == "evaluations" && t.length === 3) {
-					root = await dmarcEvaluationsDomain(t[2]);
-				} else if (h === "mtasts") {
-					root = await mtasts();
-				} else if (h === "dnsbl") {
-					root = await dnsbl();
-				} else if (h === "routes") {
-					root = await globalRoutes();
-				} else if (h === "webserver") {
-					root = await webserver();
-				} else {
-					root = dom.div("page not found");
-				}
-				if (window.moxBeforeDisplay) {
-					moxBeforeDisplay(root);
-				}
-				dom._kids(page, root);
-			} catch (err) {
-				console.log("error", err);
-				window.alert("Error: " + errmsg(err));
-				curhash = window.location.hash;
-				return;
-			}
-			curhash = window.location.hash;
-			page.classList.remove("loading");
-		}, "hashChange");
-		window.addEventListener("hashchange", hashChange);
-		hashChange();
+		});
 	}, "init");
 	window.addEventListener("load", init);
 })();

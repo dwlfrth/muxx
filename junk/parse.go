@@ -119,7 +119,7 @@ func (f *Filter) ParseMessage(p message.Part) (map[string]struct{}, error) {
 		}
 	}
 
-	if err := f.mailParse(p, hdrs, metaWords, textWords, htmlWords); err != nil {
+	if err := f.mailParse(p, hdrs, textWords, htmlWords); err != nil {
 		return nil, fmt.Errorf("parsing message: %w", err)
 	}
 
@@ -135,18 +135,18 @@ func (f *Filter) ParseMessage(p message.Part) (map[string]struct{}, error) {
 
 // mailParse looks through the mail for the first text and html parts, and tokenizes their words.
 // hdrs is the header of p, for the top-level part only.
-func (f *Filter) mailParse(p message.Part, hdrs textproto.MIMEHeader, metaWords, textWords, htmlWords map[string]struct{}) error {
+func (f *Filter) mailParse(p message.Part, hdrs textproto.MIMEHeader, textWords, htmlWords map[string]struct{}) error {
 	if f.textRead >= maxParseText && !f.knownWords() {
 		return nil
 	}
 	ct := p.MediaType + "/" + p.MediaSubType
 
 	if ct == "TEXT/HTML" {
-		return f.tokenizePart(p.ReaderUTF8OrBinary(), true, metaWords, htmlWords)
+		return f.tokenizePart(p.ReaderUTF8OrBinary(), true, htmlWords)
 	}
 	// Without Content-Type, a part is text/plain (RFC 2045, section 5.2).
 	if ct == "/" || strings.HasPrefix(ct, "TEXT/") {
-		return f.tokenizePart(p.ReaderUTF8OrBinary(), false, metaWords, textWords)
+		return f.tokenizePart(p.ReaderUTF8OrBinary(), false, textWords)
 	}
 	// A message that could not be parsed is a single application/octet-stream part.
 	// Its body is read as text, so a message made to fail parsing does not hide its
@@ -154,7 +154,7 @@ func (f *Filter) mailParse(p message.Part, hdrs textproto.MIMEHeader, metaWords,
 	if ct == "APPLICATION/OCTET-STREAM" && hdrs != nil {
 		hct := strings.ToLower(strings.TrimSpace(hdrs.Get("Content-Type")))
 		if hct == "" || strings.HasPrefix(hct, "text/") || strings.HasPrefix(hct, "multipart/") || strings.HasPrefix(hct, "message/") {
-			return f.tokenizePart(p.RawReader(), false, metaWords, textWords)
+			return f.tokenizePart(p.RawReader(), false, textWords)
 		}
 	}
 	if p.Message != nil {
@@ -162,10 +162,10 @@ func (f *Filter) mailParse(p message.Part, hdrs textproto.MIMEHeader, metaWords,
 		if err := p.SetMessageReaderAt(); err != nil {
 			return fmt.Errorf("setting reader on nested message: %w", err)
 		}
-		return f.mailParse(*p.Message, nil, metaWords, textWords, htmlWords)
+		return f.mailParse(*p.Message, nil, textWords, htmlWords)
 	}
 	for _, sp := range p.Parts {
-		if err := f.mailParse(sp, nil, metaWords, textWords, htmlWords); err != nil {
+		if err := f.mailParse(sp, nil, textWords, htmlWords); err != nil {
 			return err
 		}
 	}
@@ -175,10 +175,10 @@ func (f *Filter) mailParse(p message.Part, hdrs textproto.MIMEHeader, metaWords,
 // tokenizePart adds the words of the text in r: all words until the budget is
 // used, known words after it. After the budget, HTML is read as text: the HTML
 // tokenizer holds a whole text token in memory.
-func (f *Filter) tokenizePart(r io.Reader, isHTML bool, metaWords, words map[string]struct{}) error {
+func (f *Filter) tokenizePart(r io.Reader, isHTML bool, words map[string]struct{}) error {
 	var err error
 	if isHTML {
-		err = f.tokenizeHTML(textBudget{r, f}, metaWords, words)
+		err = f.tokenizeHTML(textBudget{r, f}, words)
 	} else {
 		err = f.tokenizeText(textBudget{r, f}, words)
 	}
@@ -195,8 +195,9 @@ func (f *Filter) knownWords() bool {
 	return f.bloomPath != "" && f.ensureBloom() == nil
 }
 
+// looksRandom returns whether s has a long stretch of consonants.
 func looksRandom(s string) bool {
-	// Random strings, eg 2fvu9stm9yxhnlu. ASCII only and a many consonants in a stretch.
+	// Random strings, eg 2fvu9stm9yxhnlu. ASCII only and many consonants in a stretch.
 	stretch := 0
 	const consonants = "bcdfghjklmnpqrstvwxyzBCDFGHJKLMNPQRSTVWXYZ23456789" // 0 and 1 may be used as o and l/i
 	stretches := 0
@@ -329,19 +330,15 @@ func (f *Filter) tokenizeText(r io.Reader, words map[string]struct{}) error {
 }
 
 // tokenizeHTML parses html, and tokenizes its text into words.
-func (f *Filter) tokenizeHTML(r io.Reader, meta, words map[string]struct{}) error {
-	htmlReader := &htmlTextReader{
-		t:    html.NewTokenizer(r),
-		meta: map[string]struct{}{},
-	}
-	return f.tokenizeText(htmlReader, words)
+func (f *Filter) tokenizeHTML(r io.Reader, words map[string]struct{}) error {
+	return f.tokenizeText(&htmlTextReader{t: html.NewTokenizer(r)}, words)
 }
 
 type htmlTextReader struct {
 	t        *html.Tokenizer
-	meta     map[string]struct{}
 	tagStack []string
-	buf      []byte
+	foreign  int    // Number of svg and math elements in tagStack.
+	buf      []byte // Remaining text of current token, valid until the next token.
 	err      error
 }
 
@@ -350,15 +347,8 @@ func (r *htmlTextReader) Read(buf []byte) (n int, err error) {
 	// todo: deal with inline elements? they shouldn't cause a word break.
 
 	give := func(nbuf []byte) (int, error) {
-		n := min(len(buf), len(nbuf))
-		copy(buf, nbuf[:n])
-		nbuf = nbuf[n:]
-		if len(nbuf) < cap(r.buf) {
-			r.buf = r.buf[:len(nbuf)]
-		} else {
-			r.buf = make([]byte, len(nbuf), 3*len(nbuf)/2)
-		}
-		copy(r.buf, nbuf)
+		n := copy(buf, nbuf)
+		r.buf = nbuf[n:]
 		return n, nil
 	}
 
@@ -375,9 +365,11 @@ func (r *htmlTextReader) Read(buf []byte) (n int, err error) {
 			r.err = r.t.Err()
 			return 0, r.err
 		case html.TextToken:
-			if len(r.tagStack) > 0 {
+			// Within svg and math, style and script are regular elements for a browser: an
+			// element in them, e.g. <br>, returns to HTML, and the text after it is shown.
+			if len(r.tagStack) > 0 && r.foreign == 0 {
 				switch r.tagStack[len(r.tagStack)-1] {
-				case "script", "style", "svg":
+				case "script", "style":
 					continue
 				}
 			}
@@ -388,8 +380,6 @@ func (r *htmlTextReader) Read(buf []byte) (n int, err error) {
 		case html.StartTagToken:
 			tagBuf, moreAttr := r.t.TagName()
 			tag := string(tagBuf)
-			//log.Printf("tag %q %v", tag, r.tagStack)
-
 			if tag == "img" && moreAttr {
 				var key, val []byte
 				for moreAttr {
@@ -407,9 +397,15 @@ func (r *htmlTextReader) Read(buf []byte) (n int, err error) {
 			}
 
 			r.tagStack = append(r.tagStack, tag)
+			if tag == "svg" || tag == "math" {
+				r.foreign++
+			}
 		case html.EndTagToken:
-			// log.Printf("tag pop %v", r.tagStack)
 			if len(r.tagStack) > 0 {
+				tag := r.tagStack[len(r.tagStack)-1]
+				if tag == "svg" || tag == "math" {
+					r.foreign--
+				}
 				r.tagStack = r.tagStack[:len(r.tagStack)-1]
 			}
 		case html.SelfClosingTagToken:

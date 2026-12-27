@@ -223,7 +223,7 @@ Accounts:
 	tlsreportJSON, err := tlsrpt.Parse(strings.NewReader(tlsReport))
 	xcheckf(err, "parsing tls report")
 	tlsr := tlsreportJSON.Convert()
-	err = tlsrptdb.AddReport(ctxbg, c.log, dns.Domain{ASCII: "mox.example"}, "tlsrpt@mox.example", false, &tlsr)
+	err = tlsrptdb.AddReport(ctxbg, c.log, dns.Domain{ASCII: "mox.example"}, "tlsrpt@mox.example", &tlsr)
 	xcheckf(err, "adding tls report")
 
 	// Populate queue, with a message.

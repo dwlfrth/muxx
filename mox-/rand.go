@@ -2,7 +2,6 @@ package mox
 
 import (
 	cryptorand "crypto/rand"
-	"encoding/binary"
 	mathrand2 "math/rand/v2"
 	"sync"
 )
@@ -30,11 +29,4 @@ func (r *rand) IntN(n int) int {
 	r.Lock()
 	defer r.Unlock()
 	return r.rand.IntN(n)
-}
-
-// CryptoRandInt returns a cryptographically random number.
-func CryptoRandInt() int64 {
-	var buf [8]byte
-	cryptorand.Read(buf[:])
-	return int64(binary.LittleEndian.Uint64(buf[:]))
 }

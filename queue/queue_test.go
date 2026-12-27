@@ -1495,3 +1495,16 @@ func fakeCert(t *testing.T, name string, expired bool) tls.Certificate {
 	}
 	return c
 }
+
+// A DSN quotes at most dsnSMTPTextMax bytes of the remote server's response: it
+// quoted all of it, in each DSN.
+func TestCutSMTPLines(t *testing.T) {
+	short := []string{"550-a", "550 b"}
+	tcompare(t, cutSMTPLines(short), short)
+
+	line := "550-" + strings.Repeat("x", 1000)
+	long := slices.Repeat([]string{line}, 100)
+	got := cutSMTPLines(long)
+	tcompare(t, got, append(slices.Repeat([]string{line}, 4), "..."))
+	tcompare(t, long[4], line) // Input unchanged.
+}

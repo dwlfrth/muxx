@@ -23,6 +23,7 @@ import (
 
 	"github.com/dwlfrth/muxx/authz"
 	"github.com/dwlfrth/muxx/config"
+	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/store"
@@ -51,6 +52,11 @@ var oidcDiscovery struct {
 	issuer  string
 	p       oidcProvider
 	fetched time.Time
+	// The last failed fetch, kept for a minute: each login waited for the lock and
+	// then for its own fetch, up to 30 seconds, while the provider was down.
+	failIssuer string
+	failed     time.Time
+	failErr    error
 }
 
 // oidcHTTPSRequired fails for a URL that is not https, except to localhost, for
@@ -70,13 +76,29 @@ func oidcHTTPSRequired(s string) error {
 }
 
 // oidcProviderGet returns the provider configuration, fetched at most once an
-// hour.
+// hour, and after a failure at most once a minute.
 func oidcProviderGet(ctx context.Context, conf config.OIDC) (oidcProvider, error) {
 	oidcDiscovery.Lock()
 	defer oidcDiscovery.Unlock()
 	if oidcDiscovery.issuer == conf.Issuer && time.Since(oidcDiscovery.fetched) < time.Hour {
 		return oidcDiscovery.p, nil
 	}
+	if oidcDiscovery.failIssuer == conf.Issuer && time.Since(oidcDiscovery.failed) < time.Minute {
+		return oidcProvider{}, oidcDiscovery.failErr
+	}
+	// Without the client's cancellation: the result, also a failure, is for everyone.
+	// The HTTP client has a timeout.
+	p, err := oidcProviderFetch(context.WithoutCancel(ctx), conf)
+	if err != nil {
+		oidcDiscovery.failIssuer, oidcDiscovery.failed, oidcDiscovery.failErr = conf.Issuer, time.Now(), err
+		return oidcProvider{}, err
+	}
+	oidcDiscovery.issuer, oidcDiscovery.p, oidcDiscovery.fetched = conf.Issuer, p, time.Now()
+	oidcDiscovery.failIssuer = ""
+	return p, nil
+}
+
+func oidcProviderFetch(ctx context.Context, conf config.OIDC) (oidcProvider, error) {
 	if err := oidcHTTPSRequired(conf.Issuer); err != nil {
 		return oidcProvider{}, fmt.Errorf("issuer: %v", err)
 	}
@@ -106,7 +128,6 @@ func oidcProviderGet(ctx context.Context, conf config.OIDC) (oidcProvider, error
 	if p.AuthorizationEndpoint == "" {
 		return oidcProvider{}, errors.New("provider configuration has no authorization endpoint")
 	}
-	oidcDiscovery.issuer, oidcDiscovery.p, oidcDiscovery.fetched = conf.Issuer, p, time.Now()
 	return p, nil
 }
 
@@ -298,7 +319,8 @@ func OIDCCallback(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, ki
 		return
 	}
 
-	la := loginAttempt(ClientIP(log, isForwarded, r).String(), r, kind, "oidc")
+	ip := ClientIP(log, isForwarded, r)
+	la := loginAttempt(ip.String(), r, kind, "oidc")
 	defer func() {
 		store.LoginAttemptAdd(context.Background(), log, la)
 	}()
@@ -331,6 +353,17 @@ func OIDCCallback(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, ki
 		fail(http.StatusForbidden, "identity provider refused: "+url.QueryEscape(e), nil)
 		return
 	}
+	// Counted as a failed login until it succeeds, as for password logins: each
+	// callback makes a request to the provider, with a code the client chose.
+	start := time.Now()
+	if ip == nil {
+		fail(http.StatusInternalServerError, "cannot find ip for rate limit check", nil)
+		return
+	} else if !mox.LimiterFailedAuth.Add(ip, start, 1) {
+		metrics.AuthenticationRatelimitedInc(kind)
+		fail(http.StatusTooManyRequests, "too many authentication attempts", nil)
+		return
+	}
 
 	p, err := oidcProviderGet(ctx, *conf)
 	if err != nil {
@@ -348,7 +381,8 @@ func OIDCCallback(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, ki
 		emailClaim = "email"
 	}
 	email, _ := claims[emailClaim].(string)
-	if verified, ok := claims["email_verified"].(bool); ok && !verified {
+	// Some providers send it as a string.
+	if v, ok := claims["email_verified"]; ok && v != true && v != "true" {
 		fail(http.StatusForbidden, "email address not verified at identity provider", nil)
 		return
 	}
@@ -421,12 +455,13 @@ func OIDCCallback(ctx context.Context, log mlog.Log, sessionAuth SessionAuth, ki
 		return
 	}
 
-	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accName, email, groups, true)
+	sessionToken, csrfToken, err := sessionAuth.add(ctx, log, accName, email, groups, true, start)
 	if err != nil {
 		fail(http.StatusInternalServerError, "adding session", err)
 		return
 	}
 	la.Result = store.AuthSuccess
+	mox.LimiterFailedAuth.Reset(ip, start)
 	setSessionCookie(w, r, kind, cookiePath, isForwarded, sessionToken, accName)
 	oidcCSRFCookie(w, r, kind, cookiePath, isForwarded, csrfToken, email)
 	http.Redirect(w, r, cookiePath, http.StatusSeeOther)

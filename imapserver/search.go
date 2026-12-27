@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/textproto"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,7 +32,7 @@ func (c *conn) cmdEsearch(tag, cmd string, p *parser) {
 
 // Search returns messages matching criteria specified in parameters.
 //
-// State: Selected for SEARCH and UID SEARCH, Authenticated or selectd for ESEARCH.
+// State: Selected for SEARCH and UID SEARCH, Authenticated or selected for ESEARCH.
 func (c *conn) cmdxSearch(isUID, isE bool, tag, cmd string, p *parser) {
 	// Command: ../rfc/9051:3716 ../rfc/7377:159 ../rfc/6237:142 ../rfc/4731:31 ../rfc/4466:354 ../rfc/3501:2723
 	// Examples: ../rfc/9051:3986 ../rfc/7377:385 ../rfc/6237:323 ../rfc/4731:153 ../rfc/3501:2975
@@ -481,10 +480,8 @@ func (c *conn) cmdxSearch(isUID, isE bool, tag, cmd string, p *parser) {
 				}
 			}
 
-			// We could have finished searching the mailbox with fewer
-			mailboxProcessed := progress - progressOrig
-			mailboxTotal := uint32(mb.MailboxCounts.Total + mb.MailboxCounts.Deleted)
-			progress += max(0, mailboxTotal-mailboxProcessed)
+			// We could have finished searching the mailbox without going through all messages.
+			progress = max(progress, progressOrig+msgCount)
 
 			results = append(results, result)
 		}
@@ -539,7 +536,7 @@ func (c *conn) cmdxSearch(isUID, isE bool, tag, cmd string, p *parser) {
 				// The tag was originally a string, became an astring in IMAP4rev2, better stick to
 				// string. ../rfc/4466:707 ../rfc/5259:1163 ../rfc/9051:7087
 				if isE {
-					fmt.Fprintf(c.xbw, `* ESEARCH (TAG "%s" MAILBOX %s UIDVALIDITY %d)`, tag, result.Mailbox.Name, result.Mailbox.UIDValidity)
+					fmt.Fprintf(c.xbw, `* ESEARCH (TAG "%s" MAILBOX %s UIDVALIDITY %d)`, tag, mailboxt(result.Mailbox.Name).pack(c), result.Mailbox.UIDValidity)
 				} else {
 					fmt.Fprintf(c.xbw, `* ESEARCH (TAG "%s")`, tag)
 				}
@@ -749,6 +746,8 @@ func (s *search) match0(sk searchKey) bool {
 		return s.m.Deleted
 	case "FLAGGED":
 		return s.m.Flagged
+	case "UNKEYWORD":
+		return !s.match0(searchKey{op: "KEYWORD", atom: sk.atom})
 	case "KEYWORD":
 		kw := strings.ToLower(sk.atom)
 		switch kw {
@@ -773,22 +772,6 @@ func (s *search) match0(sk searchKey) bool {
 		return !s.m.Deleted
 	case "UNFLAGGED":
 		return !s.m.Flagged
-	case "UNKEYWORD":
-		kw := strings.ToLower(sk.atom)
-		switch kw {
-		case "$forwarded":
-			return !s.m.Forwarded
-		case "$junk":
-			return !s.m.Junk
-		case "$notjunk":
-			return !s.m.Notjunk
-		case "$phishing":
-			return !s.m.Phishing
-		case "$mdnsent":
-			return !s.m.MDNSent
-		default:
-			return !slices.Contains(s.m.Keywords, kw)
-		}
 	case "UNSEEN":
 		return !s.m.Seen
 	case "DRAFT":
@@ -875,19 +858,7 @@ func (s *search) match0(sk searchKey) bool {
 		return filterHeader("To", sk.astring)
 	case "HEADER":
 		// ../rfc/9051:3895
-		lower := strings.ToLower(sk.astring)
-		h, err := s.p.Header()
-		if err != nil {
-			c.log.Errorx("parsing header for search", err, slog.Any("uid", s.m.UID), slog.Int64("msgid", s.m.ID))
-			return false
-		}
-		k := textproto.CanonicalMIMEHeaderKey(sk.headerField)
-		for _, v := range h.Values(k) {
-			if lower == "" || strings.Contains(strings.ToLower(v), lower) {
-				return true
-			}
-		}
-		return false
+		return filterHeader(sk.headerField, sk.astring)
 	case "SENTBEFORE", "SENTON", "SENTSINCE":
 		if s.p.Envelope == nil || s.p.Envelope.Date.IsZero() {
 			return false
@@ -900,7 +871,7 @@ func (s *search) match0(sk searchKey) bool {
 		case "SENTON":
 			return dt == skdt
 		case "SENTSINCE":
-			return dt > skdt
+			return dt >= skdt // Within or later than the date.
 		}
 		panic("missing case")
 	}

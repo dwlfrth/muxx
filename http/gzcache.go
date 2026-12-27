@@ -81,13 +81,13 @@ func loadStaticGzipCache(dir string, maxSize int64) {
 	for _, e := range entries {
 		name := e.Name()
 		var err error
-		if !strings.HasSuffix(name, ".gz") {
+		basename, ok := strings.CutSuffix(name, ".gz")
+		if !ok {
 			err = errors.New("missing .gz suffix")
 		}
 		var path, xpath, mtimestr string
 		if err == nil {
-			var ok bool
-			xpath, mtimestr, ok = strings.Cut(strings.TrimRight(name, ".gz"), "+")
+			xpath, mtimestr, ok = strings.Cut(basename, "+")
 			if !ok {
 				err = fmt.Errorf("missing + in filename")
 			}
@@ -316,6 +316,9 @@ func (w *staticgzcacheReplacer) Header() http.Header {
 	return w.w.Header()
 }
 
+// Variable for testing errors.
+var gzipCacheCopy = io.Copy
+
 // WriteHeader checks whether the response is eligible for compressing. If not,
 // WriteHeader on the underlying ResponseWriter is called. If so, headers for gzip
 // content are set and the gzip content is written, either from disk or compressed
@@ -372,7 +375,7 @@ func (w *staticgzcacheReplacer) WriteHeader(statusCode int) {
 		}()
 
 		gzw := gzip.NewWriter(ngzf)
-		_, err = io.Copy(gzw, w.uncomprFile)
+		_, err = gzipCacheCopy(gzw, w.uncomprFile)
 		if err == nil {
 			err = gzw.Close()
 		}
@@ -386,7 +389,10 @@ func (w *staticgzcacheReplacer) WriteHeader(statusCode int) {
 			_, err = ngzf.Seek(0, 0)
 		}
 		if err != nil {
-			w.w.(*loggingWriter).error(err)
+			// E.g. disk full. The caller serves the file uncompressed, from the start.
+			w.logger().Errorx("writing static gzip cache file", err, slog.String("requestpath", w.uncomprPath), slog.String("fspath", p))
+			_, err := w.uncomprFile.Seek(0, io.SeekStart)
+			w.logger().Check(err, "seeking to start of static file")
 			return
 		}
 		staticgzcache.finishPath(w.uncomprPath, gzsize)

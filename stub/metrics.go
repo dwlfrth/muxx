@@ -25,14 +25,6 @@ type CounterVecIgnore struct{}
 
 func (CounterVecIgnore) IncLabels(labels ...string) {}
 
-type Histogram interface {
-	Observe(float64)
-}
-
-type HistogramIgnore struct{}
-
-func (HistogramIgnore) Observe(float64) {}
-
 type HistogramVec interface {
 	ObserveLabels(v float64, labels ...string)
 }

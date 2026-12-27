@@ -275,19 +275,18 @@ func previewHTML(r io.Reader) (string, error) {
 	var ignores []bool
 	var inlines []bool
 
-	var text string // Collecting text.
-	var err error   // Set when walking DOM.
+	var text strings.Builder // Collecting text. At most a few times the size of the HTML.
+	var err error            // Set when walking DOM.
 	var quoteLevel int
 
 	// We'll walk the DOM nodes, keeping track of whether we are ignoring text, and
-	// whether we are in an inline or block element, and building up the text. We stop
-	// when we have enough data, returning false in that case.
-	var walk func(n *html.Node) bool
-	walk = func(n *html.Node) bool {
+	// whether we are in an inline or block element, and building up the text.
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
 		switch n.Type {
 		case html.ErrorNode:
 			err = fmt.Errorf("unexpected error node")
-			return false
+			return
 
 		case html.ElementNode:
 			ignores = append(ignores, ignoreAtoms[n.DataAtom])
@@ -300,10 +299,10 @@ func previewHTML(r io.Reader) (string, error) {
 				if n.DataAtom == atom.Blockquote {
 					quoteLevel--
 				}
-				if !inline && !strings.HasSuffix(text, "\n\n") {
-					text += "\n"
-				} else if (n.DataAtom == atom.Td || n.DataAtom == atom.Th) && !strings.HasSuffix(text, " ") {
-					text += " "
+				if !inline && !strings.HasSuffix(text.String(), "\n\n") {
+					text.WriteByte('\n')
+				} else if (n.DataAtom == atom.Td || n.DataAtom == atom.Th) && !strings.HasSuffix(text.String(), " ") {
+					text.WriteByte(' ')
 				}
 
 				ignores = ignores[:len(ignores)-1]
@@ -312,7 +311,7 @@ func previewHTML(r io.Reader) (string, error) {
 
 		case html.TextNode:
 			if slices.Contains(ignores, true) {
-				return true
+				return
 			}
 			// Collapse all kinds of weird whitespace-like characters into a space, except for newline and ignoring carriage return.
 			var sb strings.Builder
@@ -337,7 +336,6 @@ func previewHTML(r io.Reader) (string, error) {
 			}
 			if ts != "" || !strings.HasSuffix(s, " ") && !strings.HasSuffix(s, "\n") {
 				if quoteLevel > 0 {
-					q := strings.Repeat("> ", quoteLevel)
 					var sb strings.Builder
 					for s != "" {
 						o := strings.IndexByte(s, '\n')
@@ -346,30 +344,20 @@ func previewHTML(r io.Reader) (string, error) {
 						} else {
 							o++
 						}
-						sb.WriteString(q)
+						sb.WriteString("> ") // Once for any level: previewText leaves out all quoted lines.
 						sb.WriteString(s[:o])
 						s = s[o:]
 					}
 					s = sb.String()
 				}
-				text += s
-			}
-			// We need to generate at most 256 characters of preview. The text we're gathering
-			// will be cleaned up, with quoting removed, so we'll end up with less. Hopefully,
-			// 4k bytes is enough to read.
-			if len(text) >= 4*1024 {
-				return false
+				text.WriteString(s)
 			}
 		}
 		// Ignored: DocumentNode, CommentNode, DoctypeNode, RawNode
 
 		for cn := range n.ChildNodes() {
-			if !walk(cn) {
-				break
-			}
+			walk(cn)
 		}
-
-		return true
 	}
 
 	node, err := html.Parse(r)
@@ -380,7 +368,5 @@ func previewHTML(r io.Reader) (string, error) {
 	// Build text.
 	walk(node)
 
-	text = strings.TrimSpace(text)
-	text = regexpSpace.ReplaceAllString(text, " ")
-	return text, err
+	return regexpSpace.ReplaceAllString(strings.TrimSpace(text.String()), " "), err
 }

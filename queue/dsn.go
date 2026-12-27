@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -20,6 +22,7 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/dsn"
 	"github.com/dwlfrth/muxx/message"
+	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/smtp"
@@ -37,32 +40,34 @@ var (
 	)
 )
 
-// failMsgsDB calls failMsgsTx with a new transaction, logging transaction errors.
-func failMsgsDB(qlog mlog.Log, msgs []*Msg, dialedIPs map[string][]net.IP, backoff time.Duration, remoteMTA dsn.NameIP, err error) {
-	xerr := DB.Write(context.Background(), func(tx *bstore.Tx) error {
-		failMsgsTx(qlog, tx, msgs, dialedIPs, backoff, remoteMTA, err)
-		return nil
-	})
-	if xerr != nil {
-		for _, m := range msgs {
-			qlog.Errorx("error marking delivery as failed", xerr,
-				slog.String("delivererr", err.Error()),
-				slog.Int64("msgid", m.ID),
-				slog.Any("recipient", m.Recipient()),
-				slog.Duration("backoff", backoff),
-				slog.Time("nextattempt", m.NextAttempt))
-		}
-	}
-	kick()
-}
-
 // todo: perhaps put some of the params in a delivery struct so we don't pass all the params all the time?
 
-// failMsgsTx processes a failure to deliver msgs. If the error is permanent, a DSN
-// is delivered to the sender account.
-// Caller must call kick() after commiting the transaction for any (re)scheduling
-// of messages and webhooks.
-func failMsgsTx(qlog mlog.Log, tx *bstore.Tx, msgs []*Msg, dialedIPs map[string][]net.IP, backoff time.Duration, remoteMTA dsn.NameIP, err error) {
+// dsnSMTPTextMax is the most of the remote server's response a DSN quotes, which
+// the remote server chooses.
+const dsnSMTPTextMax = 4 * 1024
+
+// cutSMTPLines returns the lines up to dsnSMTPTextMax bytes, with "..." for any
+// cut.
+func cutSMTPLines(lines []string) []string {
+	n := 0
+	for i, l := range lines {
+		n += len(l)
+		if n > dsnSMTPTextMax {
+			return append(lines[:i:i], "...")
+		}
+	}
+	return lines
+}
+
+// failMsgs processes a failure to deliver msgs, and kicks the queues. If this was
+// the last attempt, e.g. because the error is permanent, the messages are retired
+// and a DSN is delivered to the sender account. Otherwise the result is stored for
+// the next attempt, with a DSN about the delay after a few attempts.
+//
+// DSNs are delivered before the database transaction, not inside it: delivering
+// waits for the account, e.g. for an import, and the transaction would keep all
+// other accounts from sending until then.
+func failMsgs(qlog mlog.Log, msgs []*Msg, dialedIPs map[string][]net.IP, backoff time.Duration, remoteMTA dsn.NameIP, err error) {
 	// todo future: when we implement relaying, we should be able to send DSNs to non-local users. and possibly specify a null mailfrom. ../rfc/5321:1503
 	// todo future: when we implement relaying, and a dsn cannot be delivered, and requiretls was active, we cannot drop the message. instead deliver to local postmaster? though ../rfc/8689:383 may intend to say the dsn should be delivered without requiretls?
 	// todo future: when we implement smtp dsn extension, parameter RET=FULL must be disregarded for messages with REQUIRETLS. ../rfc/8689:379
@@ -71,145 +76,189 @@ func failMsgsTx(qlog mlog.Log, tx *bstore.Tx, msgs []*Msg, dialedIPs map[string]
 
 	var smtpLines []string
 	var cerr smtpclient.Error
-	var permanent bool
-	var errmsg = err.Error()
-	var code int
-	var secodeOpt string
-	var event webhook.OutgoingEvent
-	if errors.As(err, &cerr) {
-		if cerr.Line != "" {
-			smtpLines = append([]string{cerr.Line}, cerr.MoreLines...)
-		}
-		permanent = cerr.Permanent
-		code = cerr.Code
-		secodeOpt = cerr.Secode
+	if errors.As(err, &cerr) && cerr.Line != "" {
+		smtpLines = cutSMTPLines(append([]string{cerr.Line}, cerr.MoreLines...))
 	}
+	errmsg := err.Error()
 	qlog = qlog.With(
-		slog.Bool("permanent", permanent),
-		slog.Int("code", code),
-		slog.String("secode", secodeOpt),
+		slog.Bool("permanent", cerr.Permanent),
+		slog.Int("code", cerr.Code),
+		slog.String("secode", cerr.Secode),
 	)
 
-	ids := make([]int64, len(msgs))
-	for i, m := range msgs {
-		ids[i] = m.ID
-	}
-
-	if permanent || m0.MaxAttempts == 0 && m0.Attempts >= 8 || m0.MaxAttempts > 0 && m0.Attempts >= m0.MaxAttempts {
-		event = webhook.EventFailed
-		if errors.Is(err, errSuppressed) {
-			event = webhook.EventSuppressed
-		}
-
-		rmsgs := make([]Msg, len(msgs))
-		var scl []suppressionCheck
-		for i, m := range msgs {
-			rm := *m
-			rm.DialedIPs = dialedIPs
-			rm.markResult(code, secodeOpt, errmsg, false)
-
-			qmlog := qlog.With(slog.Int64("msgid", rm.ID), slog.Any("recipient", m.Recipient()))
+	final := cerr.Permanent || m0.MaxAttempts == 0 && m0.Attempts >= 8 || m0.MaxAttempts > 0 && m0.Attempts >= m0.MaxAttempts
+	for _, m := range msgs {
+		qmlog := qlog.With(slog.Int64("msgid", m.ID), slog.Any("recipient", m.Recipient()))
+		if final {
 			qmlog.Errorx("permanent failure delivering from queue", err)
-			deliverDSNFailure(qmlog, rm, remoteMTA, secodeOpt, errmsg, smtpLines)
-
-			rmsgs[i] = rm
-
-			// If this was an smtp error from remote, we'll pass the failure to the
-			// suppression list.
-			if code == 0 {
-				continue
-			}
-			sc := suppressionCheck{
-				MsgID:     rm.ID,
-				Account:   rm.SenderAccount,
-				Recipient: rm.Recipient(),
-				Code:      code,
-				Secode:    secodeOpt,
-				Source:    "queue",
-			}
-			scl = append(scl, sc)
-		}
-		var suppressedMsgIDs []int64
-		if len(scl) > 0 {
-			var err error
-			suppressedMsgIDs, err = suppressionProcess(qlog, tx, scl...)
-			if err != nil {
-				qlog.Errorx("processing delivery failure in suppression list", err)
-				return
-			}
-		}
-		err := retireMsgs(qlog, tx, event, code, secodeOpt, suppressedMsgIDs, rmsgs...)
-		if err != nil {
-			qlog.Errorx("deleting queue messages from database after permanent failure", err)
-		} else if err := removeMsgsFS(qlog, rmsgs...); err != nil {
-			qlog.Errorx("remove queue messages from file system after permanent failure", err)
-		}
-
-		return
-	}
-
-	if m0.Attempts == 5 {
-		// We've attempted deliveries at these intervals: 0, 7.5m, 15m, 30m, 1h, 2u.
-		// Let sender know delivery is delayed.
-
-		retryUntil := m0.LastAttempt.Add((4 + 8 + 16) * time.Hour)
-		for _, m := range msgs {
-			qmlog := qlog.With(slog.Int64("msgid", m.ID), slog.Any("recipient", m.Recipient()))
+			deliverDSNFailure(qmlog, *m, remoteMTA, cerr.Secode, errmsg, smtpLines)
+		} else if m0.Attempts == 5 {
+			// We've attempted deliveries at these intervals: 0, 7.5m, 15m, 30m, 1h, 2u.
+			// Let sender know delivery is delayed.
 			qmlog.Errorx("temporary failure delivering from queue, sending delayed dsn", err, slog.Duration("backoff", backoff))
-			deliverDSNDelay(qmlog, *m, remoteMTA, secodeOpt, errmsg, smtpLines, retryUntil)
-		}
-	} else {
-		for _, m := range msgs {
-			qlog.Errorx("temporary failure delivering from queue", err,
-				slog.Int64("msgid", m.ID),
-				slog.Any("recipient", m.Recipient()),
+			retryUntil := m0.LastAttempt.Add((4 + 8 + 16) * time.Hour)
+			deliverDSNDelay(qmlog, *m, remoteMTA, cerr.Secode, errmsg, smtpLines, retryUntil)
+		} else {
+			qmlog.Errorx("temporary failure delivering from queue", err,
 				slog.Duration("backoff", backoff),
 				slog.Time("nextattempt", m0.NextAttempt))
 		}
 	}
 
-	process := func() error {
-		// Update DialedIPs in message, and record the result.
-		qup := bstore.QueryTx[Msg](tx)
-		qup.FilterIDs(ids)
-		umsgs, err := qup.List()
-		if err != nil {
-			return fmt.Errorf("retrieving messages for marking temporary delivery error: %v", err)
+	var retired []Msg
+	xerr := DB.Write(context.Background(), func(tx *bstore.Tx) (err error) {
+		if final {
+			retired, err = retireFailed(qlog, tx, msgs, dialedIPs, cerr, errmsg)
+			return err
 		}
-		for _, um := range umsgs {
-			// All messages should have the same DialedIPs.
-			um.DialedIPs = dialedIPs
-			um.markResult(code, secodeOpt, errmsg, false)
-			if err := tx.Update(&um); err != nil {
-				return fmt.Errorf("updating message after temporary failure to deliver: %v", err)
-			}
-		}
+		return storeFailure(qlog, tx, msgs, dialedIPs, cerr, errmsg)
+	})
+	if xerr != nil {
+		qlog.Errorx("storing failed delivery attempt", xerr, slog.String("deliveryerror", errmsg), slog.Int64("msgid", m0.ID), slog.Int("nmsgs", len(msgs)))
+	} else if len(retired) > 0 {
+		err := removeMsgsFS(qlog, retired...)
+		qlog.Check(err, "removing queue messages from file system after permanent failure")
+	}
+	kick()
+}
 
-		// If configured, we'll queue webhooks for delivery.
-		accConf, ok := mox.Conf.Account(m0.SenderAccount)
-		if !(ok && accConf.OutgoingWebhook != nil && (len(accConf.OutgoingWebhook.Events) == 0 || slices.Contains(accConf.OutgoingWebhook.Events, string(webhook.EventDelayed)))) {
-			return nil
-		}
+// retireFailed retires msgs after the last delivery attempt, possibly adding the
+// recipients to the suppression list.
+func retireFailed(qlog mlog.Log, tx *bstore.Tx, msgs []*Msg, dialedIPs map[string][]net.IP, cerr smtpclient.Error, errmsg string) ([]Msg, error) {
+	event := webhook.EventFailed
+	if errors.Is(cerr, errSuppressed) {
+		event = webhook.EventSuppressed
+	}
 
-		hooks := make([]Hook, len(umsgs))
-		for i, m := range umsgs {
-			var err error
-			hooks[i], err = hookCompose(m, accConf.OutgoingWebhook.URL, accConf.OutgoingWebhook.Authorization, webhook.EventDelayed, false, code, secodeOpt)
-			if err != nil {
-				return fmt.Errorf("composing webhook for failed delivery attempt for msg id %d: %v", m.ID, err)
-			}
+	rmsgs := make([]Msg, len(msgs))
+	var scl []suppressionCheck
+	for i, m := range msgs {
+		rm := *m
+		rm.DialedIPs = dialedIPs
+		rm.markResult(cerr.Code, cerr.Secode, errmsg, false)
+		rmsgs[i] = rm
+
+		// If this was an smtp error from remote, we'll pass the failure to the
+		// suppression list.
+		if cerr.Code == 0 {
+			continue
 		}
-		now := time.Now()
-		for i := range hooks {
-			if err := hookInsert(tx, &hooks[i], now, accConf.KeepRetiredWebhookPeriod); err != nil {
-				return fmt.Errorf("inserting webhook into queue: %v", err)
-			}
-			qlog.Debug("queueing webhook for temporary delivery errors", hooks[i].attrs()...)
+		scl = append(scl, suppressionCheck{
+			MsgID:     rm.ID,
+			Account:   rm.SenderAccount,
+			Recipient: rm.Recipient(),
+			Code:      cerr.Code,
+			Secode:    cerr.Secode,
+			Source:    "queue",
+		})
+	}
+	suppressedMsgIDs, err := suppressionProcess(qlog, tx, scl...)
+	if err != nil {
+		return nil, fmt.Errorf("processing delivery failure in suppression list: %w", err)
+	}
+	if err := retireMsgs(qlog, tx, event, cerr.Code, cerr.Secode, suppressedMsgIDs, rmsgs...); err != nil {
+		return nil, fmt.Errorf("retiring messages: %w", err)
+	}
+	return rmsgs, nil
+}
+
+// storeFailure stores the result of a failed delivery attempt that will be
+// followed by another, and queues webhooks about the delay.
+func storeFailure(qlog mlog.Log, tx *bstore.Tx, msgs []*Msg, dialedIPs map[string][]net.IP, cerr smtpclient.Error, errmsg string) error {
+	ids := make([]int64, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.ID
+	}
+
+	// Update DialedIPs in message, and record the result.
+	umsgs, err := bstore.QueryTx[Msg](tx).FilterIDs(ids).List()
+	if err != nil {
+		return fmt.Errorf("retrieving messages for marking temporary delivery error: %w", err)
+	}
+	for i := range umsgs {
+		// All messages should have the same DialedIPs.
+		umsgs[i].DialedIPs = dialedIPs
+		umsgs[i].markResult(cerr.Code, cerr.Secode, errmsg, false)
+		if err := tx.Update(&umsgs[i]); err != nil {
+			return fmt.Errorf("updating message after temporary failure to deliver: %w", err)
 		}
+	}
+
+	// If configured, we'll queue webhooks for delivery.
+	accConf, ok := mox.Conf.Account(msgs[0].SenderAccount)
+	if !(ok && accConf.OutgoingWebhook != nil && (len(accConf.OutgoingWebhook.Events) == 0 || slices.Contains(accConf.OutgoingWebhook.Events, string(webhook.EventDelayed)))) {
 		return nil
 	}
-	if err := process(); err != nil {
-		qlog.Errorx("processing temporary delivery error", err, slog.String("deliveryerror", errmsg))
+	now := time.Now()
+	for _, m := range umsgs {
+		h, err := hookCompose(m, accConf.OutgoingWebhook.URL, accConf.OutgoingWebhook.Authorization, webhook.EventDelayed, false, cerr.Code, cerr.Secode)
+		if err != nil {
+			return fmt.Errorf("composing webhook for failed delivery attempt for msg id %d: %w", m.ID, err)
+		}
+		if err := hookInsert(tx, &h, now, accConf.KeepRetiredWebhookPeriod); err != nil {
+			return fmt.Errorf("inserting webhook into queue: %w", err)
+		}
+		qlog.Debug("queueing webhook for temporary delivery errors", h.attrs()...)
+	}
+	return nil
+}
+
+// accountWaitMax is how long the queue waits for work on the account of a
+// message, a variable for tests.
+var accountWaitMax = 5 * time.Second
+
+// accountsBusy counts, per account, the work the queue no longer waits for.
+var accountsBusy = struct {
+	sync.Mutex
+	work map[string]int
+}{work: map[string]int{}}
+
+// accountWork runs fn, which needs the account of a message, and waits for it up
+// to accountWaitMax, after which fn continues on its own. An import or a slow IMAP
+// client can keep an account locked for minutes, and ten deliveries waiting for it
+// would stop delivery for all accounts. While such work continues, further work on
+// the account is not waited for: a delivery can fail for many recipients, each with
+// a DSN.
+//
+// shortcut: work still waiting for the account when the server stops is lost, store
+// DSNs in the queue database if that turns out to matter.
+func accountWork(log mlog.Log, account string, fn func()) {
+	accountsBusy.Lock()
+	busy := accountsBusy.work[account] > 0
+	accountsBusy.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer func() {
+			x := recover()
+			if x != nil {
+				log.Error("panic in work on account for queue", slog.Any("panic", x))
+				debug.PrintStack()
+				metrics.PanicInc(metrics.Queue)
+			}
+		}()
+		fn()
+	}()
+	if busy {
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(accountWaitMax):
+		log.Info("account is busy, queue continues without waiting for it", slog.String("account", account))
+		accountsBusy.Lock()
+		accountsBusy.work[account]++
+		accountsBusy.Unlock()
+		go func() {
+			<-done
+			accountsBusy.Lock()
+			defer accountsBusy.Unlock()
+			accountsBusy.work[account]--
+			if accountsBusy.work[account] == 0 {
+				delete(accountsBusy.work, account)
+			}
+		}()
 	}
 }
 
@@ -339,7 +388,7 @@ func deliverDSN(log mlog.Log, m Msg, remoteMTA dsn.NameIP, secodeOpt, errmsg str
 
 		Original: headers,
 	}
-	msgData, err := dsnMsg.Compose(log, m.SMTPUTF8)
+	msgData, err := dsnMsg.Compose(m.SMTPUTF8)
 	if err != nil {
 		qlog("composing dsn", err)
 		return
@@ -363,27 +412,13 @@ func deliverDSN(log mlog.Log, m Msg, remoteMTA dsn.NameIP, secodeOpt, errmsg str
 		}
 		mailbox = mox.Conf.Static.Postmaster.Mailbox
 	}
-	defer func() {
+	closeAccount := func() {
 		err := acc.Close()
 		log.Check(err, "queue dsn: closing account", slog.String("sender", m.Sender().XString(m.SMTPUTF8)), slog.String("kind", kind))
-	}()
-
-	msgFile, err := store.CreateMessageTemp(log, "queue-dsn")
-	if err != nil {
-		qlog("creating temporary message file", err)
-		return
-	}
-	defer store.CloseRemoveTempFile(log, msgFile, "dsn message")
-
-	msgWriter := message.NewWriter(msgFile)
-	if _, err := msgWriter.Write(msgData); err != nil {
-		qlog("writing dsn message", err)
-		return
 	}
 
 	msg := store.Message{
 		Received:  time.Now(),
-		Size:      msgWriter.Size,
 		MsgPrefix: []byte{},
 		DSN:       true,
 	}
@@ -398,10 +433,28 @@ func deliverDSN(log mlog.Log, m Msg, remoteMTA dsn.NameIP, secodeOpt, errmsg str
 		log.Info("delivering dsn for failure to deliver outgoing dmarc report")
 	}
 
-	acc.WithWLock(func() {
-		if err := acc.DeliverMailbox(log, mailbox, "", &msg, msgFile); err != nil {
-			qlog("delivering dsn to mailbox", err)
-			return
-		}
+	accountWork(log, acc.Name, func() {
+		defer closeAccount()
+
+		acc.WithWLock(func() {
+			// Only now, so many DSNs waiting for the account do not each have a file open.
+			msgFile, err := store.CreateMessageTemp(log, "queue-dsn")
+			if err != nil {
+				qlog("creating temporary message file", err)
+				return
+			}
+			defer store.CloseRemoveTempFile(log, msgFile, "dsn message")
+
+			msgWriter := message.NewWriter(msgFile)
+			if _, err := msgWriter.Write(msgData); err != nil {
+				qlog("writing dsn message", err)
+				return
+			}
+			msg.Size = msgWriter.Size
+
+			if err := acc.DeliverMailbox(log, mailbox, "", &msg, msgFile); err != nil {
+				qlog("delivering dsn to mailbox", err)
+			}
+		})
 	})
 }

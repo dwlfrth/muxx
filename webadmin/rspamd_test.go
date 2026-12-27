@@ -3,7 +3,6 @@ package webadmin
 import (
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -14,9 +13,7 @@ import (
 
 // Test the rspamd status for the admin index page.
 func TestRspamdStatus(t *testing.T) {
-	mox.ConfigStaticPath = filepath.FromSlash("../testdata/webadmin/mox.conf")
-	mox.ConfigDynamicPath = filepath.Join(filepath.Dir(mox.ConfigStaticPath), "domains.conf")
-	mox.MustLoadConfig(true, false)
+	loadTestConfig(t)
 	defer func() { mox.Conf.Static.Rspamd = nil }()
 
 	version := "4.3.0"
