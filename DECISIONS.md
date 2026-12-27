@@ -155,8 +155,11 @@ evidence corrects an entry, qualify it in place; do not delete it.
     for them too; stored messages are unchanged.
   Left as is: anyone with a domain can send DMARC and TLS reports about our
   domains, as the RFCs intend; the webmail's HTML sanitizer lets some things
-  through (`href=" javascript:"`, `srcdoc`), which the sandbox and CSP of
-  every message view block; no limit on all connections together or on a
+  through (`href=" javascript:"`), which the sandbox and CSP of every message
+  view block (qualified 2026-12-27: not for `srcdoc`. Chrome connects for a
+  preconnect link in it, and for the `src` of a frame, before CSP blocks loading
+  it, which tells the sender the message is opened. Frames and `noscript`, whose
+  contents the sanitizer sees as text, are removed since); no limit on all connections together or on a
   connection's lifetime (30 per address, 90 per /26 or /48, 270 per /21 or /32;
   about 76 KB each); and a temporary error for one of several recipients
   becomes a delivery failure notice to the sender, not a retry, as the
@@ -411,8 +414,12 @@ evidence corrects an entry, qualify it in place; do not delete it.
   - **Names.** New mailbox names are at most 1000 bytes, IMAP LIST patterns
     10,000. Domain names follow DNS limits: labels of 1 to 63 bytes, 253 in all.
   - **Queue.** Bounces are delivered before the queue's database transaction,
-    and wait at most 5 seconds for a locked account (`accountWaitMax`): one user
-    holding their own account locked stopped all delivery. Hold rules and
+    and wait at most 5 seconds for a locked account (`accountWaitMax`), once
+    while it stays locked, not for each recipient: one user holding their own
+    account locked stopped all delivery. A bounce still waiting when the server
+    stops is lost. Recipients on the suppression list are refused also when a
+    message goes to several at a domain; only the first was checked. Messages
+    an admin drops or fails use their own account's webhook. Hold rules and
     filters need all their conditions to match; some matched on any.
     Each refused recipient fails with its own response. Only an account's own
     failures add to its suppression list. Webhook URLs are not logged: they
