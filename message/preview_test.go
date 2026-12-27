@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/dwlfrth/muxx/mlog"
+
+	"golang.org/x/net/html"
 )
 
 func TestPreviewText(t *testing.T) {
@@ -164,11 +166,17 @@ row2
 // memory linear in its size, as each delivery makes one: many small elements took
 // quadratic time, and each line in nested quotes was prefixed once per level.
 func TestPreviewHTMLCost(t *testing.T) {
+	// Compared with only parsing the HTML, not a fixed time: machines differ in speed.
+	doc := strings.Repeat("<p>a", 256*1024)
 	start := time.Now()
-	_, err := previewHTML(strings.NewReader(strings.Repeat("<p>a", 256*1024)))
+	_, err := html.Parse(strings.NewReader(doc))
+	parse := time.Since(start)
+	tcheck(t, err, "parsing many elements")
+	start = time.Now()
+	_, err = previewHTML(strings.NewReader(doc))
 	tcheck(t, err, "preview of many elements")
-	if d := time.Since(start); d > 5*time.Second {
-		t.Fatalf("preview of 1 MB with many elements took %s", d)
+	if d := time.Since(start); d > 10*parse {
+		t.Fatalf("preview of 1 MB with many elements took %s, only parsing it %s", d, parse)
 	}
 
 	var before, after runtime.MemStats

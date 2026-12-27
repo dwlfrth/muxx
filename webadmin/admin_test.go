@@ -393,7 +393,6 @@ func tneedErrorMsg(t *testing.T, substr string, fn func()) {
 	fn()
 }
 
-// Test configuring external MX domains, and the DNS records suggested for them.
 // The admin page's actions on domains, accounts, addresses and the queue, each with
 // what it must have changed.
 func TestAdminActions(t *testing.T) {
@@ -502,6 +501,7 @@ func TestAdminActions(t *testing.T) {
 	}
 }
 
+// Test configuring external MX domains, and the DNS records suggested for them.
 func TestDomainExternalMX(t *testing.T) {
 	loadTestConfig(t)
 
