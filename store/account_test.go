@@ -588,6 +588,36 @@ func TestOpenAccountLoginDisabled(t *testing.T) {
 	tcheck(t, err, "close account")
 }
 
+// An account removed while an open waits for the lock must not be created again.
+func TestOpenAccountRemoved(t *testing.T) {
+	openTestAccount(t)
+	const name = "gone"
+	mox.Conf.Dynamic.Accounts[name] = config.Account{}
+	defer delete(mox.Conf.Dynamic.Accounts, name)
+
+	errc := make(chan error, 1)
+	openAccounts.Lock()
+	go func() {
+		acc, err := OpenAccount(pkglog, name, false)
+		if err == nil {
+			acc.Close()
+		}
+		errc <- err
+	}()
+	time.Sleep(50 * time.Millisecond) // For the goroutine to wait for the lock.
+	func() {
+		defer mox.Conf.DynamicLockUnlock()()
+		delete(mox.Conf.Dynamic.Accounts, name)
+	}()
+	openAccounts.Unlock()
+	if err := <-errc; !errors.Is(err, ErrAccountUnknown) {
+		t.Fatalf("got error %v, expected ErrAccountUnknown", err)
+	}
+	if _, err := os.Stat(filepath.Join(mox.DataDirPath("accounts"), name)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory of removed account: got %v, expected not to exist", err)
+	}
+}
+
 // Several mailboxes can have the same missing parent.
 func TestUpgradeMailboxParentID(t *testing.T) {
 	acc := openTestAccount(t)

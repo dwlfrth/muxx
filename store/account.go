@@ -1124,13 +1124,15 @@ func removeAccount(log mlog.Log, accountName string) error {
 // No additional data path prefix or ".db" suffix should be added to the name.
 // A single shared account exists per name.
 func OpenAccount(log mlog.Log, name string, checkLoginDisabled bool) (*Account, error) {
+	openAccounts.Lock()
+	defer openAccounts.Unlock()
+
+	// With the lock, or an account removed in the meantime would be created again.
 	a, known := mox.Conf.Account(name)
 	if known && checkLoginDisabled && a.LoginDisabled != "" {
 		return nil, fmt.Errorf("%w: %s", ErrLoginDisabled, a.LoginDisabled)
 	}
 
-	openAccounts.Lock()
-	defer openAccounts.Unlock()
 	if acc, ok := openAccounts.names[name]; ok {
 		if acc.removed {
 			return nil, fmt.Errorf("account has been removed")
