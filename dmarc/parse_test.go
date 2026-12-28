@@ -96,7 +96,7 @@ func TestParse(t *testing.T) {
 	})) // ../rfc/9989:1320
 	valid("v=DMARC1; p=reject; sp=invalid; rua=mailto:mjl@mox.example", record(Record{
 		Invalid: []string{`sp=invalid: expected on one [none quarantine reject] (remain "invalid")`},
-		Policy: "none",
+		Policy:  "none",
 		AggregateReportAddresses: []URI{
 			{Address: "mailto:mjl@mox.example"},
 		},

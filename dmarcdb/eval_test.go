@@ -190,7 +190,7 @@ func TestSendReports(t *testing.T) {
 			ASPF:            dmarcrpt.AlignmentRelaxed,
 			Policy:          dmarcrpt.DispositionReject,
 			SubdomainPolicy: dmarcrpt.DispositionReject,
-			Percentage:      100,
+			Percentage:      50, // Not sent, 100 when parsed.
 		},
 		SourceIP:        "10.1.2.3",
 		Disposition:     dmarcrpt.DispositionNone,
@@ -216,7 +216,7 @@ func TestSendReports(t *testing.T) {
 	}
 
 	expFeedback := &dmarcrpt.Feedback{
-		XMLName: xml.Name{Local: "feedback"},
+		XMLName: xml.Name{Space: dmarcrpt.Namespace, Local: "feedback"},
 		Version: "1.0",
 		ReportMetadata: dmarcrpt.ReportMetadata{
 			OrgName: "mail.mox.example",

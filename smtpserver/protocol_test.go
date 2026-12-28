@@ -13,6 +13,7 @@ import (
 
 	"github.com/mjl-/bstore"
 
+	"github.com/dwlfrth/muxx/dmarcrpt"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/store"
@@ -216,4 +217,42 @@ func TestDomainSyntax(t *testing.T) {
 		c.xcmd(501, "MAIL FROM:<x@-a.example>")
 		c.xcmd(501, "MAIL FROM:<x@a..example>")
 	})
+}
+
+// Evaluations for aggregate reports have all signatures, a reason when the
+// disposition isn't the policy, and values that are still valid.
+// ../rfc/9990:482 ../rfc/9990:599 ../rfc/9990:647
+func TestDMARCEvaluation(t *testing.T) {
+	resolver := protocolResolver()
+	resolver.TXT["_dmarc.quarantine.example."] = []string{"v=DMARC1; p=quarantine; np=none; rua=mailto:rua@quarantine.example"}
+	resolver.TXT["_dmarc.sampled.example."] = []string{"v=DMARC1; p=reject; pct=0; t=n; rua=mailto:rua@sampled.example"}
+	// The domain exists, "np" does not apply.
+	resolver.A["quarantine.example."] = []string{"127.0.0.11"}
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", resolver)
+	defer ts.close()
+	const sig = "DKIM-Signature: v=1; a=rsa-sha256; d=other.example; s=s; h=from; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=AAAA\r\n"
+	ts.rawSession(1<<20, false, func(c rawConn) {
+		c.xcmd(250, "EHLO example.org")
+		for from, code := range map[string]int{"quarantine.example": 550, "sampled.example": 250} {
+			c.xcmd(250, "MAIL FROM:<>")
+			c.xcmd(250, "RCPT TO:<mjl@mox.example>")
+			c.xcmd(354, "DATA")
+			c.xcmd(code, sig+"From: <x@"+from+">\r\nSubject: test\r\n\r\nbody\r\n.")
+		}
+	})
+	for _, e := range checkEvaluationCount(t, 2) {
+		tcompare(t, len(e.DKIMResults), 1)
+		tcompare(t, e.DKIMResults[0].Domain, "other.example")
+		tcompare(t, e.SPFResults, []dmarcrpt.SPFAuthResult{{Domain: "example.org", Scope: dmarcrpt.SPFDomainScopeMailFrom, Result: dmarcrpt.SPFPass}})
+		tcompare(t, e.PolicyPublished.Testing, "n")
+		if e.PolicyDomain == "quarantine.example" {
+			tcompare(t, e.PolicyPublished.NonexistentPolicy, dmarcrpt.DispositionNone)
+			tcompare(t, e.Disposition, dmarcrpt.DispositionReject)
+			tcompare(t, e.OverrideReasons, []dmarcrpt.PolicyOverrideReason{{Type: dmarcrpt.PolicyOverrideLocalPolicy, Comment: "quarantine is treated as reject"}})
+		} else {
+			tcompare(t, e.PolicyPublished.NonexistentPolicy, dmarcrpt.DispositionReject)
+			tcompare(t, e.Disposition, dmarcrpt.DispositionNone)
+			tcompare(t, e.OverrideReasons, []dmarcrpt.PolicyOverrideReason{{Type: dmarcrpt.PolicyOverrideOther, Comment: "sampled out, pct=0"}})
+		}
+	}
 }

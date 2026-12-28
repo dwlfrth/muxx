@@ -75,6 +75,8 @@ type Result struct {
 	RecordAuthentic bool
 	// Details about possible error condition, e.g. when parsing the DMARC record failed.
 	Err error
+	// Policy of the record for the From-domain, from "p", "sp" or "np".
+	Policy Policy
 }
 
 // Lookup looks up the DMARC policy for the domain in the "From"-header of a message,
@@ -387,6 +389,7 @@ func Verify(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, msgFr
 		}
 	}
 	result.Reject = policy != PolicyNone
+	result.Policy = policy
 
 	var fromOrg dns.Domain
 	var fromErr error

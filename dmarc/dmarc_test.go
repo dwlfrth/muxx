@@ -140,7 +140,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusNone,
 		nil,
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// Accept with spf pass.
@@ -148,7 +148,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "sub.reject.example"},
-		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// Accept with dkim pass.
@@ -164,7 +164,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusFail,
 		&dns.Domain{ASCII: "reject.example"},
-		true, Result{false, StatusPass, false, true, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{false, StatusPass, false, true, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// Reject due to spf and dkim "strict".
@@ -184,7 +184,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "sub.strict.example"},
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "strict.example"}, &strict, "", false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "strict.example"}, &strict, "", false, nil, PolicyReject},
 	)
 
 	// No dmarc policy, nothing to say.
@@ -192,7 +192,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusNone,
 		nil,
-		false, Result{false, StatusNone, false, false, dns.Domain{ASCII: "absent.example"}, nil, "", false, ErrNoRecord},
+		false, Result{false, StatusNone, false, false, dns.Domain{ASCII: "absent.example"}, nil, "", false, ErrNoRecord, ""},
 	)
 
 	// No dmarc policy, spf pass does nothing.
@@ -200,7 +200,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "absent.example"},
-		false, Result{false, StatusNone, false, false, dns.Domain{ASCII: "absent.example"}, nil, "", false, ErrNoRecord},
+		false, Result{false, StatusNone, false, false, dns.Domain{ASCII: "absent.example"}, nil, "", false, ErrNoRecord, ""},
 	)
 
 	none := DefaultRecord
@@ -210,7 +210,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "none.example"},
-		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "none.example"}, &none, "", false, nil},
+		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "none.example"}, &none, "", false, nil, PolicyNone},
 	)
 
 	// No actual reject due to pct=0.
@@ -221,7 +221,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusNone,
 		nil,
-		false, Result{true, StatusFail, false, false, dns.Domain{ASCII: "test.example"}, &testr, "sampled_out", false, nil},
+		false, Result{true, StatusFail, false, false, dns.Domain{ASCII: "test.example"}, &testr, "sampled_out", false, nil, PolicyReject},
 	)
 
 	// No reject if subdomain has "none" policy.
@@ -232,7 +232,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusFail,
 		&dns.Domain{ASCII: "sub.subnone.example"},
-		true, Result{false, StatusFail, false, false, dns.Domain{ASCII: "subnone.example"}, &sub, "", false, nil},
+		true, Result{false, StatusFail, false, false, dns.Domain{ASCII: "subnone.example"}, &sub, "", false, nil, PolicyNone},
 	)
 
 	// No reject if spf temperror and no other pass.
@@ -240,7 +240,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusTemperror,
 		&dns.Domain{ASCII: "mail.reject.example"},
-		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// No reject if dkim temperror and no other pass.
@@ -256,7 +256,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusNone,
 		nil,
-		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// Reject if spf temperror for a domain not aligned with the From domain: the
@@ -265,7 +265,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusTemperror,
 		&dns.Domain{ASCII: "attacker.example"},
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// Reject if dkim temperror for a signature not aligned with the From domain.
@@ -281,7 +281,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusNone,
 		nil,
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// No reject if spf temperror but still dkim pass.
@@ -297,7 +297,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusTemperror,
 		&dns.Domain{ASCII: "mail.reject.example"},
-		true, Result{false, StatusPass, false, true, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{false, StatusPass, false, true, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// No reject if dkim temperror but still spf pass.
@@ -313,7 +313,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "mail.reject.example"},
-		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
+		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil, PolicyReject},
 	)
 
 	// Bad DMARC record results in permerror without reject.
@@ -321,7 +321,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusNone,
 		nil,
-		false, Result{false, StatusPermerror, false, false, dns.Domain{ASCII: "malformed.example"}, nil, "", false, ErrSyntax},
+		false, Result{false, StatusPermerror, false, false, dns.Domain{ASCII: "malformed.example"}, nil, "", false, ErrSyntax, ""},
 	)
 
 	// DKIM domain that is higher-level than organizational can not result in a pass. ../rfc/7489:525
@@ -337,7 +337,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusNone,
 		nil,
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "example.com"}, &reject, "", false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "example.com"}, &reject, "", false, nil, PolicyReject},
 	)
 }
 

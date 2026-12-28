@@ -3030,7 +3030,7 @@ understand email deliverability problems.
 			}
 		}
 		pol := feedback.PolicyPublished
-		fmt.Printf("Policy: domain %q, policy %q, subdomainpolicy %q, dkim %q, spf %q, percentage %d, options %q\n", pol.Domain, pol.Policy, pol.SubdomainPolicy, pol.ADKIM, pol.ASPF, pol.Percentage, pol.ReportingOptions)
+		fmt.Printf("Policy: domain %q, policy %q, subdomainpolicy %q, dkim %q, spf %q, nonexistentpolicy %q, percentage %d, testing %q, options %q\n", pol.Domain, pol.Policy, pol.SubdomainPolicy, pol.ADKIM, pol.ASPF, pol.NonexistentPolicy, pol.Percentage, pol.Testing, pol.ReportingOptions)
 		for _, record := range feedback.Records {
 			idents := record.Identifiers
 			fmt.Printf("\theaderfrom %q, envelopes from %q, to %q\n", idents.HeaderFrom, idents.EnvelopeFrom, idents.EnvelopeTo)

@@ -2271,6 +2271,8 @@ const dmarcEvaluationsDomain = async (domain: string) => {
 		}
 		add('p', p.Policy)
 		add('sp', p.SubdomainPolicy)
+		add('np', p.NonexistentPolicy)
+		add('t', p.Testing)
 		add('adkim', p.ADKIM)
 		add('aspf', p.ASPF)
 		add('pct', ''+p.Percentage)
@@ -2439,8 +2441,14 @@ const domainDMARC = async (d: string) => {
 					if (r.PolicyPublished.SubdomainPolicy as string !== '' && r.PolicyPublished.SubdomainPolicy !== r.PolicyPublished.Policy) {
 						policy.push('subdomain '+r.PolicyPublished.SubdomainPolicy)
 					}
+					if (r.PolicyPublished.NonexistentPolicy as string !== '' && r.PolicyPublished.NonexistentPolicy !== (r.PolicyPublished.SubdomainPolicy || r.PolicyPublished.Policy)) {
+						policy.push('nonexistent subdomain '+r.PolicyPublished.NonexistentPolicy)
+					}
 					if (r.PolicyPublished.Percentage !== 100) {
 						policy.push('' + r.PolicyPublished.Percentage + '%')
+					}
+					if (r.PolicyPublished.Testing === 'y') {
+						policy.push('test mode')
 					}
 
 
@@ -2464,6 +2472,7 @@ const domainDMARC = async (d: string) => {
 						const dmarcStatuses: {[k: string]: string} = {
 							'': '(missing)',
 							none: 'DMARC checks or were not applied. This does not mean these messages are definitely not spam though, and they may have been rejected based on other checks, such as reputation or content-based filters.',
+							pass: 'DMARC checks passed, for a domain with a policy to reject or quarantine.',
 							quarantine: 'DMARC policy is to mark message as spam.',
 							reject: 'DMARC policy is to reject the message during SMTP delivery.',
 						}
@@ -2480,7 +2489,7 @@ const domainDMARC = async (d: string) => {
 									dom.td(recordRowspan, valignTop, sourceIP(row.SourceIP)),
 									dom.td(recordRowspan, valignTop, '' + row.Count),
 									dom.td(recordRowspan, valignTop,
-										dom.span(pol.Disposition === 'none' ? 'none' : box(red, pol.Disposition), attr.title(pol.Disposition + ': ' + (dmarcStatuses[pol.Disposition] || '(invalid disposition)'))),
+										dom.span(pol.Disposition === 'none' || pol.Disposition === 'pass' ? pol.Disposition : box(red, pol.Disposition), attr.title(pol.Disposition + ': ' + (dmarcStatuses[pol.Disposition] || '(invalid disposition)'))),
 										(pol.Reasons || []).map(reason => [dom.br(), dom.span(reason.Type + (reason.Comment ? ' (' + reason.Comment + ')' : ''), attr.title('Policy was overridden by remote mail server for this reasons.'))]),
 									),
 									dom.td(recordRowspan, valignTop, pol.DKIM === 'pass' ? 'pass' : box(yellow, dom.span(pol.DKIM, attr.title('No or no valid DKIM-signature is present that is "aligned" with the domain name.')))),

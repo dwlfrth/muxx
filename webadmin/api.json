@@ -3976,8 +3976,15 @@
 					]
 				},
 				{
+					"Name": "NonexistentPolicy",
+					"Docs": "For subdomains that do not exist in DNS. Not in reports from before RFC 9990.",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
 					"Name": "Percentage",
-					"Docs": "",
+					"Docs": "Only in reports from before RFC 9990, 100 if absent.",
 					"Typewords": [
 						"int32"
 					]
@@ -3985,6 +3992,20 @@
 				{
 					"Name": "ReportingOptions",
 					"Docs": "",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "Testing",
+					"Docs": "\"y\" or \"n\", for \"t=\" in the DMARC record.",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "DiscoveryMethod",
+					"Docs": "How the DMARC record was found: \"psl\" or \"treewalk\".",
 					"Typewords": [
 						"string"
 					]

@@ -139,7 +139,7 @@ func AddReport(ctx context.Context, f *dmarcrpt.Feedback, fromDomain dns.Domain)
 			pe := r.Row.PolicyEvaluated
 			metricEvaluated.With(prometheus.Labels{
 				"domain":      d.Name(),
-				"disposition": knownLabel(pe.Disposition, dmarcrpt.DispositionAbsent, dmarcrpt.DispositionNone, dmarcrpt.DispositionQuarantine, dmarcrpt.DispositionReject),
+				"disposition": knownLabel(pe.Disposition, dmarcrpt.DispositionAbsent, dmarcrpt.DispositionNone, dmarcrpt.DispositionPass, dmarcrpt.DispositionQuarantine, dmarcrpt.DispositionReject),
 				"dkim":        knownLabel(pe.DKIM, dmarcrpt.DMARCAbsent, dmarcrpt.DMARCPass, dmarcrpt.DMARCFail),
 				"spf":         knownLabel(pe.SPF, dmarcrpt.DMARCAbsent, dmarcrpt.DMARCPass, dmarcrpt.DMARCFail),
 			}).Add(float64(count))

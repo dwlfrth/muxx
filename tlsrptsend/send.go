@@ -347,7 +347,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 			}
 
 			if u.Scheme == "mailto" {
-				addr, err := smtp.ParseAddress(u.Opaque)
+				addr, err := reportmsg.MailtoAddress(u)
 				if err != nil {
 					log.Debugx("parsing mailto uri in tlsrpt record rua value, ignoring", err, slog.Any("rua", s))
 					continue
@@ -508,7 +508,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 	from := smtp.NewAddress("postmaster", fromDom)
 
 	// Subject follows the form from RFC. ../rfc/8460:959
-	subject := fmt.Sprintf("Report Domain: %s Submitter: %s Report-ID: <%s>", polDom.ASCII, fromDom, report.ReportID)
+	subject := fmt.Sprintf("Report Domain: %s Submitter: %s Report-ID: <%s>", polDom.ASCII, fromDom.ASCII, report.ReportID)
 
 	// Human-readable part for convenience. ../rfc/8460:917
 	text := fmt.Sprintf(`Attached is a TLS report with a summary of connection successes and failures

@@ -3082,9 +3082,8 @@ func reasonHeader(reason string, text []string) string {
 func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp.Path, msgFrom smtp.Address, auth authentication, a0 *analysis, dmarcOverrides []string) {
 	// Disposition holds our decision on whether to accept the message. Not what the
 	// DMARC evaluation resulted in. We can override, e.g. because of mailing lists,
-	// forwarding, or local policy.
-	// We treat quarantine as reject, so never claim to quarantine.
-	// ../rfc/7489:1691
+	// forwarding, or local policy. We treat quarantine as reject, so never claim to
+	// quarantine. ../rfc/9990:482
 	disposition := dmarcrpt.DispositionNone
 	if !a0.accept {
 		disposition = dmarcrpt.DispositionReject
@@ -3135,6 +3134,14 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 	if r.SubdomainPolicy == dmarc.PolicyEmpty {
 		sp = dmarcrpt.Disposition(r.Policy)
 	}
+	np := dmarcrpt.Disposition(r.NonexistentPolicy)
+	if r.NonexistentPolicy == dmarc.PolicyEmpty {
+		np = sp
+	}
+	testing := "n"
+	if r.Testing {
+		testing = "y"
+	}
 	eval := dmarcdb.Evaluation{
 		// Evaluated and IntervalHours set by AddEvaluation.
 		PolicyDomain: auth.dmarcResult.Domain.Name(),
@@ -3149,12 +3156,15 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 		Addresses: addresses,
 
 		PolicyPublished: dmarcrpt.PolicyPublished{
-			Domain:          auth.dmarcResult.Domain.Name(),
-			ADKIM:           dmarcrpt.Alignment(r.ADKIM),
-			ASPF:            dmarcrpt.Alignment(r.ASPF),
-			Policy:          dmarcrpt.Disposition(r.Policy),
-			SubdomainPolicy: sp,
-			Percentage:      r.Percentage,
+			Domain:            auth.dmarcResult.Domain.Name(),
+			ADKIM:             dmarcrpt.Alignment(r.ADKIM),
+			ASPF:              dmarcrpt.Alignment(r.ASPF),
+			Policy:            dmarcrpt.Disposition(r.Policy),
+			SubdomainPolicy:   sp,
+			NonexistentPolicy: np,
+			Percentage:        r.Percentage,
+			Testing:           testing,
+			DiscoveryMethod:   "treewalk",
 			// We don't save ReportingOptions, we don't do per-message failure reporting.
 		},
 		SourceIP:        c.remoteIP.String(),
@@ -3168,17 +3178,42 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 
 	for _, s := range dmarcOverrides {
 		reason := dmarcrpt.PolicyOverrideReason{Type: dmarcrpt.PolicyOverride(s)}
+		if s == "sampled_out" {
+			// No longer a type of its own. ../rfc/9990:1533
+			reason = dmarcrpt.PolicyOverrideReason{Type: dmarcrpt.PolicyOverrideOther, Comment: fmt.Sprintf("sampled out, pct=%d", r.Percentage)}
+		}
+		eval.OverrideReasons = append(eval.OverrideReasons, reason)
+	}
+	// A disposition that isn't the policy needs a reason. ../rfc/9990:482
+	if p := dmarcrpt.Disposition(auth.dmarcResult.Policy); auth.dmarcResult.Status != dmarc.StatusPass && len(eval.OverrideReasons) == 0 && disposition != p {
+		reason := dmarcrpt.PolicyOverrideReason{Type: dmarcrpt.PolicyOverrideLocalPolicy}
+		if disposition == dmarcrpt.DispositionReject {
+			reason.Comment = "quarantine is treated as reject"
+		} else if auth.dmarcResult.Status == dmarc.StatusTemperror {
+			reason.Comment = "temporary error during evaluation"
+		}
 		eval.OverrideReasons = append(eval.OverrideReasons, reason)
 	}
 
-	// We'll include all signatures for the organizational domain, even if they weren't
-	// relevant due to strict alignment requirement.
-	for _, dkimResult := range auth.dkimResults {
+	// All signatures are included, those relevant for DMARC first. ../rfc/9990:647
+	dkimRank := func(r dkim.Result) int {
+		if r.Sig == nil || r.Status != dkim.StatusPass {
+			return 3
+		} else if r.Sig.Domain == msgFrom.Domain {
+			return 0
+		} else if publicsuffix.Lookup(ctx, log.Logger, msgFrom.Domain) == publicsuffix.Lookup(ctx, log.Logger, r.Sig.Domain) {
+			return 1
+		}
+		return 2
+	}
+	dkimResults := slices.Clone(auth.dkimResults)
+	slices.SortStableFunc(dkimResults, func(a, b dkim.Result) int { return dkimRank(a) - dkimRank(b) })
+	for _, dkimResult := range dkimResults {
 		// Signatures that fail cost the sender nothing, and each is stored and reported.
 		if len(eval.DKIMResults) >= dkim.MaxVerify {
 			break
 		}
-		if dkimResult.Sig == nil || publicsuffix.Lookup(ctx, log.Logger, msgFrom.Domain) != publicsuffix.Lookup(ctx, log.Logger, dkimResult.Sig.Domain) {
+		if dkimResult.Sig == nil {
 			continue
 		}
 		r := dmarcrpt.DKIMAuthResult{
@@ -3193,7 +3228,9 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 	case spf.ReceivedHELO:
 		spfAuthResult := dmarcrpt.SPFAuthResult{
 			Domain: auth.spfArgs.HelloDomain.String(), // Can be unicode and also IP.
-			Scope:  dmarcrpt.SPFDomainScopeHelo,
+			// Only checked for an empty "MAIL FROM", for which it is the identity. The scope
+			// "helo" no longer exists. ../rfc/9990:599 ../rfc/7208:467
+			Scope:  dmarcrpt.SPFDomainScopeMailFrom,
 			Result: dmarcrpt.SPFResult(auth.receivedSPF.Result),
 		}
 		eval.SPFResults = []dmarcrpt.SPFAuthResult{spfAuthResult}

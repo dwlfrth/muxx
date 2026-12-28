@@ -524,7 +524,7 @@ func (Admin) DMARCSummaries(ctx context.Context, start, end time.Time, domain st
 			sum.Total += n
 
 			switch record.Row.PolicyEvaluated.Disposition {
-			case dmarcrpt.DispositionNone:
+			case dmarcrpt.DispositionNone, dmarcrpt.DispositionPass:
 				sum.DispositionNone += n
 			case dmarcrpt.DispositionQuarantine:
 				sum.DispositionQuarantine += n
