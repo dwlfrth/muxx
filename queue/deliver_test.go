@@ -530,3 +530,23 @@ func TestParseSMTPCodes(t *testing.T) {
 	check("550", 0, "")
 	check("abc def", 0, "")
 }
+
+// A bounce for a message with REQUIRETLS is delivered also when the destination
+// cannot do it. ../rfc/8689:384
+func TestDeliverBounceRequireTLS(t *testing.T) {
+	_, cleanup := setup(t)
+	defer cleanup()
+	tdial(t, nil)
+
+	yes := true
+	for _, sender := range []smtp.Path{{}, {Localpart: "mjl", IPDomain: dns.IPDomain{Domain: dns.Domain{ASCII: "mox.example"}}}} {
+		mf := prepareFile(t)
+		rcpt := smtp.Path{Localpart: "a", IPDomain: dns.IPDomain{Domain: dns.Domain{ASCII: "other.example"}}}
+		l := []Msg{MakeMsg(sender, rcpt, false, false, int64(len(testmsg)), "<test@localhost>", nil, &yes, time.Now(), "test")}
+		err := Add(ctxbg, pkglog, "bogus", mf, l...)
+		tcheck(t, err, "add message to queue")
+		tdeliver(t, deliverResolver, l[0])
+		tcompare(t, tretired(t, l[0].ID).Success, sender.IsZero())
+		store.CloseRemoveTempFile(pkglog, mf, "test message")
+	}
+}

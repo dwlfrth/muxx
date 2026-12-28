@@ -1192,3 +1192,35 @@ func TestRecipientsRefused(t *testing.T) {
 		})
 	}
 }
+
+// What the server announced before STARTTLS must be forgotten: anyone on the
+// network can change it. ../rfc/3207:215
+func TestForgetAfterSTARTTLS(t *testing.T) {
+	ctx := context.Background()
+	log := mlog.New("smtpclient", nil)
+	cert := fakeCert(t, false)
+	run(t, func(s xserver) {
+		s.writeline("220 mox.example")
+		s.readline("EHLO")
+		s.writeline("250-mox.example")
+		s.writeline("250-SIZE 1")
+		s.writeline("250-REQUIRETLS")
+		s.writeline("250-LIMITS RCPTMAX=1")
+		s.writeline("250-AUTH PLAIN")
+		s.writeline("250 STARTTLS")
+		s.readline("STARTTLS")
+		s.writeline("220 go")
+		tlsConn := tls.Server(s.conn, &tls.Config{Certificates: []tls.Certificate{cert}})
+		s = xserver{tlsConn, bufio.NewReader(tlsConn)}
+		s.readline("EHLO")
+		s.writeline("250 mox.example")
+	}, func(conn net.Conn) {
+		c, err := New(ctx, log.Logger, conn, TLSOpportunistic, false, localhost, zerohost, Opts{})
+		if err != nil {
+			panic(err)
+		}
+		if c.extSize || c.maxSize != 0 || c.extRequireTLS || c.extStartTLS || c.ExtLimitRcptMax != 0 || len(c.extAuthMechanisms) != 0 {
+			panic(fmt.Errorf("extensions of before starttls still set: %v", c))
+		}
+	})
+}

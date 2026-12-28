@@ -108,7 +108,7 @@ func GatherDestinations(ctx context.Context, elog *slog.Logger, resolver dns.Res
 			err = fmt.Errorf("%w: cname lookup for %s: %v", errDNS, expandedNextHop, err)
 			return false, origNextHopAuthentic, expandedNextHopAuthentic, expandedNextHop, nil, false, err
 		}
-		if err == nil && cname != expandedNextHop.ASCII+"." {
+		if err == nil && !strings.EqualFold(cname, expandedNextHop.ASCII+".") {
 			d, err := dns.ParseDomain(strings.TrimSuffix(cname, "."))
 			if err != nil {
 				// todo: only mark as permanent failure if TTLs for all records are beyond latest possibly delivery retry we would do.
@@ -203,7 +203,7 @@ func GatherIPs(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, ne
 			break
 		} else if err != nil {
 			return authentic, expandedAuthentic, dns.Domain{}, nil, dualstack, err
-		} else if strings.TrimSuffix(cname, ".") == strings.TrimSuffix(name, ".") {
+		} else if strings.EqualFold(strings.TrimSuffix(cname, "."), strings.TrimSuffix(name, ".")) {
 			break
 		}
 		if i > 10 {
@@ -223,7 +223,11 @@ func GatherIPs(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, ne
 	}
 
 	ipaddrs, result, err := resolver.LookupIP(ctx, network, name)
-	authentic = authentic && result.Authentic
+	if expandedHost == host.Domain {
+		// For a secure CNAME to an insecure name, TLSA records are still looked up at the
+		// original name. ../rfc/7672:927
+		authentic = authentic && result.Authentic
+	}
 	expandedAuthentic = expandedAuthentic && result.Authentic
 	if err != nil || len(ipaddrs) == 0 {
 		return authentic, expandedAuthentic, expandedHost, nil, false, fmt.Errorf("looking up %q: %w", name, err)
@@ -331,6 +335,9 @@ func lookupTLSACNAME(ctx context.Context, log mlog.Log, resolver dns.Resolver, p
 		} else if !result.Authentic {
 			log.Debugx("cname result during tlsa lookup not authentic, not doing dane for host", err, slog.Any("host", host), slog.String("name", name))
 			return nil, nil
+		} else if strings.EqualFold(cname, name) {
+			// Not a CNAME, but the name has addresses, through a wildcard record.
+			break
 		}
 		if i == 10 {
 			return nil, fmt.Errorf("looking up cname for tlsa candidate base domain: %w", errCNAMELimit)

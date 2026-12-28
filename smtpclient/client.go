@@ -767,6 +767,10 @@ func (c *Client) hello(ctx context.Context, tlsMode TLSMode, ehloHostname dns.Do
 		// ../rfc/5321:987
 		c.cmds[0] = "ehlo"
 		c.cmdStart = time.Now()
+		// After STARTTLS, we must forget what the server announced before. ../rfc/3207:215
+		c.extStartTLS, c.extEcodes, c.ext8bitmime, c.extPipelining, c.extRequireTLS, c.extSMTPUTF8 = false, false, false, false, false, false
+		c.extSize, c.maxSize, c.extAuthMechanisms = false, 0, nil
+		c.ExtLimits, c.ExtLimitMailMax, c.ExtLimitRcptMax, c.ExtLimitRcptDomainMax = nil, 0, 0, 0
 		// Syntax: ../rfc/5321:1827
 		c.xwritelinef("EHLO %s", ehloHostname.ASCII)
 		code, _, _, firstLine, moreLines, moreTexts := c.xreadecode(false)
@@ -1148,7 +1152,7 @@ func (c *Client) TLSConnectionState() *tls.ConnectionState {
 // the remote server must support the SMTPUTF8 extension or delivery will fail.
 //
 // If requireTLS is true, the remote server must support the REQUIRETLS
-// extension, or delivery will fail.
+// extension, or delivery will fail, except with an empty mailFrom.
 //
 // Deliver uses the following SMTP extensions if the remote server supports them:
 // 8BITMIME, SMTPUTF8, SIZE, PIPELINING, ENHANCEDSTATUSCODES, STARTTLS.
@@ -1207,6 +1211,11 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 	if !c.extSMTPUTF8 && reqSMTPUTF8 {
 		// ../rfc/6531:313
 		c.xerrorf(false, 0, "", "", nil, "%w", ErrSMTPUTF8Unsupported)
+	}
+	if !c.extRequireTLS && requireTLS && mailFrom == "" {
+		// A bounce must not be lost because the server cannot do requiretls.
+		// ../rfc/8689:384
+		requireTLS = false
 	}
 	if !c.extRequireTLS && requireTLS {
 		c.xerrorf(false, 0, "", "", nil, "%w", ErrRequireTLSUnsupported)

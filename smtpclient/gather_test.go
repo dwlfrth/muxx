@@ -158,8 +158,10 @@ func TestGatherIPs(t *testing.T) {
 			"ip temperror-a.example.",
 			"cname temperror-cname.example.",
 		},
-		Inauthentic: []string{"cname cnameinauthentic.example."},
+		Inauthentic: []string{"cname cnameinauthentic.example.", "ip host3.example."},
 	}
+	resolver.CNAME["cname-to-host3.example."] = "host3.example."
+	resolver.A["host3.example."] = []string{"10.0.0.4"}
 
 	test := func(host dns.IPDomain, expAuthic, expAuthicExp bool, expHostExp dns.Domain, expIPs []net.IP, expErr any, network string) {
 		t.Helper()
@@ -207,6 +209,9 @@ func TestGatherIPs(t *testing.T) {
 	}
 	test(ipdomain("cnameinauthentic.example"), false, false, domain("host1.example"), ips("10.0.0.1"), nil, "ip")
 	test(ipdomain("cname-to-inauthentic.example"), true, false, domain("host1.example"), ips("10.0.0.1"), nil, "ip")
+	// The CNAME is secure, its addresses are not. ../rfc/7672:927
+	test(ipdomain("cname-to-host3.example"), true, false, domain("host3.example"), ips("10.0.0.4"), nil, "ip")
+	test(ipdomain("host3.example"), false, false, zerohost, ips("10.0.0.4"), nil, "ip")
 }
 
 func TestGatherTLSA(t *testing.T) {
@@ -231,6 +236,11 @@ func TestGatherTLSA(t *testing.T) {
 	list1 := records(record1)
 
 	resolver := dns.MockResolver{
+		// As with a wildcard address record: the name is not a CNAME.
+		A: map[string][]string{
+			"_25._tcp.host1.example.":    {"10.0.0.1"},
+			"_25._tcp.wildcard.example.": {"10.0.0.1"},
+		},
 		TLSA: map[string][]adns.TLSA{
 			"_25._tcp.host0.example.":           list0,
 			"_25._tcp.host1.example.":           list1,
@@ -276,6 +286,7 @@ func TestGatherTLSA(t *testing.T) {
 	resolver.AllAuthentic = true
 	test(domain("host1.example"), false, domain("host1.example"), true, list1, domain("host1.example"), nil)
 	test(domain("host1.example"), true, domain("host1.example"), true, list1, domain("host1.example"), nil)
+	test(domain("wildcard.example"), true, domain("wildcard.example"), false, nil, domain("wildcard.example"), nil)
 	test(domain("host0.example"), true, domain("host1.example"), true, list1, domain("host1.example"), nil)
 	test(domain("host0.example"), false, domain("host1.example"), true, list0, domain("host0.example"), nil)
 

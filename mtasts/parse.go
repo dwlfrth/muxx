@@ -258,16 +258,19 @@ func (p *parser) xtakelist(l ...string) string {
 	return "" // not reached
 }
 
+// maxMaxAge is the maximum of max_age in seconds, about a year. ../rfc/8461:384
+const maxMaxAge = 31557600
+
 // ../rfc/8461:476
 func (p *parser) xmaxage() int {
 	digits := p.xtakefn1(func(b rune, i int) bool {
 		return b >= '0' && b <= '9' && i < 10
 	})
-	v, err := strconv.ParseInt(digits, 10, 32)
+	v, err := strconv.ParseInt(digits, 10, 64)
 	if err != nil {
 		p.xerrorf("parsing int: %s", err)
 	}
-	return int(v)
+	return int(min(v, maxMaxAge))
 }
 
 func (p *parser) take(s string) bool {

@@ -161,6 +161,8 @@ func Dial(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, network
 			return nil, adns.TLSA{}, fmt.Errorf("resolving cname %s: %w", cnameDom, err)
 		} else if d, err := dns.ParseDomain(strings.TrimSuffix(cname, ".")); err != nil {
 			return nil, adns.TLSA{}, fmt.Errorf("parsing cname: %w", err)
+		} else if d == cnameDom {
+			break // Not a CNAME, but a name with addresses.
 		} else {
 			cnameDom = d
 		}
@@ -334,6 +336,13 @@ func Verify(elog *slog.Logger, records []adns.TLSA, cs tls.ConnectionState, allo
 	}
 	var errs []error
 	for _, r := range records {
+		// With SHA2-512 available, we ignore SHA2-256 for the same usage and selector.
+		// ../rfc/7671:1306 ../rfc/7672:1483
+		if r.MatchType == adns.TLSAMatchTypeSHA256 && slices.ContainsFunc(records, func(o adns.TLSA) bool {
+			return o.MatchType == adns.TLSAMatchTypeSHA512 && len(o.CertAssoc) == sha512.Size && o.Usage == r.Usage && o.Selector == r.Selector
+		}) {
+			continue
+		}
 		ok, err := verifySingle(log, r, cs, allowedHost, moreAllowedHosts, pkixRoots)
 		if err != nil {
 			errs = append(errs, VerifyError{err, r})
