@@ -299,9 +299,13 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 
 	// Then per-recipient fields. ../rfc/3464:769
 	// todo: should also handle other address types. at least recognize "unknown". Probably just store this field. ../rfc/3464:819
-	addrType := "rfc822;" // ../rfc/3464:514
-	if smtputf8 {
-		addrType = "utf-8;" // ../rfc/6533:250
+	address := func(p smtp.Path) string {
+		if smtputf8 {
+			return "utf-8;" + p.XString(true) // ../rfc/6533:250
+		} else if p.Localpart.IsInternational() {
+			return "utf-8;" + p.DSNString(false) // ../rfc/6533:259
+		}
+		return "rfc822;" + p.XString(false) // ../rfc/3464:514
 	}
 	if len(m.Recipients) == 0 {
 		return nil, fmt.Errorf("missing per-recipient fields")
@@ -310,9 +314,9 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 		line(statusp)
 		if !r.OriginalRecipient.IsZero() {
 			// ../rfc/3464:807
-			status("Original-Recipient", addrType+r.OriginalRecipient.DSNString(smtputf8))
+			status("Original-Recipient", address(r.OriginalRecipient))
 		}
-		status("Final-Recipient", addrType+r.FinalRecipient.DSNString(smtputf8)) // ../rfc/3464:829
+		status("Final-Recipient", address(r.FinalRecipient)) // ../rfc/3464:829
 		status("Action", string(r.Action))                                       // ../rfc/3464:879
 		st := r.Status
 		if st == "" {

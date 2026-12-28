@@ -287,3 +287,43 @@ func TestLongLines(t *testing.T) {
 	tcompare(t, pm.Recipients[0].StatusComment, "a) (b")
 	tcompare(t, pm.Recipients[0].DiagnosticCodeSMTP, long[:len(long)-2000+maxLine-1])
 }
+
+// TestAddresses checks the address types: an ASCII address is sent as is, with "+",
+// and one that is not ASCII is of type utf-8, encoded if needed.
+// ../rfc/3464:514 ../rfc/6533:250 ../rfc/6533:259
+func TestAddresses(t *testing.T) {
+	check := func(localpart smtp.Localpart, utf8 bool, exp string) {
+		t.Helper()
+		p := smtp.Path{Localpart: localpart, IPDomain: xparseIPDomain("remote.example")}
+		m := Message{SMTPUTF8: utf8, MessageID: "x@localhost", ReportingMTA: "mox.example", Recipients: []Recipient{{FinalRecipient: p, OriginalRecipient: p, Action: Failed}}}
+		buf, err := m.Compose(utf8)
+		if err != nil {
+			t.Fatalf("compose: %v", err)
+		}
+		pmsg, _ := tparseMessage(t, buf, 2)
+		tcompare(t, pmsg.Recipients[0].Header.Get("Final-Recipient"), exp)
+		tcompare(t, pmsg.Recipients[0].Header.Get("Original-Recipient"), exp)
+		tcompare(t, pmsg.Recipients[0].FinalRecipient, p)
+	}
+	check("a+b=c", false, "rfc822;a+b=c@remote.example")
+	check("møx", false, `utf-8;m\x{f8}x@remote.example`)
+	check("møx", true, "utf-8;møx@remote.example")
+}
+
+// TestDecodeOtherTypes checks that a DSN with other types, or with an optional field
+// that is not valid, is not refused as a whole. ../rfc/3464:518
+func TestDecodeOtherTypes(t *testing.T) {
+	const s = "Reporting-MTA: x-local-hostname; host1\r\nReceived-From-MTA: dns; [192.0.2.1]\r\nArrival-Date: Fri, 21 Nov 1997 09:55:06 -0600 (CST)\r\n" +
+		"\r\nOriginal-Recipient: unknown; user\r\nFinal-Recipient: rfc822; user@remote.example\r\nAction: failed\r\nStatus: 5.1.1\r\nDiagnostic-Code: X-Postfix; unknown user: \"user\"\r\nLast-Attempt-Date: yesterday\r\n"
+	m, err := Decode(strings.NewReader(s), false)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	tcompare(t, m.ReportingMTA, "host1")
+	tcompare(t, m.ArrivalDate.IsZero(), false)
+	r := m.Recipients[0]
+	tcompare(t, r.FinalRecipient.String(), "user@remote.example")
+	tcompare(t, r.Status, "5.1.1")
+	tcompare(t, r.DiagnosticCodeSMTP, "")
+	tcompare(t, r.Header.Get("Diagnostic-Code"), `X-Postfix; unknown user: "user"`)
+}
