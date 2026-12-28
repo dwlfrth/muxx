@@ -1,6 +1,7 @@
 package smtpserver
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -45,7 +46,8 @@ const (
 // rspamdCheck returns a function to check the message for a delivered address, or
 // nil if rspamd is not configured. The message is checked with our Received header
 // for the recipient in front, as we store it: the receiving server must add it
-// (RFC 5321 section 4.4).
+// (RFC 5321 section 4.4). The header is read now: the caller changes it in dataFile
+// before the checks run, which would break DKIM signatures that cover the change.
 //
 // Recipients are checked one after another, each with its own per-user
 // statistics. So the sender gets our reply within the 10 minutes it waits (RFC
@@ -53,13 +55,14 @@ const (
 // remaining recipients without asking rspamd again; and once checks took
 // rspamdChecksLimit, the most recent result is returned for the remaining
 // recipients. A check still running then is not stopped, it ends at Timeout.
-func (c *conn) rspamdCheck(ctx context.Context, recvHdrFor func(string) string, iprevName string, dataFile *os.File, size int64) rspamdCheckFunc {
+func (c *conn) rspamdCheck(ctx context.Context, recvHdrFor func(string) string, iprevName string, dataFile *os.File, headerSize, size int64) rspamdCheckFunc {
 	conf := mox.Conf.Static.Rspamd
 	if conf == nil {
 		return nil
 	}
 	start := time.Now()
-	var failed error
+	header := make([]byte, headerSize)
+	_, failed := io.ReadFull(io.NewSectionReader(dataFile, 0, headerSize), header)
 	var last *rspamd.Result
 	return func(smtpRcptTo, deliverTo smtp.Path) (rspamd.Result, bool, error) {
 		if failed != nil {
@@ -81,7 +84,7 @@ func (c *conn) rspamdCheck(ctx context.Context, recvHdrFor func(string) string, 
 		if !c.mailFrom.IsZero() {
 			req.MailFrom = c.mailFrom.String()
 		}
-		msg := io.MultiReader(strings.NewReader(recvHdrFor(smtpRcptTo.String())), io.NewSectionReader(dataFile, 0, size))
+		msg := io.MultiReader(strings.NewReader(recvHdrFor(smtpRcptTo.String())), bytes.NewReader(header), io.NewSectionReader(dataFile, headerSize, size-headerSize))
 		result, err := rspamd.Check(ctx, *conf, req, msg)
 		if err != nil {
 			failed = err

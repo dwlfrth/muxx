@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/mail"
 	"net/textproto"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,6 +18,7 @@ import (
 
 	"github.com/dwlfrth/muxx/dmarcrpt"
 	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/store"
 )
@@ -123,6 +127,47 @@ func TestTransactionAfterError(t *testing.T) {
 		xdata(552, "From: <remote@example.org>\r\n\r\n"+strings.Repeat("test\r\n", limit))
 		c.xcmd(250, "NOOP")
 	})
+}
+
+// The text of a message is only in the protocol trace at level tracedata, also the part
+// of a too large message that is read and dropped.
+func TestTooLargeNotTraced(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+
+	f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	tcheck(t, err, "create log file")
+	defer f.Close()
+	stderr := os.Stderr
+	os.Stderr = f
+	mlog.SetConfig(map[string]slog.Level{"": mlog.LevelTrace})
+	defer func() {
+		os.Stderr = stderr
+		mlog.SetConfig(map[string]slog.Level{"": mlog.LevelDebug})
+	}()
+
+	// The data is copied in blocks of 32 KB: several are left after the one over the limit.
+	const limit = 128 * 1024
+	ts.rawSession(limit, false, func(c rawConn) {
+		c.xcmd(250, "EHLO example.org")
+		c.xcmd(250, "MAIL FROM:<remote@example.org>")
+		c.xcmd(250, "RCPT TO:<mjl@mox.example>")
+		c.xcmd(354, "DATA")
+		c.xcmd(552, "From: <remote@example.org>\r\n\r\n"+strings.Repeat("private\r\n", limit*7/4/9)+".")
+		c.xcmd(250, "NOOP")
+	})
+	buf, err := os.ReadFile(f.Name())
+	tcheck(t, err, "read log")
+	log := string(buf)
+	if n := strings.Count(log, "private"); n != 0 {
+		t.Errorf("message text is %d times in the log", n)
+	}
+	// Commands and responses are traced, before and after the data.
+	for _, s := range []string{"MAIL FROM:<remote@example.org>", "message too large", "NOOP"} {
+		if !strings.Contains(log, s) {
+			t.Errorf("no %q in the log", s)
+		}
+	}
 }
 
 // The Received header of a message to several recipients has no "for", but does have

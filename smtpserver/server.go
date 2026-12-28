@@ -1995,6 +1995,13 @@ func (c *conn) cmdData(p *parser) {
 	n, err := io.Copy(&limitWriter{maxSize: c.maxMessageSize, w: msgWriter}, dr)
 	c.xtrace(mlog.LevelTrace) // Restore.
 	if err != nil {
+		// What we read and drop is message data too, keep it out of the protocol trace.
+		discard := func(w io.Writer) error {
+			defer c.xtrace(mlog.LevelTracedata)()
+			_, err := io.Copy(w, dr)
+			return err
+		}
+
 		if errors.Is(err, errMessageTooLarge) {
 			// ../rfc/1870:136 and ../rfc/3463:382
 			ecode := smtp.SeSys3MsgLimitExceeded4
@@ -2003,7 +2010,7 @@ func (c *conn) cmdData(p *parser) {
 			}
 			// Permanent, so the remote does not try again. It may only read our response after
 			// sending all data, so we read on, but not without limit.
-			if _, xerr := io.Copy(&limitWriter{maxSize: c.maxMessageSize, w: io.Discard}, dr); xerr != nil && !errors.Is(xerr, smtp.ErrCRLF) {
+			if xerr := discard(&limitWriter{maxSize: c.maxMessageSize, w: io.Discard}); xerr != nil && !errors.Is(xerr, smtp.ErrCRLF) {
 				c.xwritecodeline(smtp.C552MailboxFull, ecode, "message too large", err)
 				panic(fmt.Errorf("remote sent too much DATA: %w", errIO))
 			}
@@ -2022,7 +2029,7 @@ func (c *conn) cmdData(p *parser) {
 		// deadlock. We have a timeout on our connection writes though, so worst case we'll
 		// abort the connection due to expiration.
 		c.xwritecodeline(smtp.C451LocalErr, smtp.SeSys3Other0, fmt.Sprintf("error copying data to file (%s)", mox.ReceivedID(c.cid)), err)
-		io.Copy(io.Discard, dr)
+		discard(io.Discard)
 		return
 	}
 
@@ -2645,9 +2652,9 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 	}
 
 	// With rspamd configured, a check of the message for a delivered address.
-	rspamdCheck := c.rspamdCheck(ctx, recvHdrFor, iprevName, dataFile, msgWriter.Size)
+	rspamdCheck := c.rspamdCheck(ctx, recvHdrFor, iprevName, dataFile, part.BodyOffset, msgWriter.Size)
 
-	// The checks above are on the message as it was sent and signed.
+	// The checks above, and rspamd, get the message as it was sent and signed.
 	if n, err := message.HideAuthResults(dataFile, part.BodyOffset, c.hostname, mox.Conf.Static.HostnameDomain); err != nil {
 		xsmtpServerErrorf(errCodes(smtp.C451LocalErr, smtp.SeSys3Other0, err), "removing authentication-results: %v", err)
 	} else if n > 0 {

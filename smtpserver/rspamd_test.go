@@ -703,6 +703,43 @@ func TestRspamdHeloIPLiteral(t *testing.T) {
 	}
 }
 
+// Rspamd gets the message as it was sent, for DKIM, also when we rename a header that
+// claims to be ours in the message we store.
+func TestRspamdForgedAuthResults(t *testing.T) {
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), protocolResolver())
+	defer ts.close()
+
+	fake := &fakeRspamd{status: http.StatusOK, result: verdict("no action", false)}
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	mox.Conf.Static.Rspamd = &config.Rspamd{ControllerURL: srv.URL}
+	defer func() { mox.Conf.Static.Rspamd = nil }()
+
+	const msg = "Authentication-Results: mox.example; dmarc=pass\r\nFrom: <x@example.org>\r\nSubject: test\r\n\r\nbody\r\n"
+	ts.rawSession(1<<20, false, func(c rawConn) {
+		c.xcmd(250, "EHLO example.org")
+		c.xcmd(250, "MAIL FROM:<x@example.org>")
+		c.xcmd(250, "RCPT TO:<mjl@mox.example>")
+		c.xcmd(354, "DATA")
+		c.xcmd(250, msg+".")
+	})
+	fake.Lock()
+	defer fake.Unlock()
+	if len(fake.messages) != 1 || !strings.HasPrefix(fake.messages[0], "Received: ") || !strings.HasSuffix(fake.messages[0], "\r\n"+msg) {
+		t.Fatalf("got messages %q, expected one that ends with %q", fake.messages, msg)
+	}
+
+	m, err := bstore.QueryDB[store.Message](ctxbg, ts.acc.DB).SortDesc("ID").Limit(1).Get()
+	tcheck(t, err, "get message")
+	mr := ts.acc.MessageReader(m)
+	defer mr.Close()
+	buf, err := io.ReadAll(mr)
+	tcheck(t, err, "read message")
+	if !strings.Contains(string(buf), "\r\nX-Invalid-Auth-Results: mox.example; dmarc=pass\r\n") {
+		t.Fatalf("header not renamed in stored message:\n%s", buf)
+	}
+}
+
 // Test training rspamd through the web operations used by webmail and the webapi,
 // with the user for per-user statistics from the stored Delivered-To header.
 func TestRspamdTrainingWeb(t *testing.T) {
