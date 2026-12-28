@@ -67,10 +67,10 @@ func Decode(r io.Reader, utf8 bool) (*Message, error) {
 				m.DSNGateway = mta
 			}
 		case "Received-From-Mta":
-			if mta, err := parseMTA(v); err != nil {
-				break
-			} else if d, err := dns.ParseDomain(mta); err == nil {
-				m.ReceivedFromMTA = smtp.Ehlo{Name: dns.IPDomain{Domain: d}}
+			if mta, err := parseMTA(v); err == nil {
+				if d, err := dns.ParseDomain(mta); err == nil {
+					m.ReceivedFromMTA = smtp.Ehlo{Name: dns.IPDomain{Domain: d}}
+				}
 			}
 		case "Arrival-Date":
 			m.ArrivalDate, _ = parseDateTime(v)

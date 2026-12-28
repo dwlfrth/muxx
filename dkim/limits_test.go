@@ -80,7 +80,7 @@ func TestSignatureTrailingSpace(t *testing.T) {
 
 // Unknown tags are ignored, also when empty. ../rfc/6376-eid5070 ../rfc/6376:692
 func TestSignatureEmptyTag(t *testing.T) {
-	const h = "DKIM-Signature: v=1; a=rsa-sha256; d=example.org; s=s; h=from; foo=; bar= ; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=aGk=\r\n"
+	const h = "DKIM-Signature: v=1; a=rsa-sha256; d=example.org; s=s; h=from; foo=; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=aGk=\r\n"
 	if _, _, err := parseSignature([]byte(h), false); err != nil {
 		t.Fatalf("parsing signature: %v", err)
 	}

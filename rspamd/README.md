@@ -470,7 +470,7 @@ served only as a source of lessons, never as a reason to keep something.
   learns from the junk flags rspamd itself sets, so one harmless message from
   a spammer would let later ones bypass rspamd.
 - **DMARC reject before rspamd,** to respect the domain owner's published
-  policy (RFC 7489), with mox's exceptions for forwarded mail.
+  policy (RFC 9989), with mox's exceptions for forwarded mail.
 - **No ARC.** ARC is being moved to Historic by the IETF, and mox declined an
   implementation before muxx forked. Forwarded mail stays handled by rulesets with
   `IsForward`, and on the rspamd side by `external_relay`.

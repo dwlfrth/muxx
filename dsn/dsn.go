@@ -317,7 +317,7 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 			status("Original-Recipient", address(r.OriginalRecipient))
 		}
 		status("Final-Recipient", address(r.FinalRecipient)) // ../rfc/3464:829
-		status("Action", string(r.Action))                                       // ../rfc/3464:879
+		status("Action", string(r.Action))                   // ../rfc/3464:879
 		st := r.Status
 		if st == "" {
 			// ../rfc/3464:944
