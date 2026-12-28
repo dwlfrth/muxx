@@ -1175,7 +1175,7 @@ const domain = async (d: string) => {
 							dom.label(
 								style({display: 'block', marginBottom: '1ex'}),
 								'Hash',
-								attr.title("Used in signing messages. Don't use sha1 unless you understand the consequences."),
+								attr.title("Used in signing messages. Signatures with sha1 are no longer accepted."),
 								dom.div(hash=dom.select(dom.option('sha256'))),
 							),
 							dom.label(
@@ -1616,7 +1616,7 @@ const domain = async (d: string) => {
 								dom.th('Selector', attr.title('Used in the DKIM-Signature header, and used to form a DNS record under ._domainkey.<domain>.')),
 								dom.th('Enabled', attr.title('Whether a DKIM-Signature is added to messages for this message. Multiple selectors can be enabled. Having backup keys published in DNS can be useful for quickly rotating a key.')),
 								dom.th('Algorithm', attr.title('For signing messages. RSA is common at the time of writing, not all mail servers recognize ed25519 signature.')),
-								dom.th('Hash', attr.title("Used in signing messages. Don't use sha1 unless you understand the consequences."),),
+								dom.th('Hash', attr.title("Used in signing messages. Signatures with sha1 are no longer accepted."),),
 								dom.th('Canonicalization header/body', attr.colspan('2'), attr.title('Canonicalization processes the message headers and bodies before signing. Relaxed allows more whitespace changes, making it more likely for DKIM signatures to validate after transit through servers that make whitespace modifications. Simple is more strict.')),
 								dom.th('Seal headers', attr.title("DKIM-signatures cover headers. If headers are not sealed, additional message headers can be added with the same key without invalidating the signature. This may confuse software about which headers are trustworthy. Sealing is the safer option.")),
 								dom.th('Headers', attr.title('Headers to sign.')),
@@ -1642,7 +1642,7 @@ const domain = async (d: string) => {
 									dom.td(
 										hash=dom.select(
 											dom.option('sha256', sel.HashEffective === 'sha256' ? attr.selected('') : []),
-											dom.option('sha1', sel.HashEffective === 'sha1' ? attr.selected('') : []),
+											sel.HashEffective === 'sha1' ? dom.option('sha1', attr.selected('')) : [],
 										),
 									),
 									dom.td(

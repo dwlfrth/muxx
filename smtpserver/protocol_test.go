@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"net/mail"
 	"net/textproto"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/queue"
+	"github.com/dwlfrth/muxx/store"
 )
 
 // rawConn is a client connection for writing SMTP by hand.
@@ -155,5 +157,29 @@ func TestReceivedSyntax(t *testing.T) {
 		}
 		_, err = mail.ParseDate(strings.TrimSpace(recv[i+1:]))
 		tcheck(t, err, "parse date after semicolon")
+	}
+}
+
+// TestForgedAuthResults checks that a message does not keep an
+// Authentication-Results header that claims to be ours. ../rfc/8601:1521
+func TestForgedAuthResults(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+	ts.rawSession(1<<20, false, func(c rawConn) {
+		c.xcmd(250, "EHLO example.org")
+		c.xcmd(250, "MAIL FROM:<x@example.org>")
+		c.xcmd(250, "RCPT TO:<mjl@mox.example>")
+		c.xcmd(354, "DATA")
+		c.xcmd(250, "Authentication-Results: mox.example; dmarc=pass header.from=bank.example\r\nFrom: <x@example.org>\r\nSubject: test\r\n\r\nbody\r\n.")
+	})
+	m, err := bstore.QueryDB[store.Message](ctxbg, ts.acc.DB).SortDesc("ID").Limit(1).Get()
+	tcheck(t, err, "get message")
+	mr := ts.acc.MessageReader(m)
+	defer mr.Close()
+	buf, err := io.ReadAll(mr)
+	tcheck(t, err, "read message")
+	msg := string(buf)
+	if strings.Count(msg, "Authentication-Results: mox.example;") != 1 || !strings.Contains(msg, "X-Invalid-Auth-Results: mox.example; dmarc=pass") {
+		t.Fatalf("got message:\n%s", msg)
 	}
 }

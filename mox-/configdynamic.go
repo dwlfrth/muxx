@@ -334,7 +334,7 @@ func (p *dynamicPreparer) selector(name string, sel config.Selector, errorf erro
 	case "":
 		sel.HashEffective = "sha256"
 	case "sha1":
-		p.log.Error("using sha1 with DKIM is deprecated as not secure enough, switch to sha256")
+		p.log.Error("signatures with sha1 are not accepted for DKIM (RFC 8301), switch to sha256")
 	case "sha256":
 	default:
 		errorf("unsupported hash %q", sel.HashEffective)

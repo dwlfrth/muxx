@@ -19,6 +19,7 @@ import (
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/smtp"
 )
 
 var pkglog = mlog.New("dkim", nil)
@@ -249,9 +250,9 @@ test
 		Domain:     dns.Domain{ASCII: "testrsa"},
 	}
 
-	// Now with sha1 and relaxed canonicalization.
+	// Now with relaxed canonicalization.
 	selrsa2 := Selector{
-		Hash:       "sha1",
+		Hash:       "sha256",
 		PrivateKey: rsaKey,
 		Headers:    strings.Split("From,To,Cc,Bcc,Reply-To,References,In-Reply-To,Subject,Date,Message-ID,Content-Type", ","),
 		Domain:     dns.Domain{ASCII: "testrsa2"},
@@ -480,11 +481,15 @@ test
 			"test._domainkey.mox.example.": {"v=DKIM1; bogus"},
 		}
 	})
-	// Not a DKIM record. ../rfc/6376:2621
-	test(nil, StatusTemperror, ErrSyntax, func() {
+	// Not a DKIM record, e.g. a wildcard TXT record. ../rfc/6376:2621
+	test(nil, StatusPermerror, ErrSyntax, func() {
 		resolver.TXT = map[string][]string{
-			"test._domainkey.mox.example.": {"bogus"},
+			"test._domainkey.mox.example.": {"bogus", "v=spf1 -all"},
 		}
+	})
+	// Malformed records are ignored if there is a valid one. ../rfc/6376:2584
+	test(nil, StatusPass, nil, func() {
+		resolver.TXT["test._domainkey.mox.example."] = []string{"v=DKIM1; bogus", recordTxt, "bogus"}
 	})
 	// Multiple dkim records. ../rfc/6376:1609
 	test(nil, StatusTemperror, ErrMultipleRecords, func() {
@@ -539,6 +544,11 @@ test
 	test(nil, StatusPolicy, ErrPolicy, func() {
 		sign()
 		msg = strings.ReplaceAll(msg, "DKIM-Signature: ", "DKIM-Signature: l=1;")
+	})
+	// Weak hash. ../rfc/8301:139
+	test(nil, StatusPermerror, ErrWeakHash, func() {
+		selectors[0].Hash = "sha1"
+		sign()
 	})
 	// Hash algorithm not allowed by DNS record. ../rfc/6376:2639
 	test(nil, StatusPermerror, ErrHashAlgNotAllowed, func() {
@@ -734,5 +744,25 @@ func TestDataHashRepeatedHeaders(t *testing.T) {
 	hash("From: a\r\n"+strings.Repeat("X:\r\n", 50000)+"\r\n", "from", "x")
 	if d := time.Since(start); d > 2*time.Second {
 		t.Fatalf("hashing with 50,000 headers of one name took %v", d)
+	}
+}
+
+// TestSignIdentity checks that the localpart in i= does not break the header, and
+// verifies with a key in the form RFC 6376 specifies. ../rfc/6376:1171 ../rfc/6376:1479
+func TestSignIdentity(t *testing.T) {
+	key := getRSAKey(t)
+	record := "v=DKIM1; p=" + base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PublicKey(&key.PublicKey))
+	resolver := dns.MockResolver{TXT: map[string][]string{"s._domainkey.mox.example.": {record}}}
+	sel := Selector{Hash: "sha256", PrivateKey: key, Headers: []string{"From", "Subject"}, Domain: dns.Domain{ASCII: "s"}}
+	msg := "From: <x@mox.example>\r\nSubject: test\r\n\r\ntest\r\n"
+	for _, lp := range []smtp.Localpart{"x", "a;b", "a=b", "a b", "\u00fc", `a"b`} {
+		headers, err := Sign(context.Background(), pkglog.Logger, lp, dns.Domain{ASCII: "mox.example"}, []Selector{sel}, true, strings.NewReader(msg))
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		results, err := Verify(context.Background(), pkglog.Logger, resolver, true, DefaultPolicy, strings.NewReader(headers+msg), false)
+		if err != nil || len(results) != 1 || results[0].Status != StatusPass {
+			t.Errorf("localpart %q: results %v, err %v, headers %s", lp, results, err, headers)
+		}
 	}
 }

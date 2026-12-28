@@ -97,6 +97,7 @@ var (
 	ErrTLD                     = errors.New("dkim: signed domain is top-level domain, above organizational domain")
 	ErrPolicy                  = errors.New("dkim: signature rejected by policy")
 	ErrWeakKey                 = errors.New("dkim: key is too weak, need at least 1024 bits for rsa")
+	ErrWeakHash                = errors.New("dkim: hash algorithm sha1 is too weak")
 	ErrKeyTooLarge             = errors.New("dkim: key is too large")
 )
 
@@ -310,24 +311,17 @@ func Lookup(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, selec
 	}
 
 	// ../rfc/6376:2612
-	var status = StatusTemperror
 	var record *Record
 	var txt string
 	err = nil
 	for _, s := range records {
-		// We interpret ../rfc/6376:2621 to mean that a record that claims to be v=DKIM1,
-		// but isn't actually valid, results in a StatusPermFail. But a record that isn't
-		// claiming to be DKIM1 is ignored.
-		var r *Record
-		var isdkim bool
-		r, isdkim, err = ParseRecord(s)
-		if err != nil && isdkim {
-			return StatusPermerror, nil, txt, lookupResult.Authentic, fmt.Errorf("%w: %s", ErrSyntax, err)
-		} else if err != nil {
-			// Hopefully the remote MTA admin discovers the configuration error and fix it for
-			// an upcoming delivery attempt, in case we rejected with temporary status.
-			status = StatusTemperror
-			err = fmt.Errorf("%w: not a dkim record: %s", ErrSyntax, err)
+		// Malformed records are ignored, and a permanent error if there are no others,
+		// ../rfc/6376:2584 ../rfc/6376:2621. Not a temporary error: anyone can sign with a
+		// selector that hits another record, e.g. a wildcard TXT record of the domain, and
+		// a temporary error keeps DMARC from rejecting.
+		r, _, xerr := ParseRecord(s)
+		if xerr != nil {
+			err = fmt.Errorf("%w: %s", ErrSyntax, xerr)
 			continue
 		}
 		// If there are multiple valid records, return a temporary error. Perhaps the error is fixed soon.
@@ -338,11 +332,13 @@ func Lookup(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, selec
 		}
 		record = r
 		txt = s
-		err = nil
 	}
 
 	if record == nil {
-		return status, nil, "", lookupResult.Authentic, err
+		if err == nil {
+			err = ErrNoRecord
+		}
+		return StatusPermerror, nil, "", lookupResult.Authentic, err
 	}
 	return StatusNeutral, record, txt, lookupResult.Authentic, nil
 }
@@ -473,6 +469,9 @@ func checkSignatureParams(ctx context.Context, log mlog.Log, sig *Sig) (hash cry
 	h, hok := algHash(sig.AlgorithmHash)
 	if !hok {
 		return 0, false, false, fmt.Errorf("%w: %q", ErrHashAlgorithmUnknown, sig.AlgorithmHash)
+	} else if h == crypto.SHA1 {
+		// ../rfc/8301:139
+		return 0, false, false, ErrWeakHash
 	}
 
 	t := strings.SplitN(sig.Canonicalization, "/", 2)

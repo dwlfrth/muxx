@@ -7541,6 +7541,27 @@
 					]
 				},
 				{
+					"Name": "NonexistentPolicy",
+					"Docs": "Like SubdomainPolicy, but for subdomains that do not exist in DNS. Optional, for \"np=\".",
+					"Typewords": [
+						"DMARCPolicy"
+					]
+				},
+				{
+					"Name": "PSD",
+					"Docs": "\"y\" if the domain is a public suffix domain, \"n\" if it is the organizational domain, \"u\" (default) if unknown. For \"psd=\".",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "Testing",
+					"Docs": "Policy is being tested and should not be applied. For \"t=y\".",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
 					"Name": "AggregateReportAddresses",
 					"Docs": "Optional, for \"rua=\". Destination addresses for aggregate reports.",
 					"Typewords": [
@@ -7595,9 +7616,17 @@
 				},
 				{
 					"Name": "Percentage",
-					"Docs": "Between 0 and 100, default 100. For \"pct=\". Policy applies randomly to this percentage of messages.",
+					"Docs": "Between 0 and 100, default 100. For \"pct=\". Policy applies randomly to this percentage of messages. No longer in RFC 9989.",
 					"Typewords": [
 						"int32"
+					]
+				},
+				{
+					"Name": "Invalid",
+					"Docs": "Parts of the record that are ignored because of a syntax error.",
+					"Typewords": [
+						"[]",
+						"string"
 					]
 				}
 			]
@@ -8101,12 +8130,12 @@
 		},
 		{
 			"Name": "DMARCPolicy",
-			"Docs": "Policy as used in DMARC DNS record for \"p=\" or \"sp=\".",
+			"Docs": "Policy as used in DMARC DNS record for \"p=\", \"sp=\" or \"np=\".",
 			"Values": [
 				{
 					"Name": "PolicyEmpty",
 					"Value": "",
-					"Docs": "Only for the optional Record.SubdomainPolicy."
+					"Docs": "Only for the optional Record.SubdomainPolicy and NonexistentPolicy."
 				},
 				{
 					"Name": "PolicyNone",

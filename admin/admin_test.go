@@ -174,9 +174,7 @@ func TestDomains(t *testing.T) {
 	trefused(t, add(dom, dns.Domain{ASCII: "sel2"}, "ed25519", "md5"), "unknown hash")
 	trefused(t, add(dom, dns.Domain{ASCII: "sel2"}, "dsa", "sha256"), "unknown algorithm")
 	trefused(t, add(dns.Domain{ASCII: "unknown.example"}, sel, "ed25519", "sha256"), "domain does not exist")
-	if err := add(dom, dns.Domain{ASCII: "sel2"}, "ed25519", "sha1"); !errors.Is(err, mox.ErrConfig) {
-		t.Fatalf("adding ed25519 with sha1: got %v, expected ErrConfig", err)
-	}
+	trefused(t, add(dom, dns.Domain{ASCII: "sel2"}, "rsa", "sha1"), "unknown hash")
 	if l := files(t, keyDir); len(l) != nkeys+1 {
 		t.Fatalf("got key files %v, expected %d", l, nkeys+1)
 	}
@@ -197,8 +195,12 @@ func TestDomains(t *testing.T) {
 func TestDKIMRecordHash(t *testing.T) {
 	setup(t)
 	dom := dns.Domain{ASCII: "mox.example"}
-	tcheck(t, DKIMAdd(ctxbg, dom, dns.Domain{ASCII: "old"}, "rsa", "sha1", true, true, true, nil, 0), "add selector")
+	tcheck(t, DKIMAdd(ctxbg, dom, dns.Domain{ASCII: "old"}, "rsa", "sha256", true, true, true, nil, 0), "add selector")
 	conf, _ := mox.Conf.Domain(dom)
+	// Can no longer be added, but older configurations have it.
+	sel := conf.DKIM.Selectors["old"]
+	sel.HashEffective = "sha1"
+	conf.DKIM.Selectors["old"] = sel
 	records, err := DomainRecords(conf, dom, false, "", "")
 	tcheck(t, err, "records")
 	if s := strings.Join(records, "\n"); !strings.Contains(s, "old._domainkey.mox.example.") || !strings.Contains(s, "h=sha1;") {

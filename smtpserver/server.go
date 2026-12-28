@@ -2647,6 +2647,13 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 	// With rspamd configured, a check of the message for a delivered address.
 	rspamdCheck := c.rspamdCheck(ctx, recvHdrFor, iprevName, dataFile, msgWriter.Size)
 
+	// The checks above are on the message as it was sent and signed.
+	if n, err := message.HideAuthResults(dataFile, part.BodyOffset, c.hostname, mox.Conf.Static.HostnameDomain); err != nil {
+		xsmtpServerErrorf(errCodes(smtp.C451LocalErr, smtp.SeSys3Other0, err), "removing authentication-results: %v", err)
+	} else if n > 0 {
+		c.log.Info("renamed headers in message that claimed to be authentication-results by us", slog.Int("count", n))
+	}
+
 	// Prepare a message, analyze it against account's junk filter.
 	// The returned analysis has an open account that must be closed by the caller.
 	// We call this for all alias destinations, also when we already delivered to that

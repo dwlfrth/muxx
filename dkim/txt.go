@@ -255,6 +255,9 @@ func ParseRecord(s string) (record *Record, isdkim bool, err error) {
 	case "", "rsa":
 		if len(record.Pubkey) == 0 {
 			// Revoked key, nothing to do.
+		} else if pk, err := x509.ParsePKCS1PublicKey(record.Pubkey); err == nil {
+			// As specified, ../rfc/6376:1479. Nearly all records have the PKIX form.
+			record.PublicKey = pk
 		} else if pk, err := x509.ParsePKIXPublicKey(record.Pubkey); err != nil {
 			xerrorf("%w: %s", errRecordBadPublicKey, err)
 		} else if _, ok := pk.(*rsa.PublicKey); !ok {

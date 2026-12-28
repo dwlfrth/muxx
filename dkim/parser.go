@@ -3,6 +3,7 @@ package dkim
 import (
 	"encoding/base64"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -262,6 +263,8 @@ func (p *parser) xsignedHeaderFields() []string {
 	return l
 }
 
+var qpRegexp = regexp.MustCompile(`=[0-9A-F]{2}`)
+
 func (p *parser) xauid() Identity {
 	// ../rfc/6376:1192
 	// Localpart is optional.
@@ -269,6 +272,11 @@ func (p *parser) xauid() Identity {
 		return Identity{Domain: p.xdomain()}
 	}
 	lp := p.xlocalpart()
+	// ../rfc/6376:1171
+	lp = smtp.Localpart(qpRegexp.ReplaceAllStringFunc(string(lp), func(s string) string {
+		c, _ := strconv.ParseUint(s[1:], 16, 8)
+		return string([]byte{byte(c)})
+	}))
 	p.xtake("@")
 	dom := p.xdomain()
 	return Identity{&lp, dom}

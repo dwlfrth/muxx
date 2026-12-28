@@ -1061,6 +1061,9 @@ export interface DMARCRecord {
 	Version: string  // "v=DMARC1", fixed.
 	Policy: DMARCPolicy  // Required, for "p=".
 	SubdomainPolicy: DMARCPolicy  // Like policy but for subdomains. Optional, for "sp=".
+	NonexistentPolicy: DMARCPolicy  // Like SubdomainPolicy, but for subdomains that do not exist in DNS. Optional, for "np=".
+	PSD: string  // "y" if the domain is a public suffix domain, "n" if it is the organizational domain, "u" (default) if unknown. For "psd=".
+	Testing: boolean  // Policy is being tested and should not be applied. For "t=y".
 	AggregateReportAddresses?: URI[] | null  // Optional, for "rua=". Destination addresses for aggregate reports.
 	FailureReportAddresses?: URI[] | null  // Optional, for "ruf=". Destination addresses for failure reports.
 	ADKIM: Align  // Alignment: "r" (default) for relaxed or "s" for simple. For "adkim=".
@@ -1068,7 +1071,8 @@ export interface DMARCRecord {
 	AggregateReportingInterval: number  // In seconds, default 86400. For "ri="
 	FailureReportingOptions?: string[] | null  // "0" (default), "1", "d", "s". For "fo=".
 	ReportingFormat?: string[] | null  // "afrf" (default). For "rf=".
-	Percentage: number  // Between 0 and 100, default 100. For "pct=". Policy applies randomly to this percentage of messages.
+	Percentage: number  // Between 0 and 100, default 100. For "pct=". Policy applies randomly to this percentage of messages. No longer in RFC 9989.
+	Invalid?: string[] | null  // Parts of the record that are ignored because of a syntax error.
 }
 
 // URI is a destination address for reporting.
@@ -1192,9 +1196,9 @@ export enum AuthResult {
 	AuthAborted = "aborted",
 }
 
-// Policy as used in DMARC DNS record for "p=" or "sp=".
+// Policy as used in DMARC DNS record for "p=", "sp=" or "np=".
 export enum DMARCPolicy {
-	PolicyEmpty = "",  // Only for the optional Record.SubdomainPolicy.
+	PolicyEmpty = "",  // Only for the optional Record.SubdomainPolicy and NonexistentPolicy.
 	PolicyNone = "none",
 	PolicyQuarantine = "quarantine",
 	PolicyReject = "reject",
@@ -1314,7 +1318,7 @@ export const types: TypenameMap = {
 	"DKIMRecord": {"Name":"DKIMRecord","Docs":"","Fields":[{"Name":"Selector","Docs":"","Typewords":["string"]},{"Name":"TXT","Docs":"","Typewords":["string"]},{"Name":"Record","Docs":"","Typewords":["nullable","Record"]}]},
 	"Record": {"Name":"Record","Docs":"","Fields":[{"Name":"Version","Docs":"","Typewords":["string"]},{"Name":"Hashes","Docs":"","Typewords":["[]","string"]},{"Name":"Key","Docs":"","Typewords":["string"]},{"Name":"Notes","Docs":"","Typewords":["string"]},{"Name":"Pubkey","Docs":"","Typewords":["nullable","string"]},{"Name":"Services","Docs":"","Typewords":["[]","string"]},{"Name":"Flags","Docs":"","Typewords":["[]","string"]}]},
 	"DMARCCheckResult": {"Name":"DMARCCheckResult","Docs":"","Fields":[{"Name":"Domain","Docs":"","Typewords":["string"]},{"Name":"TXT","Docs":"","Typewords":["string"]},{"Name":"Record","Docs":"","Typewords":["nullable","DMARCRecord"]},{"Name":"Errors","Docs":"","Typewords":["[]","string"]},{"Name":"Warnings","Docs":"","Typewords":["[]","string"]},{"Name":"Instructions","Docs":"","Typewords":["[]","string"]}]},
-	"DMARCRecord": {"Name":"DMARCRecord","Docs":"","Fields":[{"Name":"Version","Docs":"","Typewords":["string"]},{"Name":"Policy","Docs":"","Typewords":["DMARCPolicy"]},{"Name":"SubdomainPolicy","Docs":"","Typewords":["DMARCPolicy"]},{"Name":"AggregateReportAddresses","Docs":"","Typewords":["[]","URI"]},{"Name":"FailureReportAddresses","Docs":"","Typewords":["[]","URI"]},{"Name":"ADKIM","Docs":"","Typewords":["Align"]},{"Name":"ASPF","Docs":"","Typewords":["Align"]},{"Name":"AggregateReportingInterval","Docs":"","Typewords":["int32"]},{"Name":"FailureReportingOptions","Docs":"","Typewords":["[]","string"]},{"Name":"ReportingFormat","Docs":"","Typewords":["[]","string"]},{"Name":"Percentage","Docs":"","Typewords":["int32"]}]},
+	"DMARCRecord": {"Name":"DMARCRecord","Docs":"","Fields":[{"Name":"Version","Docs":"","Typewords":["string"]},{"Name":"Policy","Docs":"","Typewords":["DMARCPolicy"]},{"Name":"SubdomainPolicy","Docs":"","Typewords":["DMARCPolicy"]},{"Name":"NonexistentPolicy","Docs":"","Typewords":["DMARCPolicy"]},{"Name":"PSD","Docs":"","Typewords":["string"]},{"Name":"Testing","Docs":"","Typewords":["bool"]},{"Name":"AggregateReportAddresses","Docs":"","Typewords":["[]","URI"]},{"Name":"FailureReportAddresses","Docs":"","Typewords":["[]","URI"]},{"Name":"ADKIM","Docs":"","Typewords":["Align"]},{"Name":"ASPF","Docs":"","Typewords":["Align"]},{"Name":"AggregateReportingInterval","Docs":"","Typewords":["int32"]},{"Name":"FailureReportingOptions","Docs":"","Typewords":["[]","string"]},{"Name":"ReportingFormat","Docs":"","Typewords":["[]","string"]},{"Name":"Percentage","Docs":"","Typewords":["int32"]},{"Name":"Invalid","Docs":"","Typewords":["[]","string"]}]},
 	"URI": {"Name":"URI","Docs":"","Fields":[{"Name":"Address","Docs":"","Typewords":["string"]},{"Name":"MaxSize","Docs":"","Typewords":["uint64"]},{"Name":"Unit","Docs":"","Typewords":["string"]}]},
 	"TLSRPTCheckResult": {"Name":"TLSRPTCheckResult","Docs":"","Fields":[{"Name":"TXT","Docs":"","Typewords":["string"]},{"Name":"Record","Docs":"","Typewords":["nullable","TLSRPTRecord"]},{"Name":"Errors","Docs":"","Typewords":["[]","string"]},{"Name":"Warnings","Docs":"","Typewords":["[]","string"]},{"Name":"Instructions","Docs":"","Typewords":["[]","string"]}]},
 	"MTASTSCheckResult": {"Name":"MTASTSCheckResult","Docs":"","Fields":[{"Name":"TXT","Docs":"","Typewords":["string"]},{"Name":"Record","Docs":"","Typewords":["nullable","MTASTSRecord"]},{"Name":"PolicyText","Docs":"","Typewords":["string"]},{"Name":"Policy","Docs":"","Typewords":["nullable","Policy"]},{"Name":"Errors","Docs":"","Typewords":["[]","string"]},{"Name":"Warnings","Docs":"","Typewords":["[]","string"]},{"Name":"Instructions","Docs":"","Typewords":["[]","string"]}]},
