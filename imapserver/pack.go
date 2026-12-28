@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"mime"
+	"net/url"
 	"strings"
 
 	"github.com/dwlfrth/muxx/mlog"
@@ -129,9 +131,54 @@ func (t readerSizeSyncliteral) xwriteTo(c *conn, xw io.Writer) {
 	}
 }
 
+// header text, e.g. a subject. Without UTF-8 enabled, clients expect non-ASCII text
+// as in the message, as encoded-words. ../rfc/3501:905 ../rfc/2047
+type headerText string
+
+func (t headerText) pack(c *conn) string {
+	if !c.utf8strings() {
+		return string0(mime.QEncoding.Encode("utf-8", string(t))).pack(c)
+	}
+	return string0(t).pack(c)
+}
+
+func (t headerText) xwriteTo(c *conn, xw io.Writer) {
+	xw.Write([]byte(t.pack(c)))
+}
+
+// name and value of a MIME parameter. Without UTF-8 enabled, a value with
+// non-ASCII text is encoded as in a message. ../rfc/3501:905 ../rfc/2231:353
+type mimeParam struct {
+	name, value string
+}
+
+func (t mimeParam) pack(c *conn) string {
+	isASCII := !strings.ContainsFunc(t.value, func(r rune) bool { return r > 0x7f })
+	if !isASCII && !c.utf8strings() {
+		t.name += "*"
+		t.value = "utf-8''" + strings.ReplaceAll(url.QueryEscape(t.value), "+", "%20")
+	}
+	return string0(t.name).pack(c) + " " + string0(t.value).pack(c)
+}
+
+func (t mimeParam) xwriteTo(c *conn, xw io.Writer) {
+	xw.Write([]byte(t.pack(c)))
+}
+
 // data from reader without known size.
 type readerSyncliteral struct {
-	r io.Reader
+	r      io.Reader
+	binary bool // Data with a NUL byte is sent as literal8. ../rfc/9051:5900 ../rfc/3516:153
+}
+
+// nulDetector is set when a NUL byte is written to it.
+type nulDetector bool
+
+func (d *nulDetector) Write(buf []byte) (int, error) {
+	if bytes.IndexByte(buf, 0) >= 0 {
+		*d = true
+	}
+	return len(buf), nil
 }
 
 func (t readerSyncliteral) pack(c *conn) string {
@@ -139,28 +186,30 @@ func (t readerSyncliteral) pack(c *conn) string {
 	if err != nil {
 		panic(err)
 	}
-	return fmt.Sprintf("{%d}\r\n", len(buf)) + string(buf)
+	return readerSizeSyncliteral{bytes.NewReader(buf), int64(len(buf)), t.binary && bytes.IndexByte(buf, 0) >= 0}.pack(c)
 }
 
 func (t readerSyncliteral) xwriteTo(c *conn, xw io.Writer) {
 	// We need the size before the data. A large part, up to the whole message, goes
 	// through a file, a few connections fetching them could use all memory.
 	var buf bytes.Buffer
-	size, err := io.Copy(&buf, io.LimitReader(t.r, readerSyncliteralMemory))
+	var nul nulDetector
+	tr := io.TeeReader(t.r, &nul)
+	size, err := io.Copy(&buf, io.LimitReader(tr, readerSyncliteralMemory))
 	xcheckf(err, "reading data")
 	r := io.Reader(&buf)
 	if size == readerSyncliteralMemory {
 		f, err := store.CreateMessageTemp(c.log, "imap-fetch")
 		xcheckf(err, "creating temp file")
 		defer store.CloseRemoveTempFile(c.log, f, "temporary file for fetch")
-		n, err := io.Copy(f, t.r)
+		n, err := io.Copy(f, tr)
 		xcheckf(err, "writing data to temp file")
 		_, err = f.Seek(0, io.SeekStart)
 		xcheckf(err, "seek temp file")
 		size += n
 		r = io.MultiReader(&buf, f)
 	}
-	readerSizeSyncliteral{r, size, false}.xwriteTo(c, xw)
+	readerSizeSyncliteral{r, size, t.binary && bool(nul)}.xwriteTo(c, xw)
 }
 
 // How much data of unknown size is kept in memory. Changed during tests.

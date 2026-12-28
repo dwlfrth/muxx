@@ -907,7 +907,7 @@ func (p *parser) xdate() time.Time {
 	p.xtake("-")
 	year := xint(p, p.xtaken(4))
 	if dquote {
-		p.take(`"`)
+		p.xtake(`"`)
 	}
 	return time.Date(year, mon, day, 0, 0, 0, 0, time.UTC)
 }

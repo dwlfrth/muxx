@@ -159,14 +159,19 @@ func (c *conn) cmdList(tag, cmd string, p *parser) {
 
 			qs := bstore.QueryTx[store.Subscription](tx)
 			err = qs.ForEach(func(sub store.Subscription) error {
-				info, ok := names[sub.Name]
-				info.subscribed = true
-				names[sub.Name] = info
+				mbinfo, ok := names[sub.Name]
+				mbinfo.subscribed = true
+				names[sub.Name] = mbinfo
 				if !ok {
 					nameList = append(nameList, sub.Name)
 				}
 				for p := mox.ParentMailboxName(sub.Name); p != ""; p = mox.ParentMailboxName(p) {
 					hasSubscribedChild[p] = true
+					// The parent may not exist as mailbox. ../rfc/9051:3001
+					if _, ok := names[p]; !ok && listRecursive {
+						names[p] = info{}
+						nameList = append(nameList, p)
+					}
 				}
 				return nil
 			})
@@ -187,12 +192,12 @@ func (c *conn) cmdList(tag, cmd string, p *parser) {
 				}
 				if listSubscribed && info.subscribed {
 					flags = append(flags, bare(`\Subscribed`))
-					if info.mailbox == nil {
-						flags = append(flags, bare(`\NonExistent`))
-					}
 				}
 				if (info.mailbox == nil || listSubscribed) && flags == nil && extended == nil {
 					continue
+				}
+				if info.mailbox == nil {
+					flags = append(flags, bare(`\NonExistent`))
 				}
 
 				if retChildren {

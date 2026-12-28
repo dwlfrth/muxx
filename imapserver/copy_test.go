@@ -122,7 +122,8 @@ func testCopy(t *testing.T, uidonly bool) {
 		tc2.untaggedFetch(2, 2, imapclient.FetchFlags(nil)),
 	)
 
-	tc.transactf("no", "uid copy 1,2 Trash") // No match.
+	tc.transactf("ok", "uid copy 1,2 Trash") // No match, not an error.
+	tc.xcode(nil)
 	tc.transactf("ok", "uid copy 4,3 Trash")
 	tc.xcode(mustParseCode("COPYUID 1 3:4 3:4"))
 	tc2.transactf("ok", "noop")

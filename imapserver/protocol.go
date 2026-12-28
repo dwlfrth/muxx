@@ -40,19 +40,19 @@ func (ss numSet) containsSeq(seq msgseq, uids []store.UID, searchResult []store.
 // containsSeqCount returns whether seq is contained in ss, which must not be a
 // searchResult, assuming the message count.
 func (ss numSet) containsSeqCount(seq msgseq, msgCount uint32) bool {
-	if msgCount == 0 {
+	if uint32(seq) > msgCount {
 		return false
 	}
 	for _, r := range ss.ranges {
 		first := r.first.number
-		if r.first.star || first > msgCount {
+		if r.first.star {
 			first = msgCount
 		}
 
 		last := first
 		if r.last != nil {
 			last = r.last.number
-			if r.last.star || last > msgCount {
+			if r.last.star {
 				last = msgCount
 			}
 		}

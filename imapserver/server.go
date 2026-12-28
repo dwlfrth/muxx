@@ -1382,7 +1382,21 @@ func xmailboxPatternMatcher(ref string, patterns []string) matchStringer {
 	rs := "^(" + strings.Join(subs, "|") + ")$"
 	re, err := regexp.Compile(rs)
 	xcheckf(err, "compiling regexp for mailbox patterns")
-	return re
+	return inboxMatcher{re}
+}
+
+// inboxMatcher also matches Inbox, and mailboxes below it, for patterns that match
+// the name INBOX, e.g. "INB*". ../rfc/9051:2418 ../rfc/3501:2338
+type inboxMatcher struct {
+	*regexp.Regexp
+}
+
+func (m inboxMatcher) MatchString(s string) bool {
+	if m.Regexp.MatchString(s) {
+		return true
+	}
+	first, _, _ := strings.Cut(s, "/")
+	return first == "Inbox" && m.Regexp.MatchString("INBOX"+s[len("Inbox"):])
 }
 
 func (c *conn) sequence(uid store.UID) msgseq {
@@ -2958,7 +2972,12 @@ func (c *conn) cmdSelectExamine(isselect bool, tag, cmd string, p *parser) {
 				flags = " " + strings.Join(mb.Keywords, " ")
 			}
 			c.xbwritelinef(`* FLAGS (\Seen \Answered \Flagged \Deleted \Draft $Forwarded $Junk $NotJunk $Phishing $MDNSent%s)`, flags)
-			c.xbwritelinef(`* OK [PERMANENTFLAGS (\Seen \Answered \Flagged \Deleted \Draft $Forwarded $Junk $NotJunk $Phishing $MDNSent \*)] x`)
+			if isselect {
+				c.xbwritelinef(`* OK [PERMANENTFLAGS (\Seen \Answered \Flagged \Deleted \Draft $Forwarded $Junk $NotJunk $Phishing $MDNSent \*)] x`)
+			} else {
+				// ../rfc/9051:1897 ../rfc/3501:1884
+				c.xbwritelinef(`* OK [PERMANENTFLAGS ()] x`)
+			}
 			if !c.enabled[capIMAP4rev2] {
 				c.xbwritelinef(`* 0 RECENT`)
 			}
@@ -3200,7 +3219,7 @@ func (c *conn) cmdCreate(tag, cmd string, p *parser) {
 			_, changes, created, exists, err = c.account.MailboxCreate(tx, name, specialUse)
 			if exists {
 				// ../rfc/9051:1914
-				xuserErrorf("mailbox already exists")
+				xusercodeErrorf("ALREADYEXISTS", "mailbox already exists")
 			}
 			xcheckf(err, "creating mailbox")
 		})
@@ -3485,22 +3504,12 @@ func (c *conn) cmdLsub(tag, cmd string, p *parser) {
 
 		}
 
-		// ../rfc/3501:2394
-		if !ispercent {
-			return
-		}
-		qmb := bstore.QueryTx[store.Mailbox](tx)
-		qmb.FilterEqual("Expunged", false)
-		qmb.SortAsc("Name")
-		err = qmb.ForEach(func(mb store.Mailbox) error {
-			if have[mb.Name] || !subscribedKids[mb.Name] || !re.MatchString(mb.Name) {
-				return nil
+		// Also for parents that don't exist as mailbox. ../rfc/3501:2394
+		for _, name := range slices.Sorted(maps.Keys(subscribedKids)) {
+			if !have[name] && re.MatchString(name) {
+				lines = append(lines, fmt.Sprintf(`* LSUB (\NoSelect) "/" %s`, mailboxt(name).pack(c)))
 			}
-			line := fmt.Sprintf(`* LSUB (\NoSelect) "/" %s`, mailboxt(mb.Name).pack(c))
-			lines = append(lines, line)
-			return nil
-		})
-		xcheckf(err, "querying mailboxes")
+		}
 	})
 
 	// Response syntax: ../rfc/3501:4833 ../rfc/3501:4837
@@ -3593,12 +3602,20 @@ func (c *conn) xstatusLine(tx *bstore.Tx, mb store.Mailbox, attrs []string) stri
 		case "DELETED-STORAGE":
 			// ../rfc/9208:394
 			// How much storage space could be reclaimed by expunging messages with the
-			// \Deleted flag. We could keep track of this number and return it efficiently.
-			// Calculating it each time can be slow, and we don't know if clients request it.
-			// Clients are not likely to set the deleted flag without immediately expunging
-			// nowadays. Let's wait for something to need it to go through the trouble, and
-			// always return 0 for now.
-			status = append(status, A, "0")
+			// \Deleted flag, in units of 1024 bytes like the quota.
+			var size int64
+			if mb.Deleted > 0 {
+				q := bstore.QueryTx[store.Message](tx)
+				q.FilterNonzero(store.Message{MailboxID: mb.ID})
+				q.FilterEqual("Expunged", false)
+				q.FilterEqual("Deleted", true)
+				err := q.ForEach(func(m store.Message) error {
+					size += m.Size
+					return nil
+				})
+				xcheckf(err, "getting size of messages marked as deleted")
+			}
+			status = append(status, A, fmt.Sprintf("%d", (size+1024-1)/1024))
 		default:
 			xsyntaxErrorf("unknown attribute %q", a)
 		}
@@ -3997,7 +4014,7 @@ func (c *conn) cmdGetquotaroot(tag, cmd string, p *parser) {
 
 	// We only have one per account quota, we name it "" like the examples in the RFC.
 	// Response syntax: ../rfc/9208:668 ../rfc/2087:242
-	c.xbwritelinef(`* QUOTAROOT %s ""`, astring(name).pack(c))
+	c.xbwritelinef(`* QUOTAROOT %s ""`, mailboxt(name).pack(c))
 
 	c.xwriteQuota()
 	c.ok(tag, cmd)
@@ -4333,7 +4350,7 @@ func (c *conn) cmdxCopy(isUID bool, tag, cmd string, p *parser) {
 			uids = c.gatherCopyMoveUIDs(tx, isUID, nums)
 
 			if len(uids) == 0 {
-				xuserErrorf("no matching messages to copy")
+				return
 			}
 
 			nkeywords = len(mbDst.Keywords)
@@ -4361,7 +4378,7 @@ func (c *conn) cmdxCopy(isUID bool, tag, cmd string, p *parser) {
 			xcheckf(err, "fetching messages")
 
 			if len(xmsgs) != len(uids) {
-				xserverErrorf("uid and message mismatch")
+				xusercodeErrorf("EXPUNGEISSUED", "message removed by another session")
 			}
 
 			// See if quota allows copy.
@@ -4497,6 +4514,12 @@ func (c *conn) cmdxCopy(isUID bool, tag, cmd string, p *parser) {
 		}
 	})
 
+	// UIDs that don't exist are not an error. ../rfc/9051:4770 ../rfc/3501:3350
+	if len(uids) == 0 {
+		c.ok(tag, cmd)
+		return
+	}
+
 	// ../rfc/9051:6881 ../rfc/4315:183
 	c.xwriteresultf("%s OK [COPYUID %d %s %s] copied", tag, mbDst.UIDValidity, compactUIDSet(uids).String(), compactUIDSet(newUIDs).String())
 }
@@ -4550,7 +4573,7 @@ func (c *conn) cmdxMove(isUID bool, tag, cmd string, p *parser) {
 			uids = c.gatherCopyMoveUIDs(tx, isUID, nums)
 
 			if len(uids) == 0 {
-				xuserErrorf("no matching messages to move")
+				return
 			}
 
 			uidFirst = mbDst.UIDNext
@@ -4568,7 +4591,7 @@ func (c *conn) cmdxMove(isUID bool, tag, cmd string, p *parser) {
 			l, err := q.List()
 			xcheckf(err, "listing messages to move")
 			if len(l) != len(uids) {
-				xserverErrorf("found %d messages to move, expected %d", len(l), len(uids))
+				xusercodeErrorf("EXPUNGEISSUED", "message removed by another session")
 			}
 
 			cleanupIDs, changes, rspamdLearns, err = c.account.MessageMove(context.TODO(), c.log, tx, modseq, &mbDst, false, l)
@@ -4580,6 +4603,12 @@ func (c *conn) cmdxMove(isUID bool, tag, cmd string, p *parser) {
 
 		c.broadcast(changes)
 	})
+
+	// UIDs that don't exist are not an error. ../rfc/9051:4770
+	if len(uids) == 0 {
+		c.ok(tag, cmd)
+		return
+	}
 
 	// ../rfc/9051:4708 ../rfc/6851:254
 	// ../rfc/9051:4713

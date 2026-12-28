@@ -634,6 +634,15 @@ func parseHeader(r io.Reader) (textproto.MIMEHeader, error) {
 
 var wordDecoder = mime.WordDecoder{CharsetReader: charsetReader}
 
+// DecodeHeader returns the header value s with its encoded-words decoded, or s
+// itself if that fails, e.g. for an unknown character set.
+func DecodeHeader(s string) string {
+	if d, err := wordDecoder.DecodeHeader(s); err == nil {
+		return d
+	}
+	return s
+}
+
 func parseEnvelope(log mlog.Log, h mail.Header) (*Envelope, error) {
 	date, _ := h.Date()
 
@@ -648,10 +657,7 @@ func parseEnvelope(log mlog.Log, h mail.Header) (*Envelope, error) {
 		date = time.Unix(date.Unix(), 0).UTC()
 	}
 
-	subject := h.Get("Subject")
-	if s, err := wordDecoder.DecodeHeader(subject); err == nil {
-		subject = s
-	}
+	subject := DecodeHeader(h.Get("Subject"))
 
 	env := &Envelope{
 		date,
