@@ -263,7 +263,7 @@ func processDeliveries(qlog mlog.Log, m0 *Msg, msgs []*Msg, remoteAddr string, r
 
 		err := submiterr
 		if err == nil && len(rcptErrs) > i {
-			if rcptErrs[i].Code != smtp.C250Completed {
+			if rcptErrs[i].Err != nil {
 				err = smtpclient.Error(rcptErrs[i])
 			}
 		}

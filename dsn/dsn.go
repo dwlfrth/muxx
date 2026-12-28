@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"mime/quotedprintable"
 	"net/textproto"
 	"strings"
 	"time"
@@ -128,6 +129,22 @@ type Recipient struct {
 	Header textproto.MIMEHeader
 }
 
+// maxLine is the maximum length of a line in a message, without crlf. ../rfc/5322:363
+const maxLine = 998
+
+func longLines(s string) bool {
+	for line := range strings.SplitSeq(s, "\n") {
+		if len(strings.TrimSuffix(line, "\r")) > maxLine {
+			return true
+		}
+	}
+	return false
+}
+
+func isASCII(s string) bool {
+	return !strings.ContainsFunc(s, func(c rune) bool { return c > 0x7f })
+}
+
 // Compose returns a DSN message.
 //
 // smtputf8 indicates whether the remote MTA that is receiving the DSN
@@ -181,7 +198,19 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 
 	// First part, human-readable message.
 	msgHdr := textproto.MIMEHeader{}
-	if smtputf8 || strings.ContainsFunc(m.TextBody, func(c rune) bool { return c > 0x7f }) {
+	textBody := strings.ReplaceAll(m.TextBody, "\n", "\r\n")
+	if longLines(textBody) {
+		var sb strings.Builder
+		w := quotedprintable.NewWriter(&sb)
+		if _, err := w.Write([]byte(textBody)); err != nil {
+			return nil, err
+		} else if err := w.Close(); err != nil {
+			return nil, err
+		}
+		textBody = sb.String()
+		msgHdr.Set("Content-Type", "text/plain; charset=utf-8")
+		msgHdr.Set("Content-Transfer-Encoding", "quoted-printable")
+	} else if smtputf8 || !isASCII(textBody) {
 		msgHdr.Set("Content-Type", "text/plain; charset=utf-8")
 		msgHdr.Set("Content-Transfer-Encoding", "8BIT")
 	} else {
@@ -192,7 +221,7 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := msgp.Write([]byte(strings.ReplaceAll(m.TextBody, "\n", "\r\n"))); err != nil {
+	if _, err := msgp.Write([]byte(textBody)); err != nil {
 		return nil, err
 	}
 
@@ -226,7 +255,26 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 			}
 			return c
 		}, v)
-		fmt.Fprintf(statusp, "%s: %s\r\n", k, v)
+		s := k + ": " + v
+		if len(s) > maxLine {
+			// Fold, the text can have a full multi-line SMTP response. ../rfc/5322:363
+			var sb strings.Builder
+			n := 0
+			for i, w := range strings.Split(s, " ") {
+				if i > 0 && n+1+len(w) > 76 && w != "" {
+					sb.WriteString("\r\n")
+					n = 0
+				}
+				if i > 0 {
+					sb.WriteString(" ")
+				}
+				w = w[:min(len(w), maxLine-1)] // A remote server's text without spaces.
+				sb.WriteString(w)
+				n += 1 + len(w)
+			}
+			s = sb.String()
+		}
+		fmt.Fprintf(statusp, "%s\r\n", s)
 	}
 
 	// Per-message fields first. ../rfc/3464:575
@@ -282,7 +330,7 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 		}
 		statusLine := st
 		if r.StatusComment != "" {
-			statusLine += " (" + r.StatusComment + ")"
+			statusLine += " (" + strings.NewReplacer(`\`, `\\`, `(`, `\(`, `)`, `\)`).Replace(r.StatusComment) + ")" // ../rfc/5322:567
 		}
 		status("Status", statusLine) // ../rfc/3464:975
 		if !r.RemoteMTA.IsZero() {
@@ -322,6 +370,9 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 		}
 		// Else, this is a whole message. We still only include the headers. todo: include the whole body.
 
+		// Headers of incoming messages can have any bytes, and long lines.
+		encode := !smtputf8 && (m.SMTPUTF8 || !isASCII(string(headers)) || longLines(string(headers)))
+
 		origHdr := textproto.MIMEHeader{}
 		if smtputf8 {
 			// ../rfc/6533:431
@@ -330,7 +381,7 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 			origHdr.Set("Content-Transfer-Encoding", "8BIT")
 		} else {
 			// ../rfc/3462:175
-			if m.SMTPUTF8 {
+			if encode {
 				// ../rfc/6533:480
 				origHdr.Set("Content-Type", "text/rfc822-headers; charset=utf-8")
 				origHdr.Set("Content-Transfer-Encoding", "BASE64")
@@ -344,7 +395,7 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 			return nil, err
 		}
 
-		if !smtputf8 && m.SMTPUTF8 {
+		if encode {
 			data := base64.StdEncoding.EncodeToString(headers)
 			for len(data) > 0 {
 				line := data

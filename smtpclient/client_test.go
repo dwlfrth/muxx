@@ -1224,3 +1224,67 @@ func TestForgetAfterSTARTTLS(t *testing.T) {
 		}
 	})
 }
+
+// Only the first digit of a reply decides, 552 for a recipient is temporary, and
+// the response to the message data has its own, longer, deadline.
+// ../rfc/5321:3042 ../rfc/5321:3576 ../rfc/5321:3656
+func TestReplyCodes(t *testing.T) {
+	defer func(d time.Duration) { readTimeout = d }(readTimeout)
+	readTimeout = 200 * time.Millisecond
+
+	test := func(pipelining bool, rcptResp string, check func(err error) error) {
+		t.Helper()
+		run(t, func(s xserver) {
+			s.writeline("220 mox.example")
+			s.readline("EHLO")
+			if pipelining {
+				s.writeline("250-mox.example")
+				s.writeline("250 PIPELINING")
+			} else {
+				s.writeline("250 mox.example")
+			}
+			s.readline("MAIL FROM:")
+			s.writeline("250 ok")
+			s.readline("RCPT TO:")
+			s.writeline(rcptResp)
+			if rcptResp[0] != '2' {
+				if pipelining {
+					s.readline("DATA")
+					s.writeline("503 no recipients")
+				}
+				return
+			}
+			s.readline("DATA")
+			s.writeline("354 go")
+			s.readline(".")
+			time.Sleep(3 * readTimeout) // Scanning the message.
+			s.writeline("259 ok")
+		}, func(conn net.Conn) {
+			c, err := New(context.Background(), mlog.New("smtpclient", nil).Logger, conn, TLSSkip, false, localhost, zerohost, Opts{})
+			if err != nil {
+				panic(err)
+			}
+			err = c.Deliver(context.Background(), "postmaster@other.example", "mjl@mox.example", 0, strings.NewReader(""), false, false, false)
+			if err := check(err); err != nil {
+				panic(err)
+			}
+		})
+	}
+	for _, pipelining := range []bool{false, true} {
+		test(pipelining, "251 will forward", func(err error) error { return err })
+		test(pipelining, "552 too many", func(err error) error {
+			var cerr Error
+			if !errors.As(err, &cerr) || cerr.Permanent || cerr.Code != 552 {
+				return fmt.Errorf("got err %v, expected temporary error", err)
+			}
+			return nil
+		})
+		test(pipelining, "559 no", func(err error) error {
+			var cerr Error
+			if !errors.As(err, &cerr) || !cerr.Permanent {
+				return fmt.Errorf("got err %v, expected permanent error", err)
+			}
+			return nil
+		})
+	}
+}

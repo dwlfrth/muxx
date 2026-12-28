@@ -128,10 +128,11 @@ type Client struct {
 	tw                      *moxio.TraceWriter
 	log                     mlog.Log
 	lastlog                 atomic.Int64 // Unix nanoseconds of the last log line, for delta timestamps. Atomic: a pipelined delivery logs from its reader and writer.
-	cmds                    []string     // Last or active command, for generating errors and metrics.
-	cmdStart                time.Time    // Start of command.
-	tls                     bool         // Whether connection is TLS protected.
-	firstReadAfterHandshake bool         // To detect TLS alert error from remote just after handshake.
+	readTimeout             time.Duration
+	cmds                    []string  // Last or active command, for generating errors and metrics.
+	cmdStart                time.Time // Start of command.
+	tls                     bool      // Whether connection is TLS protected.
+	firstReadAfterHandshake bool      // To detect TLS alert error from remote just after handshake.
 
 	botched  bool // If set, protocol is out of sync and no further commands can be sent.
 	needRset bool // If set, a new delivery requires an RSET command.
@@ -296,6 +297,7 @@ func New(ctx context.Context, elog *slog.Logger, conn net.Conn, tlsMode TLSMode,
 		daneMoreHostnames:     opts.DANEMoreHostnames,
 		daneVerifiedRecord:    opts.DANEVerifiedRecord,
 		clientCert:            opts.ClientCert,
+		readTimeout:           readTimeout,
 		cmds:                  []string{"(none)"},
 		recipientDomainResult: ensureResult(opts.RecipientDomainResult),
 		hostResult:            ensureResult(opts.HostResult),
@@ -504,8 +506,13 @@ func (c *Client) xerrorf(permanent bool, code int, secode, firstLine string, mor
 	panic(c.errorf(permanent, code, secode, firstLine, moreLines, format, args...))
 }
 
-// writeTimeout is the deadline for each write, a variable for tests.
-var writeTimeout = 30 * time.Second
+// Deadlines for each write, for reading each line, and for reading the response to
+// the message data. Variables for tests.
+var (
+	writeTimeout = 30 * time.Second
+	readTimeout  = 30 * time.Second
+	dataTimeout  = 10 * time.Minute
+)
 
 // timeoutWriter passes each Write on to conn after setting a write deadline on conn based on
 // timeout.
@@ -527,7 +534,7 @@ var bufs = moxio.NewBufpool(8, 2*1024)
 
 func (c *Client) readline() (string, error) {
 	// todo: could have per-operation timeouts. and rfc suggests higher minimum timeouts. ../rfc/5321:3610
-	if err := c.conn.SetReadDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	if err := c.conn.SetReadDeadline(time.Now().Add(c.readTimeout)); err != nil {
 		c.log.Errorx("setting read deadline", err)
 	}
 
@@ -786,7 +793,7 @@ func (c *Client) hello(ctx context.Context, tlsMode TLSMode, ehloHostname dns.Do
 			c.cmdStart = time.Now()
 			c.xwritelinef("HELO %s", ehloHostname.ASCII)
 			code, _, _, firstLine, _, _ = c.xreadecode(false)
-			if code != smtp.C250Completed {
+			if code/100 != 2 {
 				c.xerrorf(code/100 == 5, code, "", firstLine, moreLines, "%w: expected 250 to HELO, got %d", ErrStatus, code)
 			}
 			return
@@ -1164,6 +1171,12 @@ func (c *Client) Deliver(ctx context.Context, mailFrom string, rcptTo string, ms
 	return err
 }
 
+// rcptPermanent returns whether code in response to RCPT TO is a permanent error.
+// For historic reasons, 552 is temporary. ../rfc/5321:3576
+func rcptPermanent(code int) bool {
+	return code/100 == 5 && code != smtp.C552MailboxFull
+}
+
 // ErrNoRecipients is returned for a transaction with multiple recipients that were
 // all refused.
 var ErrNoRecipients = errors.New("no recipients accepted in transaction")
@@ -1307,10 +1320,8 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 		nok := 0
 		for i := range rcptTo {
 			code, secode, firstLine, moreLines, err := c.read()
-			// 552 should be treated as temporary historically, ../rfc/5321:3576
-			permanent := code/100 == 5 && code != smtp.C552MailboxFull
-			rcptResps[i] = Response{permanent, code, secode, "rcptto", firstLine, moreLines, err}
-			if code == smtp.C250Completed {
+			rcptResps[i] = Response{rcptPermanent(code), code, secode, "rcptto", firstLine, moreLines, err}
+			if code/100 == 2 {
 				nok++
 			} else if err == nil {
 				rcptResps[i].Err = fmt.Errorf("%w: got %d, expected 2xx", ErrStatus, code)
@@ -1325,7 +1336,7 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 
 		// If MAIL FROM failed, it's an error for the entire transaction. We may have been
 		// blocked.
-		if mfcode != smtp.C250Completed {
+		if mfcode/100 != 2 {
 			if writeerr != nil || dataerr != nil {
 				c.botched = true
 			}
@@ -1385,7 +1396,7 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 		c.cmdStart = time.Now()
 		c.xwriteline(lineMailFrom)
 		code, secode, firstLine, moreLines := c.xread()
-		if code != smtp.C250Completed {
+		if code/100 != 2 {
 			c.xerrorf(code/100 == 5, code, secode, firstLine, moreLines, "%w: got %d, expected 2xx", ErrStatus, code)
 		}
 
@@ -1405,12 +1416,12 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 				break
 			}
 			var err error
-			if code == smtp.C250Completed {
+			if code/100 == 2 {
 				nok++
 			} else {
 				err = fmt.Errorf("%w: got %d, expected 2xx", ErrStatus, code)
 			}
-			rcptResps[i] = Response{code/100 == 5, code, secode, "rcptto", firstLine, moreLines, err}
+			rcptResps[i] = Response{rcptPermanent(code), code, secode, "rcptto", firstLine, moreLines, err}
 		}
 
 		if nok == 0 {
@@ -1438,8 +1449,12 @@ func (c *Client) DeliverMultiple(ctx context.Context, mailFrom string, rcptTo []
 	}
 	c.xflush()
 	c.xtrace(mlog.LevelTrace) // Restore.
+	// The server may be scanning the message. If we stop waiting while it accepts the
+	// message, a next attempt delivers another copy. ../rfc/5321:3656
+	c.readTimeout = dataTimeout
 	code, secode, firstLine, moreLines := c.xread()
-	if code != smtp.C250Completed {
+	c.readTimeout = readTimeout
+	if code/100 != 2 {
 		c.xerrorf(code/100 == 5, code, secode, firstLine, moreLines, "%w: got %d, expected 2xx", ErrStatus, code)
 	}
 
@@ -1463,7 +1478,7 @@ func (c *Client) Reset() (rerr error) {
 	c.cmdStart = time.Now()
 	c.xwriteline("RSET")
 	code, secode, firstLine, moreLines := c.xread()
-	if code != smtp.C250Completed {
+	if code/100 != 2 {
 		c.xerrorf(code/100 == 5, code, secode, firstLine, moreLines, "%w: got %d, expected 2xx", ErrStatus, code)
 	}
 	c.needRset = false

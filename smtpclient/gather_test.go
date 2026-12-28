@@ -122,7 +122,7 @@ func TestGatherDestinations(t *testing.T) {
 		test(ipdomain("danglingcname.example"), hostprefs(-1, "absent.example"), domain("absent.example"), false, authic, authic, nil)
 		test(ipdomain("cnamelimit1.example"), nil, zerodom, true, authic, authic, errCNAMELimit)
 		test(ipdomain("cnameloop.example"), nil, zerodom, true, authic, authic, errCNAMELoop)
-		test(ipdomain("nullmx.example"), nil, zerodom, true, authic, authic, errNoMail)
+		test(ipdomain("nullmx.example"), nil, zerodom, true, authic, authic, ErrNoMail)
 		test(ipdomain("temperror-mx.example"), nil, zerodom, false, authic, authic, errDNS)
 		test(ipdomain("temperror-cname.example"), nil, zerodom, false, authic, authic, errDNS)
 	}

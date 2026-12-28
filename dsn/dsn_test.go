@@ -242,3 +242,48 @@ func TestRemoteText(t *testing.T) {
 	tcompare(t, pm.Recipients[0].DiagnosticCodeSMTP, "550 refus?  Final-Log-ID: injected")
 	tcompare(t, pm.Recipients[0].FinalLogID, "")
 }
+
+// Lines may have at most 998 bytes, comments have their parentheses escaped, and
+// headers with 8-bit bytes are not sent as 7bit. ../rfc/5322:363
+func TestLongLines(t *testing.T) {
+	long := "550 (" + strings.Repeat("word ", 500) + strings.Repeat("x", 2000)
+	m := Message{
+		From:         smtp.Path{Localpart: "postmaster", IPDomain: xparseIPDomain("mox.example")},
+		To:           smtp.Path{Localpart: "mjl", IPDomain: xparseIPDomain("remote.example")},
+		Subject:      "dsn",
+		MessageID:    "test@localhost",
+		TextBody:     long + "\n",
+		ReportingMTA: "mox.example",
+		ArrivalDate:  time.Now(),
+		Recipients: []Recipient{{
+			FinalRecipient:     smtp.Path{Localpart: "mjl", IPDomain: xparseIPDomain("remote.example")},
+			Action:             Failed,
+			Status:             "5.0.0",
+			StatusComment:      "a) (b",
+			DiagnosticCodeSMTP: long,
+		}},
+		Original: []byte("Subject: caf\xe9\r\nX: " + long + "\r\n\r\n"),
+	}
+	buf, err := m.Compose(false)
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	if longLines(string(buf)) || !isASCII(string(buf)) {
+		t.Fatalf("message has long lines or 8-bit bytes")
+	}
+	pm, p := tparseMessage(t, buf, 3)
+	tcheckType(t, &p.Parts[0], "text", "plain", "quoted-printable")
+	tcheckType(t, &p.Parts[2], "text", "rfc822-headers", "base64")
+	orig, err := io.ReadAll(p.Parts[2].Reader())
+	if err != nil {
+		t.Fatalf("read headers: %v", err)
+	}
+	tcompare(t, string(orig)+"\r\n", string(m.Original))
+	text, err := io.ReadAll(p.Parts[0].Reader())
+	if err != nil {
+		t.Fatalf("read text: %v", err)
+	}
+	tcompare(t, strings.TrimSpace(string(text)), strings.TrimSpace(long))
+	tcompare(t, pm.Recipients[0].StatusComment, "a) (b")
+	tcompare(t, pm.Recipients[0].DiagnosticCodeSMTP, long[:len(long)-2000+maxLine-1])
+}

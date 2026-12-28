@@ -158,7 +158,11 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			recipientDomainResult.Summary.TotalFailureSessionCount++
 		}
 		if permanent {
-			err = smtpclient.Error{Permanent: true, Err: err}
+			cerr := smtpclient.Error{Permanent: true, Err: err}
+			if errors.Is(err, smtpclient.ErrNoMail) {
+				cerr.Secode = smtp.SeAddr1NullMX // ../rfc/7505:237
+			}
+			err = cerr
 		}
 		failMsgs(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
 		return
@@ -296,7 +300,9 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 				if cerr.Secode == smtp.SePol7MissingReqTLS30 {
 					nmissingRequireTLS++
 				}
-				if cerr.Permanent {
+				// A server that refuses all connections, e.g. with 521, says nothing about the
+				// other MX hosts. ../rfc/7504:179
+				if cerr.Permanent && cerr.Command != "(greeting)" {
 					break
 				}
 			}
@@ -738,7 +744,7 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 
 		resps, err := sc.DeliverMultiple(ctx, mailFrom, rcpts, size, msg, req8bit, smtputf8, requireTLS)
 		for i, r := range resps {
-			if r.Code != smtp.C250Completed && r.Err != nil {
+			if r.Err != nil {
 				if cerr, ok := inspectError(smtpclient.Error(r)).(smtpclient.Error); ok {
 					resps[i] = smtpclient.Response(cerr)
 				}
@@ -767,7 +773,7 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 				failed = append(failed, mr)
 			} else if i > 0 && (resps[i].Code == smtp.C452StorageFull || resps[i].Code == smtp.C552MailboxFull) {
 				ntodo = append(ntodo, mr)
-			} else if resps[i].Code == smtp.C250Completed {
+			} else if resps[i].Err == nil {
 				mr.resp = resps[i]
 				delivered = append(delivered, mr)
 			} else {

@@ -150,6 +150,7 @@ func parseRecipientHeader(mr *textproto.Reader, utf8 bool) (Recipient, error) {
 			if len(t) == 2 && strings.HasSuffix(v, ")") {
 				r.Status = strings.TrimSpace(t[0])
 				r.StatusComment = strings.TrimSpace(strings.TrimSuffix(t[1], ")"))
+				r.StatusComment = strings.NewReplacer(`\\`, `\`, `\(`, `(`, `\)`, `)`).Replace(r.StatusComment)
 			}
 
 		case "Remote-Mta":

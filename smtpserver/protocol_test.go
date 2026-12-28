@@ -183,3 +183,37 @@ func TestForgedAuthResults(t *testing.T) {
 		t.Fatalf("got message:\n%s", msg)
 	}
 }
+
+// A Message-ID added at submission has angle brackets also in the References header
+// of a bounce. ../rfc/5322:1393
+func TestSubmitMessageID(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+	ts.submission = true
+	ts.rawSession(1<<20, false, func(c rawConn) {
+		c.xcmd(250, "EHLO example.org")
+		c.xcmd(235, "AUTH PLAIN "+base64.StdEncoding.EncodeToString([]byte("\u0000mjl@mox.example\u0000"+password0)))
+		c.xcmd(250, "MAIL FROM:<mjl@mox.example>")
+		c.xcmd(250, "RCPT TO:<x@example.org>")
+		c.xcmd(354, "DATA")
+		c.xcmd(250, "From: <mjl@mox.example>\r\nSubject: test\r\n\r\nbody\r\n.")
+	})
+	m, err := bstore.QueryDB[queue.Msg](ctxbg, queue.DB).Get()
+	tcheck(t, err, "get queued message")
+	if !strings.HasPrefix(m.MessageID, "<") || !strings.Contains(string(m.MsgPrefix), "Message-Id: "+m.MessageID+"\r\n") {
+		t.Fatalf("got message-id %q, prefix %q", m.MessageID, m.MsgPrefix)
+	}
+}
+
+// Labels of domains cannot start or end with a hyphen. ../rfc/5321:2303
+func TestDomainSyntax(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+	ts.rawSession(1<<20, false, func(c rawConn) {
+		c.xcmd(501, "EHLO a-.example")
+		c.xcmd(250, "EHLO example.org")
+		c.xcmd(501, "MAIL FROM:<x@a-.example>")
+		c.xcmd(501, "MAIL FROM:<x@-a.example>")
+		c.xcmd(501, "MAIL FROM:<x@a..example>")
+	})
+}

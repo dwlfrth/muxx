@@ -2260,8 +2260,8 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 	// ../rfc/5321:4131 ../rfc/6409:751
 	messageID := header.Get("Message-Id")
 	if messageID == "" {
-		messageID = mox.MessageIDGen(c.msgsmtputf8)
-		msgPrefix = append(msgPrefix, fmt.Sprintf("Message-Id: <%s>\r\n", messageID)...)
+		messageID = "<" + mox.MessageIDGen(c.msgsmtputf8) + ">"
+		msgPrefix = append(msgPrefix, fmt.Sprintf("Message-Id: %s\r\n", messageID)...)
 	}
 
 	// ../rfc/6409:745
