@@ -219,6 +219,19 @@ func TestServer(t *testing.T) {
 	defer func() { limiterConnections = orig }()
 	limiterConnections = &ratelimit.Limiter{WindowLimits: []ratelimit.WindowLimit{{Window: orig.WindowLimits[0].Window, Limits: [...]int64{2, 2, 2}}}}
 
+	// waitConns waits until at most n connections are counted: the server closes them
+	// some time after we do.
+	waitConns := func(n int64) {
+		t.Helper()
+		for range 500 {
+			if limiterConnections.CanAdd(net.IPv4(127, 0, 0, 1), time.Now(), 2-n) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("still more than %d connections after others were closed", n)
+	}
+
 	backend := httptest.NewTLSServer(nil) // For its certificate.
 	defer backend.Close()
 
@@ -237,8 +250,17 @@ func TestServer(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	tcheck(t, err, "listen")
 	server, ln := newServer(srv, ln, "https", nextProto)
-	go server.Serve(ln)
-	defer server.Close()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		server.Serve(ln)
+	}()
+	defer func() {
+		// Connections must not use the limiter anymore when we restore it.
+		server.Close()
+		<-served
+		waitConns(0)
+	}()
 
 	dial := func(proto string) *tls.Conn {
 		t.Helper()
@@ -267,6 +289,7 @@ func TestServer(t *testing.T) {
 		t.Fatalf("got %T, expected tcp connection", x.NetConn())
 	}
 	conn.Close()
+	waitConns(1)
 
 	// The first connection is still open.
 	conn = dial("http/1.1")
@@ -279,13 +302,6 @@ func TestServer(t *testing.T) {
 	io.Copy(io.Discard, conn)
 	conn.Close()
 	tr.CloseIdleConnections()
-	for range 100 {
-		conn, err := tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
-		if err == nil {
-			conn.Close()
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("no new connections accepted after others were closed")
+	waitConns(1)
+	dial("http/1.1").Close()
 }
