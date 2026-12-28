@@ -52,13 +52,13 @@ func testReplace(t *testing.T, uidonly bool) {
 	tcheck(tc.t, tc.lastErr, "read imap response")
 	if uidonly {
 		tc.xuntagged(
-			imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("4")}, Text: ""},
+			imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("4")}, Text: "replacement"},
 			imapclient.UntaggedExists(3),
 			imapclient.UntaggedVanished{UIDs: xparseNumSet("3")},
 		)
 	} else {
 		tc.xuntagged(
-			imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("4")}, Text: ""},
+			imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("4")}, Text: "replacement"},
 			imapclient.UntaggedExists(3),
 			imapclient.UntaggedExpunge(2),
 		)
@@ -86,7 +86,7 @@ func testReplace(t *testing.T, uidonly bool) {
 	tc.lastResponse, tc.lastErr = tc.client.UIDReplace("2", "INBOX", makeAppend(searchMsg))
 	tcheck(tc.t, tc.lastErr, "read imap response")
 	tc.xuntagged(
-		imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("5")}, Text: ""},
+		imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("5")}, Text: "replacement"},
 		imapclient.UntaggedExists(3),
 		imapclient.UntaggedVanished{UIDs: xparseNumSet("2")},
 	)
@@ -95,14 +95,14 @@ func testReplace(t *testing.T, uidonly bool) {
 	// Use "*" for replacing.
 	tc.transactf("ok", "uid replace * inbox {1+}\r\nx")
 	tc.xuntagged(
-		imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("6")}, Text: ""},
+		imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("6")}, Text: "replacement"},
 		imapclient.UntaggedExists(3),
 		imapclient.UntaggedVanished{UIDs: xparseNumSet("5")},
 	)
 	if !uidonly {
 		tc.transactf("ok", "replace * inbox {1+}\r\ny")
 		tc.xuntagged(
-			imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("7")}, Text: ""},
+			imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeAppendUID{UIDValidity: 1, UIDs: xparseUIDRange("7")}, Text: "replacement"},
 			imapclient.UntaggedExists(3),
 			imapclient.UntaggedVanished{UIDs: xparseNumSet("6")},
 		)

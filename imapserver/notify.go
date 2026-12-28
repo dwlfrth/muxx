@@ -305,7 +305,7 @@ func (c *conn) cmdNotify(tag, cmd string, p *parser) {
 						bare("UNSEEN"), number(mb.MailboxCounts.Unseen),
 					}
 					if c.enabled[capCondstore] || c.enabled[capQresync] {
-						list = append(list, bare("HIGHESTMODSEQ"), number(mb.ModSeq))
+						list = append(list, bare("HIGHESTMODSEQ"), bare(fmt.Sprint(mb.ModSeq.Client())))
 					}
 
 					status := fmt.Sprintf("* STATUS %s %s", mailboxt(mb.Name).pack(c), list.pack(c))

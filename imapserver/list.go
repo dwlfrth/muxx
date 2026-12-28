@@ -25,6 +25,7 @@ func (c *conn) cmdList(tag, cmd string, p *parser) {
 	var isExtended bool
 	var listSubscribed bool
 	var listRecursive bool
+	var listSpecialUse bool
 	if p.take("(") {
 		// ../rfc/9051:6633
 		isExtended = true
@@ -40,6 +41,9 @@ func (c *conn) cmdList(tag, cmd string, p *parser) {
 			case "REMOTE":
 			case "RECURSIVEMATCH":
 				listRecursive = true
+			case "SPECIAL-USE":
+				// ../rfc/6154:158
+				listSpecialUse = true
 			case "SUBSCRIBED":
 				nbase++
 				listSubscribed = true
@@ -184,6 +188,9 @@ func (c *conn) cmdList(tag, cmd string, p *parser) {
 					continue
 				}
 				info := names[name]
+				if listSpecialUse && (info.mailbox == nil || info.mailbox.SpecialUse == (store.SpecialUse{})) {
+					continue
+				}
 
 				var flags listspace
 				var extended listspace

@@ -1952,7 +1952,7 @@ func (c *conn) xapplyChangesNotify(changes []store.Change, sendDelayed bool) {
 			// FlagChange is specified as sending UNSEEN.
 			if mb.ID != c.mailboxID {
 				if condstore || qresync {
-					c.xbwritelinef("* STATUS %s (UIDNEXT %d MESSAGES %d HIGHESTMODSEQ %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.UID+1, ch.MessageCountIMAP, ch.ModSeq, ch.Unseen)
+					c.xbwritelinef("* STATUS %s (UIDNEXT %d MESSAGES %d HIGHESTMODSEQ %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.UID+1, ch.MessageCountIMAP, ch.ModSeq.Client(), ch.Unseen)
 				} else {
 					c.xbwritelinef("* STATUS %s (UIDNEXT %d MESSAGES %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.UID+1, ch.MessageCountIMAP, ch.Unseen)
 				}
@@ -2029,7 +2029,7 @@ func (c *conn) xapplyChangesNotify(changes []store.Change, sendDelayed bool) {
 				unhandled = changes[index+1:]
 				c.comm.RemovalSeen(ch)
 				if condstore || qresync {
-					c.xbwritelinef("* STATUS %s (UIDNEXT %d MESSAGES %d HIGHESTMODSEQ %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.UIDNext, ch.MessageCountIMAP, ch.ModSeq, ch.Unseen)
+					c.xbwritelinef("* STATUS %s (UIDNEXT %d MESSAGES %d HIGHESTMODSEQ %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.UIDNext, ch.MessageCountIMAP, ch.ModSeq.Client(), ch.Unseen)
 				} else {
 					c.xbwritelinef("* STATUS %s (UIDNEXT %d MESSAGES %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.UIDNext, ch.MessageCountIMAP, ch.Unseen)
 				}
@@ -2060,7 +2060,7 @@ func (c *conn) xapplyChangesNotify(changes []store.Change, sendDelayed bool) {
 				// For condstore/qresync, we include HIGHESTMODSEQ. ../rfc/5465:476
 				// We include UNSEEN, so clients can update the number of unread messages. ../rfc/5465:479
 				if condstore || qresync {
-					c.xbwritelinef("* STATUS %s (HIGHESTMODSEQ %d UIDVALIDITY %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.ModSeq, ch.UIDValidity, ch.Unseen)
+					c.xbwritelinef("* STATUS %s (HIGHESTMODSEQ %d UIDVALIDITY %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.ModSeq.Client(), ch.UIDValidity, ch.Unseen)
 				} else {
 					c.xbwritelinef("* STATUS %s (UIDVALIDITY %d UNSEEN %d)", mailboxt(mb.Name).pack(c), ch.UIDValidity, ch.Unseen)
 				}
@@ -4612,7 +4612,10 @@ func (c *conn) cmdxMove(isUID bool, tag, cmd string, p *parser) {
 
 	// ../rfc/9051:4708 ../rfc/6851:254
 	// ../rfc/9051:4713
-	newUIDs := numSet{ranges: []numRange{{setNumber{number: uint32(uidFirst)}, &setNumber{number: uint32(mbDst.UIDNext - 1)}}}}
+	newUIDs := numSet{ranges: []numRange{{first: setNumber{number: uint32(uidFirst)}}}}
+	if len(uids) > 1 {
+		newUIDs.ranges[0].last = &setNumber{number: uint32(mbDst.UIDNext - 1)}
+	}
 	c.xbwritelinef("* OK [COPYUID %d %s %s] moved", mbDst.UIDValidity, compactUIDSet(uids).String(), newUIDs.String())
 	c.xremoveUIDs(uids)
 

@@ -50,7 +50,7 @@ func TestProtocolRules(t *testing.T) {
 		return fmt.Sprintf("{%d+}\r\n%s", len(s), s)
 	}
 
-	check("append inbox "+lit(`From: =?utf-8?q?Andr=C3=A9?= <"a b"@example.org>
+	const encodedMsg = `From: =?utf-8?q?Andr=C3=A9?= <"a b"@example.org>
 Subject: =?utf-8?q?caf=C3=A9?= au
  lait
 Content-Type: multipart/mixed; boundary=x
@@ -71,7 +71,8 @@ Content-Transfer-Encoding: base64
 
 AAEC
 --x--
-`), "TAG OK")
+`
+	check("append inbox "+lit(encodedMsg), "TAG OK")
 	check("append inbox "+lit("From: <a@example.org>\n\nhi\n"), "TAG OK")
 
 	// No flags can be changed. ../rfc/9051:1897 ../rfc/3501:1884
@@ -134,6 +135,22 @@ AAEC
 	check("status inbox (deleted-storage)", "(DELETED-STORAGE 0)")
 	check(`store 1 +flags (\Deleted)`, "TAG OK")
 	check("status inbox (deleted-storage)", "(DELETED-STORAGE 1)")
+
+	// Values can be regular literals too. ../rfc/5464:776
+	check(`setmetadata "" (/private/comment {1+}`+"\r\nx)", "TAG OK")
+	check(`getmetadata "" /private/comment`, `* METADATA "" (/private/comment ~{1}`+"\r\nx)")
+
+	// ../rfc/6154:158
+	check(`list (special-use) "" "*" return (special-use)`, `* LIST (\Trash) "/" Trash`, "!Inbox", "!nonexist")
+
+	// A single UID is not sent as range, ../rfc/4315:162. APPENDUID also when replacing
+	// in another mailbox, ../rfc/8508:401.
+	check("uid move 2 Junk", "COPYUID", " 2 1] moved")
+	check("uid replace 1 Junk "+lit("From: <a@example.org>\n\nhi\n"), "* OK [APPENDUID ", " 2] replacement", "* 1 EXPUNGE", "!EXISTS")
+	check("append inbox "+lit(encodedMsg), "TAG OK")
+
+	// ../rfc/6855:165
+	check("list \"\" \"\xff\"", "TAG BAD")
 
 	// With UTF-8 enabled, text is not encoded.
 	check("enable utf8=accept", "TAG OK")

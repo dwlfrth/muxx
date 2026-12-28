@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 var (
@@ -296,6 +297,10 @@ func (p *parser) xstring() string {
 			} else if c == '\\' {
 				esc = true
 			} else if c == '"' {
+				// ../rfc/6855:165
+				if !utf8.ValidString(p.orig[p.o : p.o+i]) {
+					p.xerrorf("invalid utf-8 in string")
+				}
 				p.o += i + 1
 				return b.String()
 			} else {
@@ -945,7 +950,7 @@ func (p *parser) xmetadataKeyValue() (key string, isString bool, value []byte) {
 	key = p.xmetadataKey()
 	p.xspace()
 
-	if p.hasPrefix("~{") {
+	if p.hasPrefix("~{") || p.hasPrefix("{") {
 		size, sync := p.xliteralSize(true, true)
 		value = p.conn.xreadliteral(size, sync)
 		line := p.conn.xreadline(false)
