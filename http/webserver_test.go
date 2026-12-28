@@ -74,7 +74,12 @@ func TestWebserver(t *testing.T) {
 	test("GET", "http://mox.example/static/", accgzip, http.StatusOK, "", map[string]string{"X-Test": "mox", "Content-Encoding": "gzip"})       // index.html
 	test("GET", "http://mox.example/static/dir/hi.txt", accgzip, http.StatusOK, "", map[string]string{"X-Test": "mox", "Content-Encoding": ""}) // too small to compress
 	test("GET", "http://mox.example/static/dir/", accgzip, http.StatusOK, "", map[string]string{"X-Test": "mox", "Content-Encoding": "gzip"})   // listing
-	test("GET", "http://mox.example/static/dir", accgzip, http.StatusTemporaryRedirect, "", map[string]string{"Location": "/static/dir/"})      // redirect to dir
+	// Vary, also without compression. ../rfc/9110:5714
+	for _, hdrs := range []map[string]string{accgzip, nil} {
+		test("GET", "http://mox.example/static/", hdrs, http.StatusOK, "", map[string]string{"Vary": "Accept-Encoding"})
+		test("GET", "http://mox.example/static/dir/", hdrs, http.StatusOK, "", map[string]string{"Vary": "Accept-Encoding"})
+	}
+	test("GET", "http://mox.example/static/dir", accgzip, http.StatusTemporaryRedirect, "", map[string]string{"Location": "/static/dir/"}) // redirect to dir
 	test("GET", "http://mox.example/static/bogus", accgzip, http.StatusNotFound, "", map[string]string{"Content-Encoding": ""})
 
 	test("GET", "http://mox.example/nolist/", nil, http.StatusOK, "", nil)            // index.html
@@ -339,6 +344,16 @@ func TestWebsocket(t *testing.T) {
 		w.WriteHeader(http.StatusSwitchingProtocols)
 	})
 	test("GET", wsreqhdrs, http.StatusSwitchingProtocols, wsresphdrs)
+
+	// Connection is a list. ../rfc/6455:1042
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Upgrade", "websocket")
+		h.Set("Connection", "keep-alive, Upgrade")
+		h.Set("Sec-WebSocket-Accept", "ICX+Yqv66kxgM0FcWaLWlFLwTAI=")
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	})
+	test("GET", wsreqhdrs, http.StatusSwitchingProtocols, nil)
 }
 
 // TestStaticStripPrefix checks that a StripPrefix without trailing slash only

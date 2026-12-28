@@ -12,6 +12,7 @@ func TestSubjectEncodedSpaces(t *testing.T) {
 	for _, s := range []string{
 		"test", "a  b", "é", "é ü", "Café über alles", "x é  ü y ñ z",
 		strings.Repeat("é", 100) + " " + strings.Repeat("ü ", 100) + "end",
+		"=?utf-8?q?literal?=", "a =?x é b", strings.Repeat("x", 2000) + " end", // ../rfc/5322:363
 	} {
 		var sb strings.Builder
 		xc := NewComposer(&sb, 0, false)
@@ -77,4 +78,15 @@ two
 	tcompare(t, len(p.Parts), 2)
 	tcompare(t, p.Parts[0].Message.Envelope.Subject, "one")
 	tcompare(t, p.Parts[1].MediaType, "TEXT")
+}
+
+// An address we cannot send to is still shown. ../rfc/5322:959
+func TestAddressLiteral(t *testing.T) {
+	msg := "From: Name <a@[192.0.2.1]>\r\n\r\n"
+	p, err := Parse(pkglog.Logger, false, strings.NewReader(msg))
+	tcheck(t, err, "parse")
+	tcompare(t, p.Envelope.From, []Address{{"Name", "a", "[192.0.2.1]"}})
+	if _, _, _, err := From(pkglog.Logger, false, strings.NewReader(msg), nil); err == nil {
+		t.Fatalf("address literal accepted as from address")
+	}
 }

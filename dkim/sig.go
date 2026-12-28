@@ -310,7 +310,7 @@ func parseSignature(buf []byte, smtputf8 bool) (sig *Sig, verifySig []byte, err 
 			ds.CopiedHeaders = p.xcopiedHeaderFields()
 		default:
 			// We must ignore unknown fields. ../rfc/6376:692 ../rfc/6376:1022
-			p.xchar() // ../rfc/6376-eid5070
+			// The value may be empty. ../rfc/6376-eid5070
 			for !p.empty() && !p.hasPrefix(";") {
 				p.xchar()
 			}

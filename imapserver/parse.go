@@ -298,7 +298,7 @@ func (p *parser) xstring() string {
 				esc = true
 			} else if c == '"' {
 				// ../rfc/6855:165
-				if !utf8.ValidString(p.orig[p.o : p.o+i]) {
+				if p.conn.utf8strings() && !utf8.ValidString(p.orig[p.o:p.o+i]) {
 					p.xerrorf("invalid utf-8 in string")
 				}
 				p.o += i + 1

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dwlfrth/muxx/mlog"
+	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/store"
 )
 
@@ -20,7 +21,7 @@ import (
 // direct mbox.
 func Export(log mlog.Log, accName string, w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
-		http.Error(w, "405 - method not allowed - use post", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "POST")
 		return
 	}
 

@@ -106,7 +106,7 @@ func faviconHandle(w http.ResponseWriter, r *http.Request) {
 // healthHandle returns 200 when the server is healthy, 503 when shutting down.
 func healthHandle(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "HEAD" {
-		http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "GET, HEAD")
 		return
 	}
 	select {
@@ -243,7 +243,12 @@ func (w *loggingWriter) WriteHeader(statusCode int) {
 	// - Not already compressed, or any other Content-Encoding header (including "identity").
 	// - Client accepts gzip encoded responses.
 	// - The response has a content-type that is compressible (text/*, */*+{json,xml}, and a few common files (e.g. json, xml, javascript).
-	if w.Compress && !w.WebsocketRequest && statusCode == http.StatusOK && w.W.Header().Values("Content-Encoding") == nil && mox.AcceptsGzip(w.R) && compressibleContentType(w.W.Header().Get("Content-Type")) {
+	compressible := w.Compress && !w.WebsocketRequest && statusCode == http.StatusOK && w.W.Header().Values("Content-Encoding") == nil && compressibleContentType(w.W.Header().Get("Content-Type"))
+	// Also when not compressing: caches must keep both apart. ../rfc/9110:5714
+	if compressible && !strings.Contains(strings.ToLower(strings.Join(w.W.Header().Values("Vary"), ",")), "accept-encoding") {
+		w.W.Header().Add("Vary", "Accept-Encoding")
+	}
+	if compressible && mox.AcceptsGzip(w.R) {
 		// todo: we should gather the first kb of data, see if it is compressible. if not, just return original. should set timer so we flush if it takes too long to gather 1kb. for smaller data we shouldn't compress at all.
 
 		// We track the gzipped output for the access log.
@@ -747,7 +752,7 @@ func portServes(name string, l config.Listener) map[int]*serve {
 				http.NotFound(w, r)
 				return
 			} else if r.Method != "GET" {
-				http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+				mox.MethodNotAllowed(w, "GET")
 				return
 			}
 			w.Header().Set("Content-Type", "text/html")

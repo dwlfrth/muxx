@@ -134,7 +134,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 	// Without authentication. The token is unguessable.
 	if r.URL.Path == "/importprogress" {
 		if r.Method != "GET" {
-			http.Error(w, "405 - method not allowed - get required", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET")
 			return
 		}
 
@@ -194,7 +194,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 		case "GET", "HEAD":
 			webaccountFile.Serve(ctx, log, w, r)
 		default:
-			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET, HEAD")
 		}
 		return
 	} else if r.URL.Path == "/licenses.txt" {
@@ -203,7 +203,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			mox.LicensesWrite(w)
 		default:
-			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET, HEAD")
 		}
 		return
 	}
@@ -211,7 +211,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
 	// Only allow POST for calls, they will not work cross-domain without CORS.
 	if isAPI && r.URL.Path != "/api/" && r.Method != "POST" {
-		http.Error(w, "405 - method not allowed - use post", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "POST")
 		return
 	}
 
@@ -245,7 +245,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 
 	case "/import":
 		if r.Method != "POST" {
-			http.Error(w, "405 - method not allowed - post required", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "POST")
 			return
 		}
 

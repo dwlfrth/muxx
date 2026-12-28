@@ -689,7 +689,12 @@ func parseAddressList(log mlog.Log, h mail.Header, k string) []Address {
 			var user, host string
 			addr, err := smtp.ParseNetMailAddress(a.Address)
 			if err != nil {
-				log.Infox("parsing address (continuing)", err, slog.Any("netmailaddress", a.Address))
+				// E.g. an address literal. Keep it readable: users of the host parse it.
+				// ../rfc/5322:959
+				log.Debugx("parsing address (continuing)", err, slog.Any("netmailaddress", a.Address))
+				if i := strings.LastIndex(a.Address, "@"); i >= 0 {
+					user, host = smtp.Localpart(a.Address[:i]).String(), a.Address[i+1:]
+				}
 			} else {
 				user = addr.Localpart.String()
 				host = addr.Domain.ASCII

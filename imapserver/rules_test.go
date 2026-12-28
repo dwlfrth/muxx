@@ -149,10 +149,9 @@ AAEC
 	check("uid replace 1 Junk "+lit("From: <a@example.org>\n\nhi\n"), "* OK [APPENDUID ", " 2] replacement", "* 1 EXPUNGE", "!EXISTS")
 	check("append inbox "+lit(encodedMsg), "TAG OK")
 
-	// ../rfc/6855:165
-	check("list \"\" \"\xff\"", "TAG BAD")
-
 	// With UTF-8 enabled, text is not encoded.
 	check("enable utf8=accept", "TAG OK")
+	// ../rfc/6855:165
+	check("list \"\" \"\xff\"", "TAG BAD")
 	check("fetch 1 (envelope bodystructure)", `"café au lait"`, `"André"`, `"filename" "café.pdf"`)
 }
