@@ -2799,8 +2799,8 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		if a0.dmarcOverrideReason != "" {
 			dmarcOverrides = []string{a0.dmarcOverrideReason}
 		}
-		if auth.dmarcResult.Record != nil && !auth.dmarcUse {
-			dmarcOverrides = append(dmarcOverrides, string(dmarcrpt.PolicyOverrideSampledOut))
+		if auth.dmarcResult.Override != "" {
+			dmarcOverrides = append(dmarcOverrides, auth.dmarcResult.Override)
 		}
 
 		// Add per-recipient DMARC method to Authentication-Results. Each account can have
@@ -3659,7 +3659,7 @@ func (c *conn) authenticate(ctx context.Context, msgFrom smtp.Address, dataFile 
 		},
 	}
 
-	if dmarcResult.Status == dmarc.StatusPass && msgFromValidation == store.ValidationRelaxed {
+	if dmarcResult.Status == dmarc.StatusPass && msgFromValidation != store.ValidationStrict {
 		msgFromValidation = store.ValidationDMARC
 	}
 

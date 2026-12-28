@@ -1,5 +1,5 @@
 // Package dmarc implements DMARC (Domain-based Message Authentication,
-// Reporting, and Conformance; RFC 7489) verification.
+// Reporting, and Conformance; RFC 9989) verification.
 //
 // DMARC is a mechanism for verifying ("authenticating") the address in the "From"
 // message header, since users will look at that header to identify the sender of a
@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"log/slog"
 	mathrand2 "math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/dwlfrth/muxx/dkim"
@@ -30,9 +31,6 @@ var (
 	MetricVerify stub.HistogramVec = stub.HistogramVecIgnore{}
 )
 
-// link errata:
-// ../rfc/7489-eid5440 ../rfc/7489:1585
-
 // Lookup errors.
 var (
 	ErrNoRecord        = errors.New("dmarc: no dmarc dns record")
@@ -44,7 +42,7 @@ var (
 // Status is the result of DMARC policy evaluation, for use in an Authentication-Results header.
 type Status string
 
-// ../rfc/7489:2339
+// ../rfc/9989:2099
 
 const (
 	StatusNone      Status = "none"      // No DMARC TXT DNS record found.
@@ -70,27 +68,69 @@ type Result struct {
 	Domain dns.Domain
 	// Parsed DMARC record.
 	Record *Record
+	// If not empty, why the policy should not be applied even though it asks to reject:
+	// "policy_test_mode", "sampled_out" or "local_policy", as in aggregate reports.
+	Override string
 	// Whether DMARC DNS response was DNSSEC-signed, regardless of whether SPF/DKIM records were DNSSEC-signed.
 	RecordAuthentic bool
 	// Details about possible error condition, e.g. when parsing the DMARC record failed.
 	Err error
 }
 
-// Lookup looks up the DMARC TXT record at "_dmarc.<domain>" for the domain in the
-// "From"-header of a message.
+// Lookup looks up the DMARC policy for the domain in the "From"-header of a message,
+// from the TXT record at "_dmarc.<domain>".
 //
-// If no DMARC record is found for the "From"-domain, another lookup is done at
-// the organizational domain of the domain (if different). The organizational
-// domain is determined using the public suffix list. E.g. for
-// "sub.example.com", the organizational domain is "example.com". The returned
-// domain is the domain with the DMARC record.
+// If no DMARC record is found for the "From"-domain, the record of its
+// organizational domain is used, or else that of its public suffix domain, both
+// found with a DNS tree walk: E.g. for "sub.example.com", the records of
+// "example.com" and "com" are looked up. The returned domain is the domain with the
+// DMARC record, or msgFrom if there is none.
 //
 // rauthentic indicates if the DNS results were DNSSEC-verified.
 func Lookup(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, msgFrom dns.Domain) (status Status, domain dns.Domain, record *Record, txt string, rauthentic bool, rerr error) {
-	log := mlog.New("dmarc", elog)
+	return newWalker(ctx, elog, resolver).policy(msgFrom)
+}
+
+// OrganizationalDomain returns the domain that determines which domains belong to
+// the same organization as domain, using a DNS tree walk for DMARC records.
+func OrganizationalDomain(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, domain dns.Domain) (dns.Domain, error) {
+	org, _, err := newWalker(ctx, elog, resolver).organization(domain)
+	return org, err
+}
+
+// walker does DNS tree walks, looking up each record once.
+type walker struct {
+	ctx      context.Context
+	log      mlog.Log
+	resolver dns.Resolver
+	lookups  map[string]lookup
+}
+
+type lookup struct {
+	status    Status  // StatusNone, or an error status.
+	record    *Record // Not nil if there is a single DMARC record, also if its policy is invalid.
+	txt       string
+	authentic bool
+	err       error
+}
+
+func newWalker(ctx context.Context, elog *slog.Logger, resolver dns.Resolver) *walker {
+	return &walker{ctx, mlog.New("dmarc", elog), resolver, map[string]lookup{}}
+}
+
+func (w *walker) lookup(domain dns.Domain) lookup {
+	l, ok := w.lookups[domain.ASCII]
+	if !ok {
+		l = lookupRecord(w.ctx, w.resolver, domain)
+		w.lookups[domain.ASCII] = l
+	}
+	return l
+}
+
+func (w *walker) policy(msgFrom dns.Domain) (status Status, domain dns.Domain, record *Record, txt string, rauthentic bool, rerr error) {
 	start := time.Now()
 	defer func() {
-		log.Debugx("dmarc lookup result", rerr,
+		w.log.Debugx("dmarc lookup result", rerr,
 			slog.Any("fromdomain", msgFrom),
 			slog.Any("status", status),
 			slog.Any("domain", domain),
@@ -98,52 +138,140 @@ func Lookup(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, msgFr
 			slog.Duration("duration", time.Since(start)))
 	}()
 
-	// ../rfc/7489:859 ../rfc/7489:1370
-	domain = msgFrom
-	status, record, txt, authentic, err := lookupRecord(ctx, resolver, domain)
-	if status != StatusNone {
-		return status, domain, record, txt, authentic, err
+	// ../rfc/9989:1286
+	from := w.lookup(msgFrom)
+	if from.status != StatusNone {
+		return from.status, msgFrom, nil, from.txt, from.authentic, from.err
+	} else if from.record != nil {
+		return StatusNone, msgFrom, from.record, from.txt, from.authentic, nil
 	}
-	if record == nil {
-		// ../rfc/7489:761 ../rfc/7489:1377
-		domain = publicsuffix.Lookup(ctx, log.Logger, msgFrom)
-		if domain == msgFrom {
-			return StatusNone, domain, nil, txt, authentic, err
-		}
 
-		var xauth bool
-		status, record, txt, xauth, err = lookupRecord(ctx, resolver, domain)
-		authentic = authentic && xauth
+	org, psd, err := w.organization(msgFrom)
+	if err != nil {
+		return StatusTemperror, msgFrom, nil, "", false, err
 	}
-	return status, domain, record, txt, authentic, err
+	authentic := from.authentic
+	for _, d := range []dns.Domain{org, psd} {
+		if d.IsZero() {
+			continue
+		}
+		l := w.lookup(d)
+		authentic = authentic && l.authentic
+		if l.status != StatusNone {
+			return l.status, d, nil, l.txt, authentic, l.err
+		} else if l.record != nil {
+			return StatusNone, d, l.record, l.txt, authentic, nil
+		}
+	}
+	return StatusNone, msgFrom, nil, "", authentic, from.err
 }
 
-func lookupRecord(ctx context.Context, resolver dns.Resolver, domain dns.Domain) (Status, *Record, string, bool, error) {
+// organization does a DNS tree walk to find the organizational domain of domain,
+// and the public suffix domain above it, which is zero if there is none with a
+// record that says so ("psd=y"). An error is always a temporary DNS error.
+// ../rfc/9989:1230 ../rfc/9989:1385
+func (w *walker) organization(domain dns.Domain) (org, psd dns.Domain, err error) {
+	total := strings.Count(domain.ASCII, ".") + 1
+	org = domain
+	for n := total; n > 0; n-- {
+		if n < total && n > 7 {
+			// At most 8 lookups.
+			n = 7
+		}
+		name := lastLabels(domain, n)
+		l := w.lookup(name)
+		if n < total && (l.status == StatusTemperror || l.record != nil && l.record.PSD == "u") && publicsuffix.IsPublicSuffix(w.ctx, w.log.Logger, name) {
+			// Many public suffixes have a record for just their own name, without "psd=y": 1403
+			// of the 1416 with a record, on 2026-12-27. If we would use those, all domains
+			// below them would be one organization, and pass DMARC for each other.
+			// ../rfc/9989:2624
+			continue
+		}
+		if l.status == StatusTemperror {
+			return dns.Domain{}, dns.Domain{}, l.err
+		} else if l.record == nil {
+			continue
+		}
+		if l.record.PSD == "y" && n < total {
+			return lastLabels(domain, n+1), name, nil
+		}
+		org = name
+		if l.record.PSD != "u" {
+			break
+		}
+	}
+	return org, dns.Domain{}, nil
+}
+
+// lastLabels returns the domain of the last n labels of d.
+func lastLabels(d dns.Domain, n int) dns.Domain {
+	last := func(s string) string {
+		l := strings.Split(s, ".")
+		return strings.Join(l[max(0, len(l)-n):], ".")
+	}
+	r := dns.Domain{ASCII: last(d.ASCII), Unicode: last(d.Unicode)}
+	if r.Unicode == r.ASCII {
+		r.Unicode = ""
+	}
+	return r
+}
+
+// declared returns whether a record says ("psd=") what the organizational domain of
+// domain is.
+func (w *walker) declared(domain dns.Domain) bool {
+	org, psd, err := w.organization(domain)
+	if err != nil || !psd.IsZero() {
+		return true
+	}
+	r := w.lookup(org).record
+	return r != nil && r.PSD == "n"
+}
+
+func lookupRecord(ctx context.Context, resolver dns.Resolver, domain dns.Domain) (l lookup) {
 	name := "_dmarc." + domain.ASCII + "."
 	txts, result, err := dns.WithPackage(resolver, "dmarc").LookupTXT(ctx, name)
+	l = lookup{status: StatusNone, authentic: result.Authentic, err: ErrNoRecord}
 	if err != nil && !dns.IsNotFound(err) {
-		return StatusTemperror, nil, "", result.Authentic, fmt.Errorf("%w: %s", ErrDNS, err)
+		l.status = StatusTemperror
+		l.err = fmt.Errorf("%w: %s", ErrDNS, err)
+		return l
 	}
-	var record *Record
-	var text string
-	rerr := ErrNoRecord
 	for _, txt := range txts {
 		r, isdmarc, err := ParseRecord(txt)
 		if !isdmarc {
-			// ../rfc/7489:1374
 			continue
-		} else if err != nil {
-			return StatusPermerror, nil, text, result.Authentic, fmt.Errorf("%w: %s", ErrSyntax, err)
 		}
-		if record != nil {
-			// ../rfc/7489:1388
-			return StatusNone, nil, "", result.Authentic, ErrMultipleRecords
+		if l.record != nil {
+			// ../rfc/9989:1221
+			return lookup{status: StatusNone, authentic: result.Authentic, err: ErrMultipleRecords}
 		}
-		text = txt
-		record = r
-		rerr = nil
+		l.record = r
+		l.txt = txt
+		l.err = nil
+		if err != nil {
+			l.status = StatusPermerror
+			l.err = fmt.Errorf("%w: %s", ErrSyntax, err)
+		}
 	}
-	return StatusNone, record, text, result.Authentic, rerr
+	return l
+}
+
+// exists returns whether a domain exists in DNS.
+//
+// shortcut: our resolver does not tell a name that does not exist from one without
+// records of the requested type. A name with only other types is taken as not
+// existing. ../rfc/9989:2915
+func (w *walker) exists(domain dns.Domain) bool {
+	resolver := dns.WithPackage(w.resolver, "dmarc")
+	name := domain.ASCII + "."
+	_, _, err := resolver.LookupIP(w.ctx, "ip", name)
+	if dns.IsNotFound(err) {
+		_, _, err = resolver.LookupMX(w.ctx, name)
+	}
+	if dns.IsNotFound(err) {
+		_, _, err = resolver.LookupTXT(w.ctx, name)
+	}
+	return !dns.IsNotFound(err)
 }
 
 func lookupReportsRecord(ctx context.Context, resolver dns.Resolver, dmarcDomain, extDestDomain dns.Domain) (Status, []*Record, []string, bool, error) {
@@ -158,13 +286,6 @@ func lookupReportsRecord(ctx context.Context, resolver dns.Resolver, dmarcDomain
 	rerr := ErrNoRecord
 	for _, txt := range txts {
 		r, isdmarc, err := ParseRecordNoRequired(txt)
-		// Examples in the RFC use "v=DMARC1", even though it isn't a valid DMARC record.
-		// Accept the specific example.
-		// ../rfc/7489-eid5440
-		if !isdmarc && txt == "v=DMARC1" {
-			xr := DefaultRecord
-			r, isdmarc, err = &xr, true, nil
-		}
 		if !isdmarc {
 			// ../rfc/7489:1586
 			continue
@@ -190,9 +311,6 @@ func lookupReportsRecord(ctx context.Context, resolver dns.Resolver, dmarcDomain
 // The returned error is ErrNoRecord if no opt-in DNS record exists, which is
 // not a failure condition.
 //
-// The normally invalid "v=DMARC1" record is accepted since it is used as
-// example in RFC 7489.
-//
 // authentic indicates if the DNS results were DNSSEC-verified.
 func LookupExternalReportsAccepted(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, dmarcDomain dns.Domain, extDestDomain dns.Domain) (accepts bool, status Status, records []*Record, txts []string, authentic bool, rerr error) {
 	log := mlog.New("dmarc", elog)
@@ -217,13 +335,14 @@ func LookupExternalReportsAccepted(ctx context.Context, elog *slog.Logger, resol
 // applyRandomPercentage determines whether the records "pct" is honored. This
 // field specifies the percentage of messages the DMARC policy is applied to. It
 // is used for slow rollout of DMARC policies and should be honored during normal
-// email processing
+// email processing. RFC 9989 replaced it with a test mode, "t=y", but records still
+// have it.
 //
 // Verify always returns the result of verifying the DMARC policy
 // against the message (for inclusion in Authentication-Result headers).
 //
-// useResult indicates if the result should be applied in a policy decision,
-// based on the "pct" field in the DMARC record.
+// useResult indicates if the result should be applied in a policy decision. If not,
+// there is no record, or Override in the result has the reason.
 func Verify(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, msgFrom dns.Domain, dkimResults []dkim.Result, spfResult spf.Status, spfIdentity *dns.Domain, applyRandomPercentage bool) (useResult bool, result Result) {
 	log := mlog.New("dmarc", elog)
 	start := time.Now()
@@ -247,74 +366,105 @@ func Verify(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, msgFr
 			slog.Duration("duration", time.Since(start)))
 	}()
 
-	status, recordDomain, record, _, authentic, err := Lookup(ctx, log.Logger, resolver, msgFrom)
+	w := newWalker(ctx, elog, resolver)
+	status, recordDomain, record, _, authentic, err := w.policy(msgFrom)
 	if record == nil {
-		return false, Result{false, status, false, false, recordDomain, record, authentic, err}
+		return false, Result{Status: status, Domain: recordDomain, RecordAuthentic: authentic, Err: err}
 	}
 	result.Domain = recordDomain
 	result.Record = record
 	result.RecordAuthentic = authentic
 
-	// Record can request sampling of messages to apply policy.
-	// See ../rfc/7489:1432
-	useResult = !applyRandomPercentage || record.Percentage == 100 || mathrand2.IntN(100) < record.Percentage
-
-	// We treat "quarantine" and "reject" the same. Thus, we also don't "downgrade"
-	// from reject to quarantine if this message was sampled out.
-	// ../rfc/7489:1446 ../rfc/7489:1024
-	if recordDomain != msgFrom && record.SubdomainPolicy != PolicyEmpty {
-		result.Reject = record.SubdomainPolicy != PolicyNone
-	} else {
-		result.Reject = record.Policy != PolicyNone
-	}
-
-	// Below we can do a bunch of publicsuffix lookups. Cache the results, mostly to
-	// reduce log pollution.
-	pubsuffixes := map[dns.Domain]dns.Domain{}
-	pubsuffix := func(name dns.Domain) dns.Domain {
-		if r, ok := pubsuffixes[name]; ok {
-			return r
+	// We treat "quarantine" and "reject" the same.
+	// ../rfc/9989:1302
+	policy := record.Policy
+	if recordDomain != msgFrom {
+		if record.SubdomainPolicy != PolicyEmpty {
+			policy = record.SubdomainPolicy
 		}
-		r := publicsuffix.Lookup(ctx, log.Logger, name)
-		pubsuffixes[name] = r
-		return r
+		if record.NonexistentPolicy != PolicyEmpty && record.NonexistentPolicy != policy && !w.exists(msgFrom) {
+			policy = record.NonexistentPolicy
+		}
 	}
-	// ../rfc/7489:1319 ../rfc/7489:544
-	spfAligned := spfIdentity != nil && (*spfIdentity == msgFrom || result.Record.ASPF == "r" && pubsuffix(msgFrom) == pubsuffix(*spfIdentity))
+	result.Reject = policy != PolicyNone
+
+	var fromOrg dns.Domain
+	var fromErr error
+	if record.ASPF != AlignStrict || record.ADKIM != AlignStrict {
+		fromOrg, _, fromErr = w.organization(msgFrom)
+	}
+	sameSuffixOrg := func(d dns.Domain) bool {
+		return publicsuffix.Lookup(ctx, log.Logger, msgFrom) == publicsuffix.Lookup(ctx, log.Logger, d)
+	}
+	// aligned returns whether the domain of an identifier is aligned with the From
+	// domain. With an error, it could be. ../rfc/9989:1349
+	aligned := func(d dns.Domain, align Align) (bool, error) {
+		if d == msgFrom {
+			return true, nil
+		} else if align == AlignStrict {
+			return false, nil
+		} else if fromErr != nil {
+			if sameSuffixOrg(d) {
+				return false, fromErr
+			}
+			return false, nil
+		} else if d != fromOrg && !strings.HasSuffix(d.ASCII, "."+fromOrg.ASCII) {
+			// Cannot have the same organizational domain, no need for lookups in DNS the sender
+			// may control.
+			return false, nil
+		}
+		org, _, err := w.organization(d)
+		return err == nil && org == fromOrg, err
+	}
 
 	// A temporary error only prevents a reject for an identifier that could have
 	// passed, one aligned with the From domain: a sender could otherwise get around
-	// any p=reject by making the DNS of its own domain fail. ../rfc/7489:1338
+	// any p=reject by making the DNS of its own domain fail. ../rfc/9989:1696
 	result.Status = StatusFail
-	if spfResult == spf.StatusTemperror && spfAligned {
-		result.Status = StatusTemperror
-		result.Reject = false
-	}
-
-	if spfResult == spf.StatusPass && spfAligned {
-		result.AlignedSPFPass = true
-	}
-
-	for _, dkimResult := range dkimResults {
-		// ../rfc/7489:511
-		dkimAligned := dkimResult.Sig != nil && (dkimResult.Sig.Domain == msgFrom || result.Record.ADKIM == "r" && pubsuffix(msgFrom) == pubsuffix(dkimResult.Sig.Domain))
-		if dkimResult.Status == dkim.StatusTemperror {
-			if dkimAligned {
-				result.Reject = false
-				result.Status = StatusTemperror
-			}
-			continue
+	var legacyPass bool
+	check := func(d dns.Domain, align Align, pass, temperror bool) bool {
+		if !pass && !temperror {
+			return false
 		}
-		if dkimResult.Status == dkim.StatusPass && dkimAligned {
-			// ../rfc/7489:535
+		ok, err := aligned(d, align)
+		if err != nil || ok && temperror {
+			result.Status = StatusTemperror
+		}
+		legacyPass = legacyPass || !ok && pass && align != AlignStrict && sameSuffixOrg(d) && !w.declared(msgFrom) && !w.declared(d)
+		return ok && pass
+	}
+
+	if spfIdentity != nil {
+		result.AlignedSPFPass = check(*spfIdentity, record.ASPF, spfResult == spf.StatusPass, spfResult == spf.StatusTemperror)
+	}
+	for _, r := range dkimResults {
+		if r.Sig != nil && check(r.Sig.Domain, record.ADKIM, r.Status == dkim.StatusPass, r.Status == dkim.StatusTemperror) {
 			result.AlignedDKIMPass = true
 			break
 		}
 	}
 
 	if result.AlignedSPFPass || result.AlignedDKIMPass {
-		result.Reject = false
 		result.Status = StatusPass
 	}
-	return
+	if result.Status != StatusFail {
+		result.Reject = false
+	}
+	if !result.Reject {
+		return true, result
+	}
+
+	if record.Testing {
+		// ../rfc/9989:979
+		result.Override = "policy_test_mode"
+	} else if applyRandomPercentage && record.Percentage < 100 && mathrand2.IntN(100) >= record.Percentage {
+		result.Override = "sampled_out"
+	} else if legacyPass {
+		// Aligned according to RFC 7489, which found organizational domains with only the
+		// public suffix list. We are not to reject based on just the policy, and this
+		// would refuse legitimate messages of domains that relied on it.
+		// ../rfc/9989:1952
+		result.Override = "local_policy"
+	}
+	return result.Override == "", result
 }

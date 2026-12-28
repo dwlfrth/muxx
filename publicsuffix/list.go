@@ -132,6 +132,16 @@ func Lookup(ctx context.Context, elog *slog.Logger, domain dns.Domain) (orgDomai
 	return publicsuffixList.Lookup(ctx, elog, domain)
 }
 
+// IsPublicSuffix returns whether domain is on the builtin public suffix list, i.e.
+// names directly below it belong to different organizations.
+func IsPublicSuffix(ctx context.Context, elog *slog.Logger, domain dns.Domain) bool {
+	domain.ASCII = "x." + domain.ASCII
+	if domain.Unicode != "" {
+		domain.Unicode = "x." + domain.Unicode
+	}
+	return Lookup(ctx, elog, domain) == domain
+}
+
 // Lookup returns the organizational domain. If domain is an organizational
 // domain, or higher-level, the same domain is returned.
 func (l List) Lookup(ctx context.Context, elog *slog.Logger, domain dns.Domain) (orgDomain dns.Domain) {

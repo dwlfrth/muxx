@@ -464,16 +464,9 @@ func checkSignatureParams(ctx context.Context, log mlog.Log, sig *Sig) (hash cry
 
 	// ../rfc/6376:2554
 	// ../rfc/6376:3284
-	// Refuse signatures that reach beyond declared scope. We use the existing
-	// publicsuffix.Lookup to lookup a fake subdomain of the signing domain. If this
-	// supposed subdomain is actually an organizational domain, the signing domain
-	// shouldn't be signing for its organizational domain.
-	subdom := sig.Domain
-	subdom.ASCII = "x." + subdom.ASCII
-	if subdom.Unicode != "" {
-		subdom.Unicode = "x." + subdom.Unicode
-	}
-	if orgDom := publicsuffix.Lookup(ctx, log.Logger, subdom); subdom.ASCII == orgDom.ASCII && !(Localserve && sig.Domain.ASCII == "localhost") {
+	// Refuse signatures that reach beyond declared scope: a public suffix should not be
+	// signing for the organizational domains below it.
+	if publicsuffix.IsPublicSuffix(ctx, log.Logger, sig.Domain) && !(Localserve && sig.Domain.ASCII == "localhost") {
 		return 0, false, false, fmt.Errorf("%w: %s", ErrTLD, sig.Domain)
 	}
 

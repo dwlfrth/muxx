@@ -5,13 +5,13 @@ import (
 	"strings"
 )
 
-// Policy as used in DMARC DNS record for "p=" or "sp=".
+// Policy as used in DMARC DNS record for "p=", "sp=" or "np=".
 type Policy string
 
-// ../rfc/7489:1157
+// ../rfc/9989:962
 
 const (
-	PolicyEmpty      Policy = "" // Only for the optional Record.SubdomainPolicy.
+	PolicyEmpty      Policy = "" // Only for the optional Record.SubdomainPolicy and NonexistentPolicy.
 	PolicyNone       Policy = "none"
 	PolicyQuarantine Policy = "quarantine"
 	PolicyReject     Policy = "reject"
@@ -37,7 +37,7 @@ func (u URI) String() string {
 	return s
 }
 
-// ../rfc/7489:1127
+// ../rfc/9989:1024
 
 // Align specifies the required alignment of a domain name.
 type Align string
@@ -56,6 +56,9 @@ type Record struct {
 	Version                    string   // "v=DMARC1", fixed.
 	Policy                     Policy   // Required, for "p=".
 	SubdomainPolicy            Policy   // Like policy but for subdomains. Optional, for "sp=".
+	NonexistentPolicy          Policy   // Like SubdomainPolicy, but for subdomains that do not exist in DNS. Optional, for "np=".
+	PSD                        string   // "y" if the domain is a public suffix domain, "n" if it is the organizational domain, "u" (default) if unknown. For "psd=".
+	Testing                    bool     // Policy is being tested and should not be applied. For "t=y".
 	AggregateReportAddresses   []URI    // Optional, for "rua=". Destination addresses for aggregate reports.
 	FailureReportAddresses     []URI    // Optional, for "ruf=". Destination addresses for failure reports.
 	ADKIM                      Align    // Alignment: "r" (default) for relaxed or "s" for simple. For "adkim=".
@@ -63,7 +66,8 @@ type Record struct {
 	AggregateReportingInterval int      // In seconds, default 86400. For "ri="
 	FailureReportingOptions    []string // "0" (default), "1", "d", "s". For "fo=".
 	ReportingFormat            []string // "afrf" (default). For "rf=".
-	Percentage                 int      // Between 0 and 100, default 100. For "pct=". Policy applies randomly to this percentage of messages.
+	Percentage                 int      // Between 0 and 100, default 100. For "pct=". Policy applies randomly to this percentage of messages. No longer in RFC 9989.
+	Invalid                    []string // Parts of the record that are ignored because of a syntax error.
 }
 
 // DefaultRecord holds the defaults for a DMARC record.
@@ -71,6 +75,7 @@ var DefaultRecord = Record{
 	Version:                    "DMARC1",
 	ADKIM:                      "r",
 	ASPF:                       "r",
+	PSD:                        "u",
 	AggregateReportingInterval: 86400,
 	FailureReportingOptions:    []string{"0"},
 	ReportingFormat:            []string{"afrf"},
@@ -91,6 +96,9 @@ func (r Record) String() string {
 	}
 	write(r.Policy != "", "p", string(r.Policy))
 	write(r.SubdomainPolicy != "", "sp", string(r.SubdomainPolicy))
+	write(r.NonexistentPolicy != "", "np", string(r.NonexistentPolicy))
+	write(r.PSD != "" && r.PSD != "u", "psd", r.PSD)
+	write(r.Testing, "t", "y")
 	if len(r.AggregateReportAddresses) > 0 {
 		l := make([]string, len(r.AggregateReportAddresses))
 		for i, a := range r.AggregateReportAddresses {

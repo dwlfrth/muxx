@@ -21,7 +21,7 @@ func TestLookup(t *testing.T) {
 			"_dmarc.one.example.":       {"v=DMARC1; p=none;", "other"},
 			"_dmarc.temperror.example.": {"v=DMARC1; p=none;"},
 			"_dmarc.multiple.example.":  {"v=DMARC1; p=none;", "v=DMARC1; p=none;"},
-			"_dmarc.malformed.example.": {"v=DMARC1; p=none; bogus;"},
+			"_dmarc.malformed.example.": {"v=DMARC1; p=bogus;"},
 			"_dmarc.example.com.":       {"v=DMARC1; p=none;"},
 		},
 		Fail: []string{
@@ -61,7 +61,7 @@ func TestLookupExternalReportsAccepted(t *testing.T) {
 			"example.com._report._dmarc.one.example.":       {"v=DMARC1; p=none;", "other"},
 			"example.com._report._dmarc.temperror.example.": {"v=DMARC1; p=none;"},
 			"example.com._report._dmarc.multiple.example.":  {"v=DMARC1; p=none;", "v=DMARC1"},
-			"example.com._report._dmarc.malformed.example.": {"v=DMARC1; p=none; bogus;"},
+			"example.com._report._dmarc.malformed.example.": {"v=DMARC1; p=none; p=none;"},
 		},
 		Fail: []string{
 			"txt example.com._report._dmarc.temperror.example.",
@@ -100,7 +100,7 @@ func TestVerify(t *testing.T) {
 			"_dmarc.test.example.":      {"v=DMARC1; p=reject; pct=0"},
 			"_dmarc.subnone.example.":   {"v=DMARC1; p=reject; sp=none"},
 			"_dmarc.none.example.":      {"v=DMARC1; p=none"},
-			"_dmarc.malformed.example.": {"v=DMARC1; p=none; bogus"},
+			"_dmarc.malformed.example.": {"v=DMARC1; p=bogus"},
 			"_dmarc.example.com.":       {"v=DMARC1; p=reject"},
 		},
 		Fail: []string{
@@ -140,7 +140,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusNone,
 		nil,
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// Accept with spf pass.
@@ -148,7 +148,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "sub.reject.example"},
-		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// Accept with dkim pass.
@@ -164,7 +164,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusFail,
 		&dns.Domain{ASCII: "reject.example"},
-		true, Result{false, StatusPass, false, true, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{false, StatusPass, false, true, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// Reject due to spf and dkim "strict".
@@ -184,7 +184,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "sub.strict.example"},
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "strict.example"}, &strict, false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "strict.example"}, &strict, "", false, nil},
 	)
 
 	// No dmarc policy, nothing to say.
@@ -192,7 +192,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusNone,
 		nil,
-		false, Result{false, StatusNone, false, false, dns.Domain{ASCII: "absent.example"}, nil, false, ErrNoRecord},
+		false, Result{false, StatusNone, false, false, dns.Domain{ASCII: "absent.example"}, nil, "", false, ErrNoRecord},
 	)
 
 	// No dmarc policy, spf pass does nothing.
@@ -200,7 +200,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "absent.example"},
-		false, Result{false, StatusNone, false, false, dns.Domain{ASCII: "absent.example"}, nil, false, ErrNoRecord},
+		false, Result{false, StatusNone, false, false, dns.Domain{ASCII: "absent.example"}, nil, "", false, ErrNoRecord},
 	)
 
 	none := DefaultRecord
@@ -210,7 +210,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "none.example"},
-		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "none.example"}, &none, false, nil},
+		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "none.example"}, &none, "", false, nil},
 	)
 
 	// No actual reject due to pct=0.
@@ -221,7 +221,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusNone,
 		nil,
-		false, Result{true, StatusFail, false, false, dns.Domain{ASCII: "test.example"}, &testr, false, nil},
+		false, Result{true, StatusFail, false, false, dns.Domain{ASCII: "test.example"}, &testr, "sampled_out", false, nil},
 	)
 
 	// No reject if subdomain has "none" policy.
@@ -232,7 +232,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusFail,
 		&dns.Domain{ASCII: "sub.subnone.example"},
-		true, Result{false, StatusFail, false, false, dns.Domain{ASCII: "subnone.example"}, &sub, false, nil},
+		true, Result{false, StatusFail, false, false, dns.Domain{ASCII: "subnone.example"}, &sub, "", false, nil},
 	)
 
 	// No reject if spf temperror and no other pass.
@@ -240,7 +240,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusTemperror,
 		&dns.Domain{ASCII: "mail.reject.example"},
-		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// No reject if dkim temperror and no other pass.
@@ -256,7 +256,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusNone,
 		nil,
-		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{false, StatusTemperror, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// Reject if spf temperror for a domain not aligned with the From domain: the
@@ -265,7 +265,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusTemperror,
 		&dns.Domain{ASCII: "attacker.example"},
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// Reject if dkim temperror for a signature not aligned with the From domain.
@@ -281,7 +281,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusNone,
 		nil,
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// No reject if spf temperror but still dkim pass.
@@ -297,7 +297,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusTemperror,
 		&dns.Domain{ASCII: "mail.reject.example"},
-		true, Result{false, StatusPass, false, true, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{false, StatusPass, false, true, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// No reject if dkim temperror but still spf pass.
@@ -313,7 +313,7 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusPass,
 		&dns.Domain{ASCII: "mail.reject.example"},
-		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "reject.example"}, &reject, false, nil},
+		true, Result{false, StatusPass, true, false, dns.Domain{ASCII: "reject.example"}, &reject, "", false, nil},
 	)
 
 	// Bad DMARC record results in permerror without reject.
@@ -321,7 +321,7 @@ func TestVerify(t *testing.T) {
 		[]dkim.Result{},
 		spf.StatusNone,
 		nil,
-		false, Result{false, StatusPermerror, false, false, dns.Domain{ASCII: "malformed.example"}, nil, false, ErrSyntax},
+		false, Result{false, StatusPermerror, false, false, dns.Domain{ASCII: "malformed.example"}, nil, "", false, ErrSyntax},
 	)
 
 	// DKIM domain that is higher-level than organizational can not result in a pass. ../rfc/7489:525
@@ -337,6 +337,94 @@ func TestVerify(t *testing.T) {
 		},
 		spf.StatusNone,
 		nil,
-		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "example.com"}, &reject, false, nil},
+		true, Result{true, StatusFail, false, false, dns.Domain{ASCII: "example.com"}, &reject, "", false, nil},
 	)
+}
+
+// TestTreeWalk checks with which domains a From domain is aligned, and which policy
+// applies. ../rfc/9989:1159 ../rfc/9989:3412
+func TestTreeWalk(t *testing.T) {
+	resolver := dns.MockResolver{
+		TXT: map[string][]string{
+			"_dmarc.example.com.":      {"v=DMARC1; p=reject; sp=quarantine; np=none"},
+			"_dmarc.mail.example.com.": {"v=DMARC1; p=none"},
+			"_dmarc.dept.example.com.": {"v=DMARC1; p=reject; psd=n"},
+
+			// The public suffix domain with a record, from the RFC.
+			"_dmarc.bank.example.":       {"v=DMARC1; p=reject; psd=y"},
+			"_dmarc.giant.bank.example.": {"v=DMARC1; p=reject"},
+
+			// On the public suffix list, with a record for just itself.
+			"_dmarc.gov.br.": {"v=DMARC1; p=reject"},
+
+			// Only the subdomain has a record.
+			"_dmarc.news.example.org.": {"v=DMARC1; p=reject"},
+
+			"_dmarc.strict.example.net.":  {"v=DMARC1; p=reject; adkim=s; aspf=s"},
+			"_dmarc.testing.example.net.": {"v=DMARC1; p=reject; t=y"},
+			"_dmarc.parent.example.net.":  {"v=DMARC1; p=reject"},
+		},
+		A: map[string][]string{"sub.example.com.": {"10.0.0.1"}},
+		Fail: []string{
+			"txt _dmarc.net.", // Public suffix, cannot be the organization.
+			"txt _dmarc.temperror.parent.example.net.",
+			"txt _dmarc.temperror.example.",
+		},
+	}
+
+	test := func(from, identity string, expStatus Status, expDomain string, expReject bool, expOverride string) {
+		t.Helper()
+		for _, viaDKIM := range []bool{false, true} {
+			id := dns.Domain{ASCII: identity}
+			var use bool
+			var r Result
+			if viaDKIM {
+				use, r = Verify(context.Background(), pkglog.Logger, resolver, dns.Domain{ASCII: from}, []dkim.Result{{Status: dkim.StatusPass, Sig: &dkim.Sig{Domain: id}}}, spf.StatusNone, nil, true)
+			} else {
+				use, r = Verify(context.Background(), pkglog.Logger, resolver, dns.Domain{ASCII: from}, nil, spf.StatusPass, &id, true)
+			}
+			if r.Status != expStatus || r.Domain.ASCII != expDomain || r.Reject != expReject || r.Override != expOverride || r.Record != nil && use != (expOverride == "") {
+				t.Errorf("from %s, identity %s, dkim %v: got %v %#v", from, identity, viaDKIM, use, r)
+			}
+		}
+	}
+
+	// Policies: own record, "sp" for a name that exists, "np" for one that does not.
+	test("example.com", "other.example", StatusFail, "example.com", true, "")
+	test("mail.example.com", "other.example", StatusFail, "mail.example.com", false, "")
+	test("sub.example.com", "other.example", StatusFail, "example.com", true, "")
+	test("absent.example.com", "other.example", StatusFail, "example.com", false, "")
+	test("a.b.mail.example.com", "other.example", StatusFail, "example.com", false, "")
+
+	// The highest record is the organization, unless a lower one says it is.
+	test("mail.example.com", "sub.example.com", StatusPass, "mail.example.com", false, "")
+	test("dept.example.com", "x.dept.example.com", StatusPass, "dept.example.com", false, "")
+	test("dept.example.com", "sub.example.com", StatusFail, "dept.example.com", true, "")
+	test("example.com", "dept.example.com", StatusFail, "example.com", true, "")
+
+	// Many labels.
+	test("a.b.c.d.e.f.g.h.i.j.k.example.com", "signing.example.com", StatusPass, "example.com", false, "")
+
+	// Public suffix with "psd=y": its policy is for domains without their own.
+	test("giant.bank.example", "mail.giant.bank.example", StatusPass, "giant.bank.example", false, "")
+	test("giant.bank.example", "mail.mega.bank.example", StatusFail, "giant.bank.example", true, "")
+	test("mega.bank.example", "giant.bank.example", StatusFail, "bank.example", true, "")
+	test("mega.bank.example", "mail.mega.bank.example", StatusPass, "bank.example", false, "")
+
+	// Domains below a public suffix without "psd=y" are not one organization.
+	test("agency.gov.br", "attacker.gov.br", StatusNone, "agency.gov.br", false, "")
+	test("gov.br", "attacker.gov.br", StatusFail, "gov.br", true, "")
+
+	// Not aligned, but it was with only the public suffix list.
+	test("news.example.org", "example.org", StatusFail, "news.example.org", true, "local_policy")
+	test("news.example.org", "other.example", StatusFail, "news.example.org", true, "")
+
+	test("strict.example.net", "strict.example.net", StatusPass, "strict.example.net", false, "")
+	test("strict.example.net", "x.strict.example.net", StatusFail, "strict.example.net", true, "")
+	test("testing.example.net", "other.example", StatusFail, "testing.example.net", true, "policy_test_mode")
+
+	// Temporary errors.
+	test("parent.example.net", "temperror.parent.example.net", StatusTemperror, "parent.example.net", false, "")
+	test("parent.example.net", "temperror.example", StatusFail, "parent.example.net", true, "")
+	test("temperror.example", "other.example", StatusTemperror, "temperror.example", false, "")
 }
