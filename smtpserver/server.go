@@ -1145,6 +1145,12 @@ func (c *conn) cmdHello(p *parser, ehlo bool) {
 	c.ehlo = ehlo
 	c.hello = remote
 
+	if !ehlo {
+		// No extensions for a client that does not know them. ../rfc/5321:995
+		c.xwritecodeline(smtp.C250Completed, "", c.hostname.ASCII, nil)
+		return
+	}
+
 	// https://www.iana.org/assignments/mail-parameters/mail-parameters.xhtml
 
 	c.xbwritelinef("250-%s", c.hostname.ASCII)
@@ -1154,7 +1160,7 @@ func (c *conn) cmdHello(p *parser, ehlo bool) {
 	if !c.tls && c.baseTLSConfig != nil {
 		// ../rfc/3207:90
 		c.xbwritelinef("250-STARTTLS")
-	} else if c.extRequireTLS {
+	} else if c.tls && c.extRequireTLS {
 		// ../rfc/8689:202
 		// ../rfc/8689:143
 		c.xbwritelinef("250-REQUIRETLS")
@@ -1170,7 +1176,9 @@ func (c *conn) cmdHello(p *parser, ehlo bool) {
 		if c.tls && len(c.conn.(*tls.Conn).ConnectionState().PeerCertificates) > 0 && !c.viaHTTPS && !c.noTLSClientAuth {
 			mechs = "EXTERNAL " + mechs
 		}
-		c.xbwritelinef("250-AUTH %s", mechs)
+		if mechs != "" {
+			c.xbwritelinef("250-AUTH %s", mechs)
+		}
 		// ../rfc/4865:127
 		t := time.Now().Add(queue.FutureReleaseIntervalMax).UTC() // ../rfc/4865:98
 		c.xbwritelinef("250-FUTURERELEASE %d %s", queue.FutureReleaseIntervalMax/time.Second, t.Format(time.RFC3339))
@@ -1969,6 +1977,10 @@ func (c *conn) cmdData(p *parser) {
 	// ../rfc/5321:1994
 	c.xwritelinef("354 see you at the bare dot")
 
+	// The transaction ends with our response to the data, also for an error.
+	// ../rfc/5321:2036
+	defer c.rset()
+
 	// Mark as tracedata.
 	defer c.xtrace(mlog.LevelTracedata)()
 
@@ -1989,8 +2001,13 @@ func (c *conn) cmdData(p *parser) {
 			if n < config.DefaultMaxMsgSize {
 				ecode = smtp.SeMailbox2MsgLimitExceeded3
 			}
-			c.xwritecodeline(smtp.C451LocalErr, ecode, fmt.Sprintf("error copying data to file (%s)", mox.ReceivedID(c.cid)), err)
-			panic(fmt.Errorf("remote sent too much DATA: %w", errIO))
+			// Permanent, so the remote does not try again. It may only read our response after
+			// sending all data, so we read on, but not without limit.
+			if _, xerr := io.Copy(&limitWriter{maxSize: c.maxMessageSize, w: io.Discard}, dr); xerr != nil && !errors.Is(xerr, smtp.ErrCRLF) {
+				c.xwritecodeline(smtp.C552MailboxFull, ecode, "message too large", err)
+				panic(fmt.Errorf("remote sent too much DATA: %w", errIO))
+			}
+			xsmtpUserErrorf(smtp.C552MailboxFull, ecode, "message too large")
 		}
 
 		if errors.Is(err, smtp.ErrCRLF) {
@@ -2129,7 +2146,8 @@ func (c *conn) cmdData(p *parser) {
 	with := "SMTP"
 	if c.msgsmtputf8 {
 		with = "UTF8SMTP"
-	} else if c.ehlo {
+	} else if c.ehlo || c.tls || c.account != nil {
+		// There is no "SMTPS" or "SMTPA", for a client that used HELO after TLS or AUTH.
 		with = "ESMTP"
 	}
 	if c.tls {
@@ -2162,8 +2180,9 @@ func (c *conn) cmdData(p *parser) {
 		// multiple recipients, so the message stays identical and a single smtp
 		// transaction can deliver, only transferring the data once.
 		if rcptTo != "" {
-			recvHdr.Add(" ", "for", "<"+rcptTo+">;")
+			recvHdr.Add(" ", "for", "<"+rcptTo+">")
 		}
+		recvHdr.Add("", ";") // ../rfc/5322:1653
 		recvHdr.Add(" ", time.Now().Format(message.RFC5322Z))
 		return recvHdr.String()
 	}
@@ -2427,7 +2446,6 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 	c.transactionGood++
 	c.transactionBad-- // Compensate for early earlier pessimistic increase.
 
-	c.rset()
 	c.xwritecodeline(smtp.C250Completed, smtp.SeMailbox2Other0, "it is done", nil)
 }
 
@@ -3016,7 +3034,6 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 
 	c.transactionGood++
 	c.transactionBad-- // Compensate for early earlier pessimistic increase.
-	c.rset()
 	c.xwritecodeline(smtp.C250Completed, smtp.SeMailbox2Other0, "it is done", nil)
 }
 

@@ -113,10 +113,11 @@ func (xc *Composer) Subject(subject string) {
 	var subjectValue strings.Builder
 	subjectLineLen := len("Subject: ")
 	subjectWord := false
-	for i, word := range strings.Split(subject, " ") {
-		if !xc.SMTPUTF8 && !isASCII(word) {
-			word = mime.QEncoding.Encode("utf-8", word)
-		}
+	words := strings.Split(subject, " ")
+	if !xc.SMTPUTF8 {
+		words = encodeWords(words)
+	}
+	for i, word := range words {
 		if i > 0 {
 			subjectValue.WriteString(" ")
 			subjectLineLen++
@@ -130,6 +131,31 @@ func (xc *Composer) Subject(subject string) {
 		subjectWord = true
 	}
 	xc.Header("Subject", subjectValue.String())
+}
+
+// encodeWords returns the words of a header with those that are not ASCII
+// q-encoded. Consecutive ones are encoded together, with the spaces between them:
+// spaces between encoded words are not displayed. ../rfc/2047:511
+func encodeWords(words []string) (r []string) {
+	for len(words) > 0 {
+		n := 0 // Words to encode together, up to and including the last that needs it.
+		for i, w := range words {
+			if !isASCII(w) {
+				n = i + 1
+			} else if w != "" || i == 0 {
+				break
+			}
+		}
+		if n == 0 {
+			r = append(r, words[0])
+			words = words[1:]
+			continue
+		}
+		// Long text becomes several encoded words, that can be on their own line.
+		r = append(r, strings.Split(mime.QEncoding.Encode("utf-8", strings.Join(words[:n], " ")), " ")...)
+		words = words[n:]
+	}
+	return r
 }
 
 // Line writes an empty line.

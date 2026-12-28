@@ -1,0 +1,159 @@
+package smtpserver
+
+import (
+	"bufio"
+	"encoding/base64"
+	"fmt"
+	"net"
+	"net/mail"
+	"net/textproto"
+	"strings"
+	"testing"
+
+	"github.com/mjl-/bstore"
+
+	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/queue"
+)
+
+// rawConn is a client connection for writing SMTP by hand.
+type rawConn struct {
+	t *testing.T
+	*textproto.Conn
+}
+
+// xcmd writes lines, and returns the response, which must have the code.
+func (c rawConn) xcmd(code int, lines string) string {
+	c.t.Helper()
+	if lines != "" {
+		if _, err := fmt.Fprintf(c.W, "%s\r\n", lines); err != nil {
+			c.t.Fatalf("write %q: %v", lines, err)
+		} else if err := c.W.Flush(); err != nil {
+			c.t.Fatalf("write %q: %v", lines, err)
+		}
+	}
+	_, msg, err := c.ReadResponse(code)
+	if err != nil {
+		c.t.Fatalf("response to %.100q: got %v, expected code %d", lines, err, code)
+	}
+	return msg
+}
+
+// rawSession runs fn with a connection after the greeting.
+func (ts *testserver) rawSession(maxMsgSize int64, requireTLSForAuth bool, fn func(c rawConn)) {
+	ts.t.Helper()
+	serverConn, clientConn := net.Pipe()
+	defer serverConn.Close()
+	done := make(chan struct{})
+	defer func() { <-done }()
+	defer clientConn.Close()
+	ts.cid += 2
+	go func() {
+		defer close(done)
+		serve("test", ts.cid-2, dns.Domain{ASCII: "mox.example"}, ts.serverConfig, serverConn, ts.resolver, ts.submission, false, false, false, maxMsgSize, requireTLSForAuth, false, ts.requiretls, ts.dnsbls, 0)
+	}()
+	c := rawConn{ts.t, textproto.NewConn(clientConn)}
+	c.xcmd(220, "")
+	fn(c)
+}
+
+func protocolResolver() dns.MockResolver {
+	return dns.MockResolver{
+		A:   map[string][]string{"example.org.": {"127.0.0.10"}},
+		PTR: map[string][]string{"127.0.0.10": {"example.org."}},
+		TXT: map[string][]string{"example.org.": {"v=spf1 ip4:127.0.0.10 -all"}},
+	}
+}
+
+// Old clients that say HELO get a single line, without extensions.
+// ../rfc/5321:995
+func TestHeloResponse(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+	ts.rawSession(1<<20, false, func(c rawConn) {
+		tcompare(t, c.xcmd(250, "HELO example.org"), "mox.example")
+		msg := c.xcmd(250, "EHLO example.org")
+		if !strings.Contains(msg, "\nPIPELINING\n") {
+			t.Fatalf("ehlo response without extensions: %q", msg)
+		}
+	})
+}
+
+// Extensions that need TLS are not announced without it, nor AUTH without mechanisms.
+func TestEhloWithoutTLS(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+	ts.submission = true
+	ts.requiretls = true
+	ts.serverConfig = nil
+	ts.rawSession(1<<20, true, func(c rawConn) {
+		for s := range strings.SplitSeq(c.xcmd(250, "EHLO example.org"), "\n") {
+			// ../rfc/8689:143 ../rfc/5321:1838
+			if s == "REQUIRETLS" || strings.HasPrefix(s, "AUTH") || strings.HasSuffix(s, " ") {
+				t.Errorf("unexpected line %q in ehlo response without tls", s)
+			}
+		}
+	})
+}
+
+// A transaction ends with the response to its data, also when that is an error: the
+// next message on the connection needs no RSET.
+// ../rfc/5321:2036
+func TestTransactionAfterError(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+	const limit = 1024
+	ts.rawSession(limit, false, func(c rawConn) {
+		xdata := func(code int, msg string) {
+			t.Helper()
+			c.xcmd(250, "MAIL FROM:<remote@example.org>")
+			c.xcmd(250, "RCPT TO:<mjl@mox.example>")
+			c.xcmd(354, "DATA")
+			c.xcmd(code, msg+"\r\n.")
+		}
+		c.xcmd(250, "EHLO example.org")
+		xdata(500, "From: <remote@example.org>\r\n\r\nbare\rcr")
+		xdata(550, "no from header: test\r\n\r\ntest")
+
+		// Too large is a permanent error, the sender should not try again.
+		// ../rfc/1870:136
+		xdata(552, "From: <remote@example.org>\r\n\r\n"+strings.Repeat("test\r\n", limit))
+		c.xcmd(250, "NOOP")
+	})
+}
+
+// The Received header of a message to several recipients has no "for", but does have
+// the semicolon before the date.
+// ../rfc/5322:1653
+func TestReceivedSyntax(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+	ts.submission = true
+	ts.rawSession(1<<20, false, func(c rawConn) {
+		c.xcmd(250, "EHLO example.org")
+		c.xcmd(235, "AUTH PLAIN "+base64.StdEncoding.EncodeToString([]byte("\x00mjl@mox.example\x00"+password0)))
+		for _, rcpts := range [][]string{{"a@example.org"}, {"a@example.org", "b@example.org"}} {
+			c.xcmd(250, "MAIL FROM:<mjl@mox.example>")
+			for _, rcpt := range rcpts {
+				c.xcmd(250, "RCPT TO:<"+rcpt+">")
+			}
+			c.xcmd(354, "DATA")
+			c.xcmd(250, "From: <mjl@mox.example>\r\n\r\ntest\r\n.")
+		}
+	})
+	msgs, err := bstore.QueryDB[queue.Msg](ctxbg, queue.DB).List()
+	tcheck(t, err, "list queue")
+	tcompare(t, len(msgs), 3)
+	for _, qm := range msgs {
+		m, err := mail.ReadMessage(bufio.NewReader(strings.NewReader(string(qm.MsgPrefix) + "\r\n")))
+		tcheck(t, err, "parse headers")
+		recv := m.Header.Get("Received")
+		i := strings.LastIndex(recv, ";")
+		if i < 0 {
+			t.Errorf("no semicolon in received header %q", recv)
+			continue
+		}
+		_, err = mail.ParseDate(strings.TrimSpace(recv[i+1:]))
+		tcheck(t, err, "parse date after semicolon")
+	}
+}
