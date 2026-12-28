@@ -184,3 +184,54 @@ func FuzzParseReport(f *testing.F) {
 		ParseReport(strings.NewReader(s))
 	})
 }
+
+// A report according to RFC 9990, sent without usable content-type.
+func TestParseReport9990(t *testing.T) {
+	report := `<?xml version="1.0" encoding="UTF-8" ?>
+<feedback xmlns="urn:ietf:params:xml:ns:dmarc-2.0" xmlns:ext="https://example.org/ext">
+  <version>1.0</version>
+  <report_metadata>
+    <org_name>example.net</org_name>
+    <report_id>1</report_id>
+    <error lang="en">problem</error>
+    <generator>example 1.0</generator>
+  </report_metadata>
+  <policy_published>
+    <domain>example.org</domain>
+    <discovery_method>treewalk</discovery_method>
+    <p>reject</p>
+    <np>none</np>
+    <testing>y</testing>
+  </policy_published>
+  <extension><ext:arc-override>never</ext:arc-override></extension>
+  <record>
+    <row>
+      <source_ip>127.0.0.1</source_ip>
+      <count>1</count>
+      <policy_evaluated>
+        <disposition>pass</disposition>
+        <dkim>pass</dkim>
+        <spf>fail</spf>
+        <reason><type>policy_test_mode</type><comment lang="en">test</comment></reason>
+      </policy_evaluated>
+    </row>
+    <identifiers><header_from>example.org</header_from></identifiers>
+    <auth_results></auth_results>
+    <ext:arc-results>x</ext:arc-results>
+  </record>
+</feedback>
+`
+	msg := strings.ReplaceAll("From: <x@example.net>\nContent-Type: application/octet-stream\n\n"+report, "\n", "\r\n")
+	f, err := ParseMessageReport(pkglog.Logger, strings.NewReader(msg))
+	if err != nil {
+		t.Fatalf("parsing report: %v", err)
+	}
+	expPolicy := PolicyPublished{Domain: "example.org", Policy: DispositionReject, NonexistentPolicy: DispositionNone, Percentage: 100, Testing: "y", DiscoveryMethod: "treewalk"}
+	if f.PolicyPublished != expPolicy {
+		t.Fatalf("got policy %#v, expected %#v", f.PolicyPublished, expPolicy)
+	}
+	expEval := PolicyEvaluated{DispositionPass, DMARCPass, DMARCFail, []PolicyOverrideReason{{PolicyOverrideTestMode, "test"}}}
+	if len(f.Records) != 1 || !reflect.DeepEqual(f.Records[0].Row.PolicyEvaluated, expEval) || !reflect.DeepEqual(f.ReportMetadata.Errors, []string{"problem"}) {
+		t.Fatalf("got report %#v", f)
+	}
+}

@@ -530,3 +530,68 @@ func TestParseSMTPCodes(t *testing.T) {
 	check("550", 0, "")
 	check("abc def", 0, "")
 }
+
+// A bounce for a message with REQUIRETLS is delivered also when the destination
+// cannot do it. ../rfc/8689:384
+func TestDeliverBounceRequireTLS(t *testing.T) {
+	_, cleanup := setup(t)
+	defer cleanup()
+	tdial(t, nil)
+
+	yes := true
+	for _, sender := range []smtp.Path{{}, {Localpart: "mjl", IPDomain: dns.IPDomain{Domain: dns.Domain{ASCII: "mox.example"}}}} {
+		mf := prepareFile(t)
+		rcpt := smtp.Path{Localpart: "a", IPDomain: dns.IPDomain{Domain: dns.Domain{ASCII: "other.example"}}}
+		l := []Msg{MakeMsg(sender, rcpt, false, false, int64(len(testmsg)), "<test@localhost>", nil, &yes, time.Now(), "test")}
+		err := Add(ctxbg, pkglog, "bogus", mf, l...)
+		tcheck(t, err, "add message to queue")
+		tdeliver(t, deliverResolver, l[0])
+		tcompare(t, tretired(t, l[0].ID).Success, sender.IsZero())
+		store.CloseRemoveTempFile(pkglog, mf, "test message")
+	}
+}
+
+// An MX host that refuses all connections doesn't keep us from trying the next.
+// ../rfc/7504:179
+func TestDeliverHostNoMail(t *testing.T) {
+	_, cleanup := setup(t)
+	defer cleanup()
+	tdial(t, nil)
+	dial := smtpclient.DialHook
+	smtpclient.DialHook = func(ctx context.Context, dialer smtpclient.Dialer, timeout time.Duration, addr string, laddr net.Addr) (net.Conn, error) {
+		if addr != "127.0.0.1:25" {
+			return dial(ctx, dialer, timeout, addr, laddr)
+		}
+		server, client := net.Pipe()
+		go func() {
+			defer server.Close()
+			fmt.Fprintf(server, "521 mail.other.example does not accept mail\r\n")
+		}()
+		return client, nil
+	}
+
+	resolver := deliverResolver
+	m := tadd(t, "bogus", "a@other.example")[0]
+	tdeliver(t, resolver, m)
+	tcompare(t, tretired(t, m.ID).Success, false)
+
+	resolver.MX = map[string][]*net.MX{"other.example.": {{Host: "mail.other.example.", Pref: 10}, {Host: "mail2.other.example.", Pref: 20}}}
+	m = tadd(t, "bogus", "b@other.example")[0]
+	tdeliver(t, resolver, m)
+	tcompare(t, tretired(t, m.ID).Success, true)
+}
+
+// A null MX has its own status code. ../rfc/7505:237
+func TestDeliverNullMX(t *testing.T) {
+	acc, cleanup := setup(t)
+	defer cleanup()
+
+	resolver := deliverResolver
+	resolver.MX = map[string][]*net.MX{"other.example.": {{Host: ".", Pref: 0}}}
+	m := tadd(t, "mjl", "a@other.example")[0]
+	tdeliver(t, resolver, m)
+	l := dsnText(t, acc)
+	if len(l) != 1 || !strings.Contains(l[0], "\r\nStatus: 5.1.10 ") {
+		t.Fatalf("got dsns %q", l)
+	}
+}

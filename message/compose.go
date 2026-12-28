@@ -2,12 +2,14 @@ package message
 
 import (
 	"bufio"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"mime/quotedprintable"
 	"net/mail"
+	"slices"
 	"strings"
 
 	"github.com/dwlfrth/muxx/smtp"
@@ -113,10 +115,11 @@ func (xc *Composer) Subject(subject string) {
 	var subjectValue strings.Builder
 	subjectLineLen := len("Subject: ")
 	subjectWord := false
-	for i, word := range strings.Split(subject, " ") {
-		if !xc.SMTPUTF8 && !isASCII(word) {
-			word = mime.QEncoding.Encode("utf-8", word)
-		}
+	words := strings.Split(subject, " ")
+	if !xc.SMTPUTF8 {
+		words = encodeWords(words)
+	}
+	for i, word := range words {
 		if i > 0 {
 			subjectValue.WriteString(" ")
 			subjectLineLen++
@@ -130,6 +133,40 @@ func (xc *Composer) Subject(subject string) {
 		subjectWord = true
 	}
 	xc.Header("Subject", subjectValue.String())
+}
+
+// encodeWords returns the words of a header, with those encoded that are not ASCII,
+// that would be read as an encoded word, or that are too long for a line
+// (../rfc/5322:363). Consecutive ones are encoded together, with the spaces between
+// them: spaces between encoded words are not displayed. ../rfc/2047:511
+func encodeWords(words []string) (r []string) {
+	for len(words) > 0 {
+		n := 0 // Words to encode together, up to and including the last that needs it.
+		for i, w := range words {
+			if !isASCII(w) || strings.HasPrefix(w, "=?") || len(w) > 900 {
+				n = i + 1
+			} else if w != "" || i == 0 {
+				break
+			}
+		}
+		if n == 0 {
+			r = append(r, words[0])
+			words = words[1:]
+			continue
+		}
+		// Long text becomes several encoded words, that can be on their own line.
+		text := strings.Join(words[:n], " ")
+		if isASCII(text) {
+			// The mime package only encodes text that is not ASCII.
+			for chunk := range slices.Chunk([]byte(text), 45) {
+				r = append(r, "=?utf-8?b?"+base64.StdEncoding.EncodeToString(chunk)+"?=")
+			}
+		} else {
+			r = append(r, strings.Split(mime.QEncoding.Encode("utf-8", text), " ")...)
+		}
+		words = words[n:]
+	}
+	return r
 }
 
 // Line writes an empty line.

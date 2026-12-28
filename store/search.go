@@ -75,7 +75,17 @@ func (ws WordSearch) isQuickHit(seen map[int]bool) bool {
 // non-miss, the caller checks if there was a hit.
 func (ws WordSearch) matchPart(log mlog.Log, p *message.Part, headerToo bool, seen map[int]bool) (miss bool, rerr error) {
 	if headerToo {
-		miss, err := ws.searchReader(log, p.HeaderReader(), seen)
+		// Unfold, and decode encoded-words. ../rfc/3501:2767
+		buf, err := io.ReadAll(p.HeaderReader())
+		if err != nil {
+			return false, err
+		}
+		header := strings.NewReplacer("\r\n ", " ", "\r\n\t", " ").Replace(string(buf))
+		var b strings.Builder
+		for line := range strings.Lines(header) {
+			b.WriteString(message.DecodeHeader(line))
+		}
+		miss, err := ws.searchReader(log, strings.NewReader(b.String()), seen)
 		if miss || err != nil || ws.isQuickHit(seen) {
 			return miss, err
 		}

@@ -86,7 +86,9 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 	// If submit was done with REQUIRETLS extension for SMTP, we must verify TLS
 	// certificates. If our submission connection is not configured that way, abort.
 	requireTLS := m0.RequireTLS != nil && *m0.RequireTLS
-	if requireTLS && (tlsMode != smtpclient.TLSRequiredStartTLS && tlsMode != smtpclient.TLSImmediate || !tlsPKIX) {
+	if verified := (tlsMode == smtpclient.TLSRequiredStartTLS || tlsMode == smtpclient.TLSImmediate) && tlsPKIX; requireTLS && !verified && m0.Sender().IsZero() {
+		requireTLS = false // A bounce must not be lost for this reason. ../rfc/8689:384
+	} else if requireTLS && !verified {
 		submiterr = smtpclient.Error{
 			Permanent: true,
 			Code:      smtp.C554TransactionFailed,
@@ -261,7 +263,7 @@ func processDeliveries(qlog mlog.Log, m0 *Msg, msgs []*Msg, remoteAddr string, r
 
 		err := submiterr
 		if err == nil && len(rcptErrs) > i {
-			if rcptErrs[i].Code != smtp.C250Completed {
+			if rcptErrs[i].Err != nil {
 				err = smtpclient.Error(rcptErrs[i])
 			}
 		}

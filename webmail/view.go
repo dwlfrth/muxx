@@ -529,7 +529,7 @@ func ensureMoreHeaders(tx *bstore.Tx, moreHeaders []string) ([]string, error) {
 // API call.
 func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" {
-		http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "GET")
 		return
 	}
 

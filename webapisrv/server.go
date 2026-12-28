@@ -280,7 +280,7 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Send requests to /webapi/ to /webapi/v0/.
 	if r.URL.Path == "/" {
 		if r.Method != "GET" {
-			http.Error(w, "405 - method not allow", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET")
 			return
 		}
 		http.Redirect(w, r, s.path+"v0/", http.StatusSeeOther)
@@ -349,7 +349,7 @@ func (s server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		log.Check(err, "executing webapi method template")
 		return
 	} else if r.Method != "POST" {
-		http.Error(w, "405 - method not allowed - use get or post", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "GET, POST")
 		return
 	}
 

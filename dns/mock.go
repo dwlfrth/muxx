@@ -106,6 +106,10 @@ func (r MockResolver) LookupCNAME(ctx context.Context, name string) (string, adn
 	}
 	cname, ok := r.CNAME[name]
 	if !ok {
+		// Like the resolver, which looks up A and AAAA records along with the CNAME.
+		if len(r.A[name]) > 0 || len(r.AAAA[name]) > 0 {
+			return name, result, nil
+		}
 		return cname, result, r.nxdomain(name)
 	}
 	return cname, result, nil

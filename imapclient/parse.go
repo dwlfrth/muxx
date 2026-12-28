@@ -162,11 +162,12 @@ func (p *Proto) xrespCode() Code {
 		l := []string{} // Must be non-nil.
 		if p.space() {
 			p.xtake("(")
-			l = []string{p.xflagPerm()}
-			for p.space() {
+			for !p.take(')') {
+				if len(l) > 0 {
+					p.xspace()
+				}
 				l = append(l, p.xflagPerm())
 			}
-			p.xtake(")")
 		}
 		return CodePermanentFlags(l)
 	case "UIDNEXT":

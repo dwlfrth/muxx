@@ -1145,6 +1145,12 @@ func (c *conn) cmdHello(p *parser, ehlo bool) {
 	c.ehlo = ehlo
 	c.hello = remote
 
+	if !ehlo {
+		// No extensions for a client that does not know them. ../rfc/5321:995
+		c.xwritecodeline(smtp.C250Completed, "", c.hostname.ASCII, nil)
+		return
+	}
+
 	// https://www.iana.org/assignments/mail-parameters/mail-parameters.xhtml
 
 	c.xbwritelinef("250-%s", c.hostname.ASCII)
@@ -1154,7 +1160,7 @@ func (c *conn) cmdHello(p *parser, ehlo bool) {
 	if !c.tls && c.baseTLSConfig != nil {
 		// ../rfc/3207:90
 		c.xbwritelinef("250-STARTTLS")
-	} else if c.extRequireTLS {
+	} else if c.tls && c.extRequireTLS {
 		// ../rfc/8689:202
 		// ../rfc/8689:143
 		c.xbwritelinef("250-REQUIRETLS")
@@ -1170,7 +1176,9 @@ func (c *conn) cmdHello(p *parser, ehlo bool) {
 		if c.tls && len(c.conn.(*tls.Conn).ConnectionState().PeerCertificates) > 0 && !c.viaHTTPS && !c.noTLSClientAuth {
 			mechs = "EXTERNAL " + mechs
 		}
-		c.xbwritelinef("250-AUTH %s", mechs)
+		if mechs != "" {
+			c.xbwritelinef("250-AUTH %s", mechs)
+		}
 		// ../rfc/4865:127
 		t := time.Now().Add(queue.FutureReleaseIntervalMax).UTC() // ../rfc/4865:98
 		c.xbwritelinef("250-FUTURERELEASE %d %s", queue.FutureReleaseIntervalMax/time.Second, t.Format(time.RFC3339))
@@ -1969,6 +1977,10 @@ func (c *conn) cmdData(p *parser) {
 	// ../rfc/5321:1994
 	c.xwritelinef("354 see you at the bare dot")
 
+	// The transaction ends with our response to the data, also for an error.
+	// ../rfc/5321:2036
+	defer c.rset()
+
 	// Mark as tracedata.
 	defer c.xtrace(mlog.LevelTracedata)()
 
@@ -1983,14 +1995,26 @@ func (c *conn) cmdData(p *parser) {
 	n, err := io.Copy(&limitWriter{maxSize: c.maxMessageSize, w: msgWriter}, dr)
 	c.xtrace(mlog.LevelTrace) // Restore.
 	if err != nil {
+		// What we read and drop is message data too, keep it out of the protocol trace.
+		discard := func(w io.Writer) error {
+			defer c.xtrace(mlog.LevelTracedata)()
+			_, err := io.Copy(w, dr)
+			return err
+		}
+
 		if errors.Is(err, errMessageTooLarge) {
 			// ../rfc/1870:136 and ../rfc/3463:382
 			ecode := smtp.SeSys3MsgLimitExceeded4
 			if n < config.DefaultMaxMsgSize {
 				ecode = smtp.SeMailbox2MsgLimitExceeded3
 			}
-			c.xwritecodeline(smtp.C451LocalErr, ecode, fmt.Sprintf("error copying data to file (%s)", mox.ReceivedID(c.cid)), err)
-			panic(fmt.Errorf("remote sent too much DATA: %w", errIO))
+			// Permanent, so the remote does not try again. It may only read our response after
+			// sending all data, so we read on, but not without limit.
+			if xerr := discard(&limitWriter{maxSize: c.maxMessageSize, w: io.Discard}); xerr != nil && !errors.Is(xerr, smtp.ErrCRLF) {
+				c.xwritecodeline(smtp.C552MailboxFull, ecode, "message too large", err)
+				panic(fmt.Errorf("remote sent too much DATA: %w", errIO))
+			}
+			xsmtpUserErrorf(smtp.C552MailboxFull, ecode, "message too large")
 		}
 
 		if errors.Is(err, smtp.ErrCRLF) {
@@ -2005,7 +2029,7 @@ func (c *conn) cmdData(p *parser) {
 		// deadlock. We have a timeout on our connection writes though, so worst case we'll
 		// abort the connection due to expiration.
 		c.xwritecodeline(smtp.C451LocalErr, smtp.SeSys3Other0, fmt.Sprintf("error copying data to file (%s)", mox.ReceivedID(c.cid)), err)
-		io.Copy(io.Discard, dr)
+		discard(io.Discard)
 		return
 	}
 
@@ -2129,7 +2153,8 @@ func (c *conn) cmdData(p *parser) {
 	with := "SMTP"
 	if c.msgsmtputf8 {
 		with = "UTF8SMTP"
-	} else if c.ehlo {
+	} else if c.ehlo || c.tls || c.account != nil {
+		// There is no "SMTPS" or "SMTPA", for a client that used HELO after TLS or AUTH.
 		with = "ESMTP"
 	}
 	if c.tls {
@@ -2162,8 +2187,9 @@ func (c *conn) cmdData(p *parser) {
 		// multiple recipients, so the message stays identical and a single smtp
 		// transaction can deliver, only transferring the data once.
 		if rcptTo != "" {
-			recvHdr.Add(" ", "for", "<"+rcptTo+">;")
+			recvHdr.Add(" ", "for", "<"+rcptTo+">")
 		}
+		recvHdr.Add("", ";") // ../rfc/5322:1653
 		recvHdr.Add(" ", time.Now().Format(message.RFC5322Z))
 		return recvHdr.String()
 	}
@@ -2241,8 +2267,8 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 	// ../rfc/5321:4131 ../rfc/6409:751
 	messageID := header.Get("Message-Id")
 	if messageID == "" {
-		messageID = mox.MessageIDGen(c.msgsmtputf8)
-		msgPrefix = append(msgPrefix, fmt.Sprintf("Message-Id: <%s>\r\n", messageID)...)
+		messageID = "<" + mox.MessageIDGen(c.msgsmtputf8) + ">"
+		msgPrefix = append(msgPrefix, fmt.Sprintf("Message-Id: %s\r\n", messageID)...)
 	}
 
 	// ../rfc/6409:745
@@ -2427,7 +2453,6 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 	c.transactionGood++
 	c.transactionBad-- // Compensate for early earlier pessimistic increase.
 
-	c.rset()
 	c.xwritecodeline(smtp.C250Completed, smtp.SeMailbox2Other0, "it is done", nil)
 }
 
@@ -2627,7 +2652,14 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 	}
 
 	// With rspamd configured, a check of the message for a delivered address.
-	rspamdCheck := c.rspamdCheck(ctx, recvHdrFor, iprevName, dataFile, msgWriter.Size)
+	rspamdCheck := c.rspamdCheck(ctx, recvHdrFor, iprevName, dataFile, part.BodyOffset, msgWriter.Size)
+
+	// The checks above, and rspamd, get the message as it was sent and signed.
+	if n, err := message.HideAuthResults(dataFile, part.BodyOffset, c.hostname, mox.Conf.Static.HostnameDomain); err != nil {
+		xsmtpServerErrorf(errCodes(smtp.C451LocalErr, smtp.SeSys3Other0, err), "removing authentication-results: %v", err)
+	} else if n > 0 {
+		c.log.Info("renamed headers in message that claimed to be authentication-results by us", slog.Int("count", n))
+	}
 
 	// Prepare a message, analyze it against account's junk filter.
 	// The returned analysis has an open account that must be closed by the caller.
@@ -2781,8 +2813,8 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		if a0.dmarcOverrideReason != "" {
 			dmarcOverrides = []string{a0.dmarcOverrideReason}
 		}
-		if auth.dmarcResult.Record != nil && !auth.dmarcUse {
-			dmarcOverrides = append(dmarcOverrides, string(dmarcrpt.PolicyOverrideSampledOut))
+		if auth.dmarcResult.Override != "" {
+			dmarcOverrides = append(dmarcOverrides, auth.dmarcResult.Override)
 		}
 
 		// Add per-recipient DMARC method to Authentication-Results. Each account can have
@@ -3016,7 +3048,6 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 
 	c.transactionGood++
 	c.transactionBad-- // Compensate for early earlier pessimistic increase.
-	c.rset()
 	c.xwritecodeline(smtp.C250Completed, smtp.SeMailbox2Other0, "it is done", nil)
 }
 
@@ -3058,9 +3089,8 @@ func reasonHeader(reason string, text []string) string {
 func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp.Path, msgFrom smtp.Address, auth authentication, a0 *analysis, dmarcOverrides []string) {
 	// Disposition holds our decision on whether to accept the message. Not what the
 	// DMARC evaluation resulted in. We can override, e.g. because of mailing lists,
-	// forwarding, or local policy.
-	// We treat quarantine as reject, so never claim to quarantine.
-	// ../rfc/7489:1691
+	// forwarding, or local policy. We treat quarantine as reject, so never claim to
+	// quarantine. ../rfc/9990:482
 	disposition := dmarcrpt.DispositionNone
 	if !a0.accept {
 		disposition = dmarcrpt.DispositionReject
@@ -3111,6 +3141,14 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 	if r.SubdomainPolicy == dmarc.PolicyEmpty {
 		sp = dmarcrpt.Disposition(r.Policy)
 	}
+	np := dmarcrpt.Disposition(r.NonexistentPolicy)
+	if r.NonexistentPolicy == dmarc.PolicyEmpty {
+		np = sp
+	}
+	testing := "n"
+	if r.Testing {
+		testing = "y"
+	}
 	eval := dmarcdb.Evaluation{
 		// Evaluated and IntervalHours set by AddEvaluation.
 		PolicyDomain: auth.dmarcResult.Domain.Name(),
@@ -3125,12 +3163,15 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 		Addresses: addresses,
 
 		PolicyPublished: dmarcrpt.PolicyPublished{
-			Domain:          auth.dmarcResult.Domain.Name(),
-			ADKIM:           dmarcrpt.Alignment(r.ADKIM),
-			ASPF:            dmarcrpt.Alignment(r.ASPF),
-			Policy:          dmarcrpt.Disposition(r.Policy),
-			SubdomainPolicy: sp,
-			Percentage:      r.Percentage,
+			Domain:            auth.dmarcResult.Domain.Name(),
+			ADKIM:             dmarcrpt.Alignment(r.ADKIM),
+			ASPF:              dmarcrpt.Alignment(r.ASPF),
+			Policy:            dmarcrpt.Disposition(r.Policy),
+			SubdomainPolicy:   sp,
+			NonexistentPolicy: np,
+			Percentage:        r.Percentage,
+			Testing:           testing,
+			DiscoveryMethod:   "treewalk",
 			// We don't save ReportingOptions, we don't do per-message failure reporting.
 		},
 		SourceIP:        c.remoteIP.String(),
@@ -3144,17 +3185,42 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 
 	for _, s := range dmarcOverrides {
 		reason := dmarcrpt.PolicyOverrideReason{Type: dmarcrpt.PolicyOverride(s)}
+		if s == "sampled_out" {
+			// No longer a type of its own. ../rfc/9990:1533
+			reason = dmarcrpt.PolicyOverrideReason{Type: dmarcrpt.PolicyOverrideOther, Comment: fmt.Sprintf("sampled out, pct=%d", r.Percentage)}
+		}
+		eval.OverrideReasons = append(eval.OverrideReasons, reason)
+	}
+	// A disposition that isn't the policy needs a reason. ../rfc/9990:482
+	if p := dmarcrpt.Disposition(auth.dmarcResult.Policy); auth.dmarcResult.Status != dmarc.StatusPass && len(eval.OverrideReasons) == 0 && disposition != p {
+		reason := dmarcrpt.PolicyOverrideReason{Type: dmarcrpt.PolicyOverrideLocalPolicy}
+		if disposition == dmarcrpt.DispositionReject {
+			reason.Comment = "quarantine is treated as reject"
+		} else if auth.dmarcResult.Status == dmarc.StatusTemperror {
+			reason.Comment = "temporary error during evaluation"
+		}
 		eval.OverrideReasons = append(eval.OverrideReasons, reason)
 	}
 
-	// We'll include all signatures for the organizational domain, even if they weren't
-	// relevant due to strict alignment requirement.
-	for _, dkimResult := range auth.dkimResults {
+	// All signatures are included, those relevant for DMARC first. ../rfc/9990:647
+	dkimRank := func(r dkim.Result) int {
+		if r.Sig == nil || r.Status != dkim.StatusPass {
+			return 3
+		} else if r.Sig.Domain == msgFrom.Domain {
+			return 0
+		} else if publicsuffix.Lookup(ctx, log.Logger, msgFrom.Domain) == publicsuffix.Lookup(ctx, log.Logger, r.Sig.Domain) {
+			return 1
+		}
+		return 2
+	}
+	dkimResults := slices.Clone(auth.dkimResults)
+	slices.SortStableFunc(dkimResults, func(a, b dkim.Result) int { return dkimRank(a) - dkimRank(b) })
+	for _, dkimResult := range dkimResults {
 		// Signatures that fail cost the sender nothing, and each is stored and reported.
 		if len(eval.DKIMResults) >= dkim.MaxVerify {
 			break
 		}
-		if dkimResult.Sig == nil || publicsuffix.Lookup(ctx, log.Logger, msgFrom.Domain) != publicsuffix.Lookup(ctx, log.Logger, dkimResult.Sig.Domain) {
+		if dkimResult.Sig == nil {
 			continue
 		}
 		r := dmarcrpt.DKIMAuthResult{
@@ -3169,7 +3235,9 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 	case spf.ReceivedHELO:
 		spfAuthResult := dmarcrpt.SPFAuthResult{
 			Domain: auth.spfArgs.HelloDomain.String(), // Can be unicode and also IP.
-			Scope:  dmarcrpt.SPFDomainScopeHelo,
+			// Only checked for an empty "MAIL FROM", for which it is the identity. The scope
+			// "helo" no longer exists. ../rfc/9990:599 ../rfc/7208:467
+			Scope:  dmarcrpt.SPFDomainScopeMailFrom,
 			Result: dmarcrpt.SPFResult(auth.receivedSPF.Result),
 		}
 		eval.SPFResults = []dmarcrpt.SPFAuthResult{spfAuthResult}
@@ -3642,7 +3710,7 @@ func (c *conn) authenticate(ctx context.Context, msgFrom smtp.Address, dataFile 
 		},
 	}
 
-	if dmarcResult.Status == dmarc.StatusPass && msgFromValidation == store.ValidationRelaxed {
+	if dmarcResult.Status == dmarc.StatusPass && msgFromValidation != store.ValidationStrict {
 		msgFromValidation = store.ValidationDMARC
 	}
 

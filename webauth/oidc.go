@@ -561,7 +561,7 @@ func OIDCHandle(sessionAuth SessionAuth, kind, cookiePath string, isForwarded bo
 		return false
 	}
 	if r.Method != "GET" {
-		http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "GET")
 		return true
 	}
 	ctx := context.WithValue(r.Context(), mlog.CidKey, mox.Cid())

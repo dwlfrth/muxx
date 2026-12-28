@@ -180,7 +180,7 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 			}
 		}
 		d.m.DKIMDomains = dkimdoms
-		dmarcOverrideReason = string(dmarcrpt.PolicyOverrideForwarded)
+		dmarcOverrideReason = string(dmarcrpt.PolicyOverrideTrustedForwarder)
 		log.Info("forwarded message, clearing identifying signals of forwarding mail server")
 		addReasonText("ruleset indicates forwarded message")
 	}

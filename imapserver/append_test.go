@@ -82,6 +82,7 @@ func testAppend(t *testing.T, uidonly bool) {
 			MediaType:    "APPLICATION",
 			MediaSubtype: "OCTET-STREAM",
 			BodyFields: imapclient.BodyFields{
+				CTE:    "7BIT",
 				Octets: 4,
 			},
 		},

@@ -5,6 +5,7 @@ package imapserver
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxio"
+	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
 )
 
@@ -616,7 +618,7 @@ func xenvelope(p *message.Part) token {
 	}
 	var subject token = nilt
 	if env.Subject != "" {
-		subject = string0(env.Subject)
+		subject = headerText(env.Subject)
 	}
 	var inReplyTo token = nilt
 	if env.InReplyTo != "" {
@@ -635,9 +637,13 @@ func xenvelope(p *message.Part) token {
 		for _, a := range l {
 			var name token = nilt
 			if a.Name != "" {
-				name = string0(a.Name)
+				name = headerText(a.Name)
 			}
+			// Without quoting. ../rfc/9051:6313 ../rfc/3501:4541
 			user := string0(a.User)
+			if lp, err := smtp.ParseLocalpart(a.User); err == nil {
+				user = string0(lp)
+			}
 			var host token = nilt
 			if a.Host != "" {
 				host = string0(a.Host)
@@ -692,12 +698,12 @@ func (cmd *fetchCmd) xbinaryMessageReader(p *message.Part) io.Reader {
 func (cmd *fetchCmd) xmodifiedHeader(p *message.Part, fields []string, not bool) io.Reader {
 	return cmd.xfilterHeader(p, func(key string) bool {
 		return not != slices.ContainsFunc(fields, func(f string) bool { return strings.EqualFold(key, f) })
-	}, true)
+	})
 }
 
 // xfilterHeader returns the header with only the fields for which keep returns true,
-// and the empty line that ends the header if keepEnd is set.
-func (cmd *fetchCmd) xfilterHeader(p *message.Part, keep func(key string) bool, keepEnd bool) io.Reader {
+// and the empty line that ends the header.
+func (cmd *fetchCmd) xfilterHeader(p *message.Part, keep func(key string) bool) io.Reader {
 	h, err := io.ReadAll(p.HeaderReader())
 	cmd.xcheckf(err, "reading header")
 
@@ -708,7 +714,7 @@ func (cmd *fetchCmd) xfilterHeader(p *message.Part, keep func(key string) bool, 
 			continue
 		}
 		if len(line) == 2 {
-			kept = keepEnd
+			kept = true
 		} else if line[0] != ' ' && line[0] != '\t' {
 			key, _, _ := bytes.Cut(line, []byte(":"))
 			kept = keep(string(bytes.TrimRight(key, " \t")))
@@ -729,7 +735,7 @@ func (cmd *fetchCmd) xbinary(a fetchAtt) (string, token) {
 		if a.partial != nil {
 			r = cmd.xpartialReader(a.partial, r)
 		}
-		return cmd.sectionRespField(a), readerSyncliteral{r}
+		return cmd.sectionRespField(a), readerSyncliteral{r, true}
 	}
 
 	p := cmd.xpartnumsDeref(a.sectionBinary, part)
@@ -753,7 +759,7 @@ func (cmd *fetchCmd) xbinary(a fetchAtt) (string, token) {
 	if a.partial != nil {
 		r = cmd.xpartialReader(a.partial, r)
 	}
-	return cmd.sectionRespField(a), readerSyncliteral{r}
+	return cmd.sectionRespField(a), readerSyncliteral{r, true}
 }
 
 func (cmd *fetchCmd) xpartialReader(partial *partial, r io.Reader) io.Reader {
@@ -796,7 +802,7 @@ func (cmd *fetchCmd) xbody(a fetchAtt) (string, token) {
 	if a.partial != nil {
 		sr = cmd.xpartialReader(a.partial, sr)
 	}
-	return respField, readerSyncliteral{sr}
+	return respField, readerSyncliteral{sr, false}
 }
 
 func (cmd *fetchCmd) xpartnumsDeref(nums []uint32, p *message.Part) *message.Part {
@@ -852,7 +858,7 @@ func (cmd *fetchCmd) xsection(section *sectionSpec, p *message.Part) io.Reader {
 	// MIME header, see ../rfc/9051:4514 ../rfc/2045:1652
 	return cmd.xfilterHeader(p, func(key string) bool {
 		return len(key) >= len("Content-") && strings.EqualFold(key[:len("Content-")], "Content-")
-	}, false)
+	})
 }
 
 func (cmd *fetchCmd) xsectionMsgtext(smt *sectionMsgtext, p *message.Part) io.Reader {
@@ -924,17 +930,17 @@ func bodyFldParams(p *message.Part) token {
 	if len(p.ContentTypeParams) == 0 {
 		return nilt
 	}
-	params := make(listspace, 0, 2*len(p.ContentTypeParams))
+	params := make(listspace, 0, len(p.ContentTypeParams))
 	// Ensure same ordering, easier for testing.
 	for _, k := range slices.Sorted(maps.Keys(p.ContentTypeParams)) {
 		v := p.ContentTypeParams[k]
-		params = append(params, string0(strings.ToUpper(k)), string0(v))
+		params = append(params, mimeParam{strings.ToUpper(k), v})
 	}
 	return params
 }
 
 func bodyFldEnc(cte *string) token {
-	var s string
+	s := "7BIT" // Default. ../rfc/2045:790
 	if cte != nil {
 		s = *cte
 	}
@@ -964,17 +970,16 @@ func bodyFldDisp(log mlog.Log, p *message.Part) token {
 	// And decodes character sets and removes language tags, like
 	// "title*0*=us-ascii'en'hello%20world. ../rfc/2231:210
 
-	disp, params, err := mime.ParseMediaType(*p.ContentDisposition)
-	if err != nil {
+	disp, params, err := message.ParseMediaType(*p.ContentDisposition)
+	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
 		log.Debugx("parsing content-disposition, ignoring", err, slog.String("header", *p.ContentDisposition))
 		return nilt
 	} else if len(params) == 0 {
-		log.Debug("content-disposition has no parameters, ignoring", slog.String("header", *p.ContentDisposition))
-		return nilt
+		return listspace{string0(disp), nilt}
 	}
 	var fields listspace
 	for _, k := range slices.Sorted(maps.Keys(params)) {
-		fields = append(fields, string0(k), string0(params[k]))
+		fields = append(fields, mimeParam{k, params[k]})
 	}
 	return listspace{string0(disp), fields}
 }
@@ -1005,6 +1010,14 @@ func bodyFldLoc(p *message.Part) token {
 // xbodystructure returns a "body".
 // calls itself for multipart messages and message/{rfc822,global}.
 func xbodystructure(log mlog.Log, p *message.Part, extensible bool) token {
+	if p.MediaType == "" {
+		// Without Content-Type. ../rfc/2045:735
+		np := *p
+		np.MediaType, np.MediaSubType = "TEXT", "PLAIN"
+		np.ContentTypeParams = map[string]string{"charset": "US-ASCII"}
+		p = &np
+	}
+
 	if p.MediaType == "MULTIPART" {
 		// Multipart, ../rfc/9051:6355 ../rfc/9051:6411
 		var bodies concat

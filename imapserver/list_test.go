@@ -61,8 +61,10 @@ func testListBasic(t *testing.T, uidonly bool) {
 	tc.last(tc.client.List("INBOX/*"))
 	tc.xuntagged(ulist("Inbox/todo"))
 
-	// No match because we are only touching various casings of the full "INBOX".
+	// INBOX must be listed for patterns that match it in uppercase. ../rfc/9051:2418
 	tc.last(tc.client.List("INBO*"))
+	tc.xuntagged(ulist("Inbox"), ulist("Inbox/todo"))
+	tc.last(tc.client.List("inbo*"))
 	tc.xuntagged()
 }
 
@@ -180,9 +182,9 @@ func testListExtended(t *testing.T, uidonly bool) {
 	tc.last(tc.client.ListFull(false, "INBOX/*"))
 	tc.xuntagged(xlist("Inbox/todo"), ustatus("Inbox/todo"))
 
-	// No match because we are only touching various casings of the full "INBOX".
+	// INBOX must be listed for patterns that match it in uppercase. ../rfc/9051:2418
 	tc.last(tc.client.ListFull(false, "INBO*"))
-	tc.xuntagged()
+	tc.xuntagged(ulist("Inbox", Fhaschildren, Fsubscribed), ustatus("Inbox"), xlist("Inbox/todo"), ustatus("Inbox/todo"))
 
 	tc.last(tc.client.ListFull(true, "Inbox"))
 	tc.xuntagged(xchildlist("Inbox", Fsubscribed, Fhaschildren), ustatus("Inbox"))

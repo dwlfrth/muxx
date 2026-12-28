@@ -310,6 +310,18 @@ func TestDial(t *testing.T) {
 	}
 	test(resolver, recordDANETACertSHA256, nil)
 
+	// With SHA2-512, SHA2-256 is ignored for the same usage and selector. ../rfc/7671:1306
+	mismatch512 := recordDANEEESPKISHA512
+	mismatch512.CertAssoc = make([]byte, sha512.Size)
+	resolver = dns.MockResolver{
+		A:            map[string][]string{"localhost.": {"127.0.0.1"}},
+		TLSA:         map[string][]adns.TLSA{tlsaName: {recordDANEEESPKISHA256, mismatch512}},
+		AllAuthentic: true,
+	}
+	test(resolver, zeroRecord, ErrNoMatch)
+	resolver.TLSA[tlsaName] = append(resolver.TLSA[tlsaName], recordDANEEESPKIFull, recordDANETACertSHA256)
+	test(resolver, recordDANEEESPKIFull, nil)
+
 	// Invalid DANE-EE record.
 	resolver = dns.MockResolver{
 		A: map[string][]string{

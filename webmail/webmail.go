@@ -262,7 +262,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			h.Set("Referrer-Policy", "same-origin")
 			webmailFile.Serve(ctx, log, w, r)
 		default:
-			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET, HEAD")
 		}
 		return
 
@@ -273,14 +273,14 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 			h.Set("Content-Type", "text/plain; charset=utf-8")
 			mox.LicensesWrite(w)
 		default:
-			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET, HEAD")
 		}
 		return
 
 	case "/msg.js", "/text.js":
 		switch r.Method {
 		default:
-			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET, HEAD")
 			return
 		case "GET", "HEAD":
 		}
@@ -299,7 +299,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
 	// Only allow POST for calls, they will not work cross-domain without CORS.
 	if isAPI && r.URL.Path != "/api/" && r.Method != "POST" {
-		http.Error(w, "405 - method not allowed - use post", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "POST")
 		return
 	}
 
@@ -372,7 +372,7 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 	// (valid HTTP route and method).
 	xprepare := func() (acc *store.Account, moreHeaders []string, m store.Message, msgr *store.MsgReader, p message.Part, cleanup func(), ok bool) {
 		if r.Method != "GET" {
-			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET")
 			return
 		}
 

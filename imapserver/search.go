@@ -221,10 +221,13 @@ func (c *conn) cmdxSearch(isUID, isE bool, tag, cmd string, p *parser) {
 					q.SortAsc("Name")
 					for mb, err := range q.All() {
 						xcheckf(err, "list mailboxes")
-						if mb.Name != "Inbox" && !strings.HasPrefix(mb.Name, "Inbox/") {
+						if !strings.HasPrefix(mb.Name, "Inbox") {
 							break
 						}
-						m[mb.ID] = mb
+						// Names like "Inbox-old" sort before "Inbox/a".
+						if mb.Name == "Inbox" || strings.HasPrefix(mb.Name, "Inbox/") {
+							m[mb.ID] = mb
+						}
 					}
 
 					conf, _ := c.account.Conf()
@@ -294,10 +297,11 @@ func (c *conn) cmdxSearch(isUID, isE bool, tag, cmd string, p *parser) {
 						q.SortAsc("Name")
 						for mb, err := range q.All() {
 							xcheckf(err, "list mailboxes")
-							if mb.Name != name && !strings.HasPrefix(mb.Name, name+"/") {
+							if !strings.HasPrefix(mb.Name, name) {
 								break
 							}
-							if !one || mb.Name == name || len(strings.Split(mb.Name, "/")) == ntoken {
+							// Names like "a-old" sort before "a/b".
+							if mb.Name == name || strings.HasPrefix(mb.Name, name+"/") && (!one || len(strings.Split(mb.Name, "/")) == ntoken) {
 								m[mb.ID] = mb
 							}
 						}
@@ -699,7 +703,8 @@ func (s *search) match0(sk searchKey) bool {
 			return false
 		}
 		for _, v := range h.Values(field) {
-			if strings.Contains(strings.ToLower(v), lower) {
+			// ../rfc/3501:2767
+			if strings.Contains(strings.ToLower(message.DecodeHeader(v)), lower) {
 				return true
 			}
 		}

@@ -10,7 +10,6 @@ package message
 import (
 	"bufio"
 	"bytes"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -446,7 +445,7 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 	}
 
 	ct := p.header.Get("Content-Type")
-	mt, params, err := mime.ParseMediaType(ct)
+	mt, params, err := ParseMediaType(ct)
 	if err != nil && ct != "" {
 		if Pedantic || strict {
 			return p, fmt.Errorf("%w: %s: %q", ErrBadContentType, err, ct)
@@ -491,13 +490,15 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 			p.MediaSubType = t[1]
 			p.ContentTypeParams = params
 		}
+	} else if ct == "" && parent != nil && parent.MediaType == "MULTIPART" && parent.MediaSubType == "DIGEST" {
+		p.MediaType, p.MediaSubType = "MESSAGE", "RFC822" // ../rfc/2046:1449
 	}
 
 	p.ContentID = p.headerGet("Content-Id")
 	p.ContentDescription = p.headerGet("Content-Description")
 	cte := p.headerGet("Content-Transfer-Encoding")
 	if cte != nil {
-		s := strings.ToUpper(*cte)
+		s := strings.ToUpper(strings.TrimSpace(RemoveComments(*cte)))
 		cte = &s
 	}
 	p.ContentTransferEncoding = cte
@@ -633,6 +634,15 @@ func parseHeader(r io.Reader) (textproto.MIMEHeader, error) {
 
 var wordDecoder = mime.WordDecoder{CharsetReader: charsetReader}
 
+// DecodeHeader returns the header value s with its encoded-words decoded, or s
+// itself if that fails, e.g. for an unknown character set.
+func DecodeHeader(s string) string {
+	if d, err := wordDecoder.DecodeHeader(s); err == nil {
+		return d
+	}
+	return s
+}
+
 func parseEnvelope(log mlog.Log, h mail.Header) (*Envelope, error) {
 	date, _ := h.Date()
 
@@ -647,10 +657,7 @@ func parseEnvelope(log mlog.Log, h mail.Header) (*Envelope, error) {
 		date = time.Unix(date.Unix(), 0).UTC()
 	}
 
-	subject := h.Get("Subject")
-	if s, err := wordDecoder.DecodeHeader(subject); err == nil {
-		subject = s
-	}
+	subject := DecodeHeader(h.Get("Subject"))
 
 	env := &Envelope{
 		date,
@@ -682,7 +689,12 @@ func parseAddressList(log mlog.Log, h mail.Header, k string) []Address {
 			var user, host string
 			addr, err := smtp.ParseNetMailAddress(a.Address)
 			if err != nil {
-				log.Infox("parsing address (continuing)", err, slog.Any("netmailaddress", a.Address))
+				// E.g. an address literal. Keep it readable: users of the host parse it.
+				// ../rfc/5322:959
+				log.Debugx("parsing address (continuing)", err, slog.Any("netmailaddress", a.Address))
+				if i := strings.LastIndex(a.Address, "@"); i >= 0 {
+					user, host = smtp.Localpart(a.Address[:i]).String(), a.Address[i+1:]
+				}
 			} else {
 				user = addr.Localpart.String()
 				host = addr.Domain.ASCII
@@ -819,7 +831,7 @@ func (p *Part) DispositionFilename() (disposition string, filename string, err e
 	var disp string
 	var params map[string]string
 	if cd != nil && *cd != "" {
-		disp, params, err = mime.ParseMediaType(*cd)
+		disp, params, err = ParseMediaType(*cd)
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("%w: parsing disposition header: %v", ErrParamEncoding, err)
@@ -946,11 +958,102 @@ func newDecoder(cte *string, r io.Reader) io.Reader {
 	// ../rfc/2045:775
 	switch s {
 	case "BASE64":
-		return base64.NewDecoder(base64.StdEncoding, r)
+		return &base64Reader{r: bufio.NewReader(r)}
 	case "QUOTED-PRINTABLE":
 		return quotedprintable.NewReader(r)
 	}
 	return r
+}
+
+// base64Reader decodes base64, ignoring all characters that are not base64, up to
+// any padding. ../rfc/2045:1337
+type base64Reader struct {
+	r     *bufio.Reader
+	v     uint32 // Bits not yet returned.
+	nbits int
+	done  bool // After padding, we still read, for finding the end of the part.
+}
+
+func (d *base64Reader) Read(buf []byte) (n int, err error) {
+	for n < len(buf) {
+		c, err := d.r.ReadByte()
+		if err != nil {
+			return n, err
+		}
+		var v byte
+		switch {
+		case d.done:
+			continue
+		case c >= 'A' && c <= 'Z':
+			v = c - 'A'
+		case c >= 'a' && c <= 'z':
+			v = c - 'a' + 26
+		case c >= '0' && c <= '9':
+			v = c - '0' + 52
+		case c == '+':
+			v = 62
+		case c == '/':
+			v = 63
+		case c == '=':
+			d.done = true
+			continue
+		default:
+			continue
+		}
+		d.v = d.v<<6 | uint32(v)
+		d.nbits += 6
+		if d.nbits >= 8 {
+			d.nbits -= 8
+			buf[n] = byte(d.v >> d.nbits)
+			n++
+		}
+	}
+	return n, nil
+}
+
+// ParseMediaType is like mime.ParseMediaType, but also for values with comments.
+// ../rfc/2045:512
+func ParseMediaType(s string) (string, map[string]string, error) {
+	mt, params, err := mime.ParseMediaType(s)
+	if err != nil {
+		if ns := RemoveComments(s); ns != s {
+			return mime.ParseMediaType(ns)
+		}
+	}
+	return mt, params, err
+}
+
+// RemoveComments removes comments from the value of a structured header field. If s
+// is not valid, it is returned unchanged. ../rfc/5322:636
+func RemoveComments(s string) string {
+	if !strings.Contains(s, "(") {
+		return s
+	}
+	var r strings.Builder
+	var quoted, escaped bool
+	depth := 0
+	for _, c := range []byte(s) {
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && (quoted || depth > 0):
+			escaped = true
+		case c == '"' && depth == 0:
+			quoted = !quoted
+		case c == '(' && !quoted:
+			depth++
+		case c == ')' && depth > 0:
+			depth--
+			continue
+		}
+		if depth == 0 {
+			r.WriteByte(c)
+		}
+	}
+	if quoted || depth > 0 {
+		return s
+	}
+	return r.String()
 }
 
 // RawReader returns a reader for the raw, undecoded body content. E.g. with

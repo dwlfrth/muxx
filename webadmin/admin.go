@@ -149,7 +149,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 		case "GET", "HEAD":
 			webadminFile.Serve(ctx, log, w, r)
 		default:
-			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET, HEAD")
 		}
 		return
 	} else if r.URL.Path == "/licenses.txt" {
@@ -158,7 +158,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			mox.LicensesWrite(w)
 		default:
-			http.Error(w, "405 - method not allowed - use get", http.StatusMethodNotAllowed)
+			mox.MethodNotAllowed(w, "GET, HEAD")
 		}
 		return
 	}
@@ -166,7 +166,7 @@ func handle(apiHandler http.Handler, isForwarded bool, w http.ResponseWriter, r 
 	isAPI := strings.HasPrefix(r.URL.Path, "/api/")
 	// Only allow POST for calls, they will not work cross-domain without CORS.
 	if isAPI && r.URL.Path != "/api/" && r.Method != "POST" {
-		http.Error(w, "405 - method not allowed - use post", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "POST")
 		return
 	}
 
@@ -524,7 +524,7 @@ func (Admin) DMARCSummaries(ctx context.Context, start, end time.Time, domain st
 			sum.Total += n
 
 			switch record.Row.PolicyEvaluated.Disposition {
-			case dmarcrpt.DispositionNone:
+			case dmarcrpt.DispositionNone, dmarcrpt.DispositionPass:
 				sum.DispositionNone += n
 			case dmarcrpt.DispositionQuarantine:
 				sum.DispositionQuarantine += n

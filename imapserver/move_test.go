@@ -88,7 +88,8 @@ func testMove(t *testing.T, uidonly bool) {
 	tc2.transactf("ok", "noop") // Drain.
 	tc3.transactf("ok", "noop") // Drain.
 
-	tc.transactf("no", "uid move 1:4 Trash") // No match.
+	tc.transactf("ok", "uid move 1:4 Trash") // No match, not an error.
+	tc.xuntagged()
 	tc.transactf("ok", "uid move 6:5 Trash")
 	if uidonly {
 		tc.xuntagged(

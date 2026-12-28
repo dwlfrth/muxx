@@ -131,6 +131,10 @@ func TestHealth(t *testing.T) {
 	if rw.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("health POST: got status %d, expected %d", rw.Code, http.StatusMethodNotAllowed)
 	}
+	// ../rfc/9110:4724
+	if allow := rw.Result().Header.Get("Allow"); allow != "GET, HEAD" {
+		t.Fatalf("health POST: got Allow %q", allow)
+	}
 }
 
 // Handlers reach the connection through loggingWriter, e.g. to limit the time to

@@ -317,7 +317,7 @@ type FailureDetailsJSON struct {
 	ReceivingMXHelo       string     `json:"receiving-mx-helo,omitempty"`
 	ReceivingIP           string     `json:"receiving-ip"`
 	FailedSessionCount    int64      `json:"failed-session-count"`
-	AdditionalInformation string     `json:"additional-information"`
+	AdditionalInformation string     `json:"additional-information,omitempty"`
 	FailureReasonCode     string     `json:"failure-reason-code"`
 }
 
@@ -485,7 +485,7 @@ func parseMessageReport(log mlog.Log, p message.Part, allow bool) (*ReportJSON, 
 		if err != nil {
 			return nil, err
 		}
-		if p.MediaSubType == "REPORT" && p.ContentTypeParams["report-type"] != "tlsrpt" {
+		if p.MediaSubType == "REPORT" && !strings.EqualFold(p.ContentTypeParams["report-type"], "tlsrpt") {
 			return nil, fmt.Errorf("unknown report-type parameter %q", p.ContentTypeParams["report-type"])
 		}
 		report, err := parseMessageReport(log, *sp, p.MediaSubType == "REPORT")

@@ -382,7 +382,7 @@ type Canonicalization struct {
 }
 
 type Selector struct {
-	Hash             string           `sconf:"optional" sconf-doc:"sha256 (default) or (older, not recommended) sha1."`
+	Hash             string           `sconf:"optional" sconf-doc:"sha256 (default). Signatures with the older sha1 are no longer accepted by other mail servers."`
 	HashEffective    string           `sconf:"-"`
 	Canonicalization Canonicalization `sconf:"optional"`
 	Headers          []string         `sconf:"optional" sconf-doc:"Headers to sign with DKIM. If empty, a reasonable default set of headers is selected."`

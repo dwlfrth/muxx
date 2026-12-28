@@ -110,6 +110,23 @@ func TestSendReportDomain(t *testing.T) {
 	rcpts, _, kept = send("sender.example", resolver, "a@sender.example")
 	check("queue error for one address", rcpts, []string{"b@sender.example"}, kept, false)
 
+	// Special characters in the address are percent-encoded.
+	resolver.TXT["_dmarc.sender.example."] = []string{"v=DMARC1; rua=mailto:a%2Bdmarc@sender.example"}
+	rcpts, _, kept = send("sender.example", resolver, "")
+	check("encoded address", rcpts, []string{"a+dmarc@sender.example"}, kept, false)
+
+	// Same organization according to the public suffix list, but not to the DMARC
+	// records: needs an opt-in.
+	resolver.TXT["_dmarc.sender.example."] = []string{"v=DMARC1; psd=y; rua=mailto:a@sub.sender.example"}
+	rcpts, _, kept = send("sender.example", resolver, "")
+	check("other organization by record", rcpts, nil, kept, false)
+
+	// An opt-in with a replacement at another host: neither address gets the report.
+	resolver.TXT["_dmarc.sender.example."] = []string{"v=DMARC1; rua=mailto:a@other.example"}
+	resolver.TXT["sender.example._report._dmarc.other.example."] = []string{"v=DMARC1; rua=mailto:b@third.example"}
+	rcpts, _, kept = send("sender.example", resolver, "")
+	check("replacement at other host", rcpts, nil, kept, false)
+
 	// An error report has regular line endings.
 	resolver.TXT["_dmarc.sender.example."] = []string{"v=DMARC1; rua=mailto:a@sender.example!1"}
 	rcpts, texts, kept := send("sender.example", resolver, "")

@@ -162,7 +162,7 @@ func HandleStatic(h *config.WebStatic, compress bool, w http.ResponseWriter, r *
 			// E.g. an app that may generate this file for future requests to pick up.
 			return false
 		}
-		http.Error(w, "405 - method not allowed", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "GET, HEAD")
 		return true
 	}
 
@@ -198,7 +198,11 @@ func HandleStatic(h *config.WebStatic, compress bool, w http.ResponseWriter, r *
 		// file instead, and return an error to ServeContent so it stops. We still have all
 		// the useful behaviour (status code and headers) from ServeContent.
 		xw := w
-		if compress && mox.AcceptsGzip(r) && compressibleContent(content) {
+		compress := compress && compressibleContent(content)
+		if compress {
+			hdr.Add("Vary", "Accept-Encoding") // ../rfc/9110:5714
+		}
+		if compress && mox.AcceptsGzip(r) {
 			xw = &staticgzcacheReplacer{w, r, content.Name(), content, fi.ModTime(), fi.Size(), 0, false}
 		} else {
 			w.(*loggingWriter).Compress = false
@@ -542,14 +546,7 @@ func forwardWebsocket(h *config.WebForward, w http.ResponseWriter, r *http.Reque
 	}
 
 	// ../rfc/6455:1153
-	var connectionUpgrade bool
-	for s := range strings.SplitSeq(r.Header.Get("Connection"), ",") {
-		if strings.EqualFold(textproto.TrimString(s), "upgrade") {
-			connectionUpgrade = true
-			break
-		}
-	}
-	if !connectionUpgrade {
+	if !connectionUpgrade(r.Header) {
 		http.Error(w, "400 - bad request - connection header must be \"upgrade\""+recvid(r), http.StatusBadRequest)
 		lw.error(fmt.Errorf(`connection header is %q, must be "upgrade"`, r.Header.Get("Connection")))
 		return
@@ -809,6 +806,17 @@ func (c websocketConn) Read(buf []byte) (int, error) {
 	return c.r.Read(buf)
 }
 
+// connectionUpgrade returns whether the Connection header, a list, has "upgrade".
+// ../rfc/6455:1042 ../rfc/6455:1153
+func connectionUpgrade(h http.Header) bool {
+	for s := range strings.SplitSeq(strings.Join(h.Values("Connection"), ","), ",") {
+		if strings.EqualFold(textproto.TrimString(s), "upgrade") {
+			return true
+		}
+	}
+	return false
+}
+
 // Check that an HTTP response (from a backend) is a valid websocket response, i.e.
 // that it accepts the WebSocket "upgrade".
 // ../rfc/6455:1299
@@ -819,8 +827,8 @@ func checkWebsocketResponse(resp *http.Response, req *http.Request) error {
 	if upgrade := resp.Header.Get("Upgrade"); !strings.EqualFold(upgrade, "websocket") {
 		return fmt.Errorf(`%w: response http status is 101, but Upgrade header is %q, should be "websocket"`, errResponseNotWebsocket, upgrade)
 	}
-	if connection := resp.Header.Get("Connection"); !strings.EqualFold(connection, "upgrade") {
-		return fmt.Errorf(`%w: response http status is 101, Upgrade is websocket, but Connection header is %q, should be "Upgrade"`, errResponseNotWebsocket, connection)
+	if !connectionUpgrade(resp.Header) {
+		return fmt.Errorf(`%w: response http status is 101, Upgrade is websocket, but Connection header is %q, should have "Upgrade"`, errResponseNotWebsocket, resp.Header.Values("Connection"))
 	}
 	accept, err := base64.StdEncoding.DecodeString(resp.Header.Get("Sec-WebSocket-Accept"))
 	if err != nil {

@@ -49,7 +49,7 @@ func ParseReport(r io.Reader) (*Feedback, error) {
 	// KB compressed took 1.5 GB. MaxRecords usual records, of about 25 elements, have
 	// about 540,000 of these characters.
 	r = &moxio.CharLimitReader{R: r, Chars: "<=", Limit: 700_000}
-	var feedback Feedback
+	feedback := Feedback{PolicyPublished: PolicyPublished{Percentage: 100}}
 	d := xml.NewTokenDecoder(&recordLimiter{d: xml.NewDecoder(r)})
 	if err := d.Decode(&feedback); err != nil {
 		return nil, err
@@ -102,7 +102,7 @@ func parseReport(log mlog.Log, p message.Part) (*Feedback, error) {
 	r := p.Reader()
 
 	// If no (useful) content-type is set, try to detect it.
-	if ct == "" || ct == "application/octet-stream" {
+	if ct == "/" || ct == "application/octet-stream" {
 		data := make([]byte, 512)
 		n, err := io.ReadFull(r, data)
 		if err == io.EOF {
@@ -111,7 +111,7 @@ func parseReport(log mlog.Log, p message.Part) (*Feedback, error) {
 			return nil, fmt.Errorf("reading application/octet-stream for content-type detection: %v", err)
 		}
 		data = data[:n]
-		ct = http.DetectContentType(data)
+		ct, _, _ = strings.Cut(http.DetectContentType(data), ";") // Without charset.
 		r = io.MultiReader(bytes.NewReader(data), r)
 	}
 

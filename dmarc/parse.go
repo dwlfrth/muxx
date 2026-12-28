@@ -18,147 +18,178 @@ func (e parseErr) Error() string {
 // Keywords are case-insensitive in DMARC, and returned in lower case for easy
 // comparison. Addresses keep their case.
 //
-// DefaultRecord provides default values for tags not present in s.
+// DefaultRecord provides default values for tags not present in s. Unknown tags are
+// ignored, and so are tags with a syntax error, which are returned in Invalid. A
+// record without a valid policy is returned with policy "none" if it has an address
+// for aggregate reports, and with an error otherwise.
 //
 // isdmarc indicates if the record starts tag "v" with value "DMARC1", and should
-// be treated as a valid DMARC record. Used to detect possibly multiple DMARC
-// records (invalid) for a domain with multiple TXT record (quite common).
+// be treated as a DMARC record. Used to detect possibly multiple DMARC records
+// (invalid) for a domain with multiple TXT record (quite common). If set, record is
+// not nil, also in case of an error.
 func ParseRecord(s string) (record *Record, isdmarc bool, rerr error) {
-	return parseRecord(s, true)
+	r, isdmarc, err := ParseRecordNoRequired(s)
+	if err != nil {
+		return r, isdmarc, err
+	}
+
+	// ../rfc/9989:1318
+	invalid := func(p Policy, optional bool) bool {
+		return !(p == PolicyNone || p == PolicyQuarantine || p == PolicyReject || optional && p == PolicyEmpty)
+	}
+	if invalid(r.Policy, false) || invalid(r.SubdomainPolicy, true) || invalid(r.NonexistentPolicy, true) {
+		r.Policy = PolicyNone
+		r.SubdomainPolicy = PolicyEmpty
+		r.NonexistentPolicy = PolicyEmpty
+		if len(r.AggregateReportAddresses) == 0 {
+			return r, true, parseErr("invalid (subdomain)policy and no valid aggregate reporting address")
+		}
+	}
+	return r, true, nil
 }
 
-// ParseRecordNoRequired is like ParseRecord, but don't check for required fields
-// for regular DMARC records. Useful for checking the _report._dmarc record,
-// used for opting into receiving reports for other domains.
+// ParseRecordNoRequired is like ParseRecord, but doesn't check the policies. For the
+// _report._dmarc record, used for opting into receiving reports for other domains.
 func ParseRecordNoRequired(s string) (record *Record, isdmarc bool, rerr error) {
-	return parseRecord(s, false)
-}
+	version, tags, _ := strings.Cut(s, ";")
 
-func parseRecord(s string, checkRequired bool) (record *Record, isdmarc bool, rerr error) {
-	defer func() {
-		x := recover()
-		if x == nil {
-			return
-		}
-		if err, ok := x.(parseErr); ok {
-			rerr = err
-			return
-		}
-		panic(x)
-	}()
-
-	r := DefaultRecord
-	p := newParser(s)
-
-	// v= is required and must be first. ../rfc/7489:1099
-	p.xtake("v")
-	p.wsp()
-	p.xtake("=")
-	p.wsp()
-	r.Version = p.xtakecase("DMARC1")
-	p.wsp()
-	p.xtake(";")
-	isdmarc = true
-	seen := map[string]bool{}
-	for {
-		p.wsp()
-		if p.empty() {
-			break
-		}
-		W := p.xword()
-		w := strings.ToLower(W)
-		if seen[w] {
-			// RFC does not say anything about duplicate tags. They can only confuse, so we
-			// don't allow them.
-			p.xerrorf("duplicate tag %q", W)
-		}
-		seen[w] = true
+	// v= is required and must be first. ../rfc/9989:1007
+	err := parse(version, func(p *parser) {
+		p.xtake("v")
 		p.wsp()
 		p.xtake("=")
 		p.wsp()
-		switch w {
-		default:
-			// ../rfc/7489:924 implies that we should know how to parse unknown tags.
-			// The formal definition at ../rfc/7489:1127 does not allow for unknown tags.
-			// We just parse until the next semicolon or end.
-			for !p.empty() {
-				if p.peek(';') {
-					break
-				}
-				p.xtaken(1)
-			}
-		case "p":
-			if len(seen) != 1 {
-				// ../rfc/7489:1105
-				p.xerrorf("p= (policy) must be first tag")
-			}
-			r.Policy = Policy(p.xtakelist("none", "quarantine", "reject"))
-		case "sp":
-			r.SubdomainPolicy = Policy(p.xkeyword())
-			// note: we check if the value is valid before returning.
-		case "rua":
-			r.AggregateReportAddresses = append(r.AggregateReportAddresses, p.xuri())
-			p.wsp()
-			for p.take(",") {
-				p.wsp()
-				r.AggregateReportAddresses = append(r.AggregateReportAddresses, p.xuri())
-				p.wsp()
-			}
-		case "ruf":
-			r.FailureReportAddresses = append(r.FailureReportAddresses, p.xuri())
-			p.wsp()
-			for p.take(",") {
-				p.wsp()
-				r.FailureReportAddresses = append(r.FailureReportAddresses, p.xuri())
-				p.wsp()
-			}
-		case "adkim":
-			r.ADKIM = Align(p.xtakelist("r", "s"))
-		case "aspf":
-			r.ASPF = Align(p.xtakelist("r", "s"))
-		case "ri":
-			r.AggregateReportingInterval = p.xnumber()
-		case "fo":
-			r.FailureReportingOptions = []string{p.xtakelist("0", "1", "d", "s")}
-			p.wsp()
-			for p.take(":") {
-				p.wsp()
-				r.FailureReportingOptions = append(r.FailureReportingOptions, p.xtakelist("0", "1", "d", "s"))
-				p.wsp()
-			}
-		case "rf":
-			r.ReportingFormat = []string{p.xkeyword()}
-			p.wsp()
-			for p.take(":") {
-				p.wsp()
-				r.ReportingFormat = append(r.ReportingFormat, p.xkeyword())
-				p.wsp()
-			}
-		case "pct":
-			r.Percentage = p.xnumber()
-			if r.Percentage > 100 {
-				p.xerrorf("bad percentage %d", r.Percentage)
-			}
-		}
-		p.wsp()
-		if !p.take(";") && !p.empty() {
-			p.xerrorf("expected ;")
-		}
+		p.xtakecase("DMARC1")
+	})
+	if err != nil {
+		return nil, false, err
 	}
 
-	// ../rfc/7489:1106 says "p" is required, but ../rfc/7489:1407 implies we must be
-	// able to parse a record without a "p" or with invalid "sp" tag.
-	sp := r.SubdomainPolicy
-	if checkRequired && (!seen["p"] || sp != PolicyEmpty && sp != PolicyNone && sp != PolicyQuarantine && sp != PolicyReject) {
-		if len(r.AggregateReportAddresses) > 0 {
-			r.Policy = PolicyNone
-			r.SubdomainPolicy = PolicyEmpty
-		} else {
-			p.xerrorf("invalid (subdomain)policy and no valid aggregate reporting address")
+	r := DefaultRecord
+	seen := map[string]bool{}
+	for tag := range strings.SplitSeq(tags, ";") {
+		if strings.Trim(tag, " \t") == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, "=")
+		name = strings.ToLower(strings.Trim(name, " \t"))
+		if seen[name] {
+			// As for DKIM records, whose syntax DMARC follows. ../rfc/9989:825 ../rfc/6376:683
+			return &r, true, parseErr(fmt.Sprintf("duplicate tag %q", name))
+		}
+		seen[name] = true
+		// A tag with a syntax error is ignored, keeping the default. ../rfc/9989:1018
+		if err := parse(tag, func(p *parser) { p.xtag(&r) }); err != nil {
+			r.Invalid = append(r.Invalid, fmt.Sprintf("%s: %v", strings.Trim(tag, " \t"), err))
 		}
 	}
-
 	return &r, true, nil
+}
+
+// parse calls fn for parsing all of s, returning a syntax error.
+func parse(s string, fn func(p *parser)) (rerr error) {
+	defer func() {
+		x := recover()
+		if err, ok := x.(parseErr); ok {
+			rerr = err
+		} else if x != nil {
+			panic(x)
+		}
+	}()
+
+	p := newParser(s)
+	p.wsp()
+	fn(p)
+	p.wsp()
+	if !p.empty() {
+		p.xerrorf("leftover data")
+	}
+	return nil
+}
+
+// xtag parses a tag into r. If there is an error, r is not modified, except for the
+// policies, for which an invalid value is not the same as absence.
+func (p *parser) xtag(r *Record) {
+	w := strings.ToLower(p.xword())
+	p.wsp()
+	p.xtake("=")
+	p.wsp()
+
+	// xlast returns v if it was the last of the tag.
+	xlast := func(v string) string {
+		p.wsp()
+		if !p.empty() {
+			p.xerrorf("leftover data")
+		}
+		return v
+	}
+	xpolicy := func(dst *Policy) {
+		*dst = "invalid"
+		*dst = Policy(xlast(p.xtakelist("none", "quarantine", "reject")))
+	}
+	xlist := func(sep string, xfn func() string) (l []string) {
+		l = append(l, xfn())
+		p.wsp()
+		for p.take(sep) {
+			p.wsp()
+			l = append(l, xfn())
+			p.wsp()
+		}
+		xlast("")
+		return l
+	}
+
+	switch w {
+	default:
+		// Unknown tags must be ignored. ../rfc/9989:1022
+		p.o = len(p.s)
+	case "p":
+		xpolicy(&r.Policy)
+	case "sp":
+		xpolicy(&r.SubdomainPolicy)
+	case "np":
+		xpolicy(&r.NonexistentPolicy)
+	case "psd":
+		r.PSD = xlast(p.xtakelist("y", "n", "u"))
+	case "t":
+		r.Testing = xlast(p.xtakelist("y", "n")) == "y"
+	case "rua":
+		r.AggregateReportAddresses = p.uris(r)
+	case "ruf":
+		r.FailureReportAddresses = p.uris(r)
+	case "adkim":
+		r.ADKIM = Align(xlast(p.xtakelist("r", "s")))
+	case "aspf":
+		r.ASPF = Align(xlast(p.xtakelist("r", "s")))
+	case "ri":
+		// "ri", "rf" and "pct" are from RFC 7489 and still in use.
+		v := p.xnumber()
+		xlast("")
+		r.AggregateReportingInterval = v
+	case "fo":
+		r.FailureReportingOptions = xlist(":", func() string { return p.xtakelist("0", "1", "d", "s") })
+	case "rf":
+		r.ReportingFormat = xlist(":", p.xkeyword)
+	case "pct":
+		v := p.xnumber()
+		xlast("")
+		if v > 100 {
+			p.xerrorf("bad percentage %d", v)
+		}
+		r.Percentage = v
+	}
+}
+
+// uris parses the comma-separated addresses up to the end, ignoring those that are
+// invalid: the others are still used. ../rfc/9989:1321
+func (p *parser) uris(r *Record) (l []URI) {
+	for s := range strings.SplitSeq(p.s[p.o:], ",") {
+		if err := parse(s, func(p *parser) { l = append(l, p.xuri()) }); err != nil {
+			r.Invalid = append(r.Invalid, fmt.Sprintf("%s: %v", strings.Trim(s, " \t"), err))
+		}
+	}
+	p.o = len(p.s)
+	return l
 }
 
 type parser struct {
@@ -198,10 +229,6 @@ func (p *parser) xerrorf(format string, args ...any) {
 
 func (p *parser) empty() bool {
 	return p.o >= len(p.s)
-}
-
-func (p *parser) peek(b byte) bool {
-	return p.o < len(p.s) && p.s[p.o] == b
 }
 
 // case insensitive prefix
@@ -282,8 +309,7 @@ func (p *parser) xdigits() string {
 	})
 }
 
-// ../rfc/7489:883
-// Syntax: ../rfc/7489:1132
+// Syntax: ../rfc/9989:1031
 func (p *parser) xuri() URI {
 	// Ideally, we would simply parse an URI here. But a URI can contain a semicolon so
 	// could consume the rest of the DMARC record. Instead, we'll assume no one uses
@@ -332,7 +358,7 @@ func (p *parser) xnumber() int {
 }
 
 func (p *parser) xkeyword() string {
-	// ../rfc/7489:1195, keyword is imported from smtp.
+	// ../rfc/7489:1195 keyword is imported from smtp.
 	// ../rfc/5321:2287
 	n := len(p.s) - p.o
 	return strings.ToLower(p.xtakefn1case(func(b byte, i int) bool {

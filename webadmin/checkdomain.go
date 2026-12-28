@@ -858,6 +858,12 @@ func (c *domainCheck) dmarc(ctx context.Context) (r DMARCCheckResult) {
 	if record != nil {
 		r.Record = &DMARCRecord{*record}
 	}
+	if record != nil && len(record.Invalid) > 0 {
+		addf(&r.Errors, "Parts of the DMARC record are ignored because of a syntax error: %s", strings.Join(record.Invalid, "; "))
+	}
+	if record != nil && record.Testing {
+		addf(&r.Warnings, "DMARC policy is in test mode (t=y), do not forget to remove it after the test period has been completed.")
+	}
 	if record != nil && record.Policy == "none" {
 		addf(&r.Warnings, "DMARC policy is in test mode (p=none), do not forget to change to p=reject or p=quarantine after test period has been completed.")
 	}
@@ -896,7 +902,7 @@ func (c *domainCheck) dmarc(ctx context.Context) (r DMARCCheckResult) {
 	} else {
 		addf(&r.Instructions, `Configure a DMARC destination in domain in config file.`)
 	}
-	instr := fmt.Sprintf("Ensure a DNS TXT record like the following exists:\n\n\t_dmarc.%s TXT %s\n\nYou can start with testing mode by replacing p=reject with p=none. You can also request for the policy to be applied to a percentage of emails instead of all, by adding pct=X, with X between 0 and 100. Keep in mind that receiving mail servers will apply some anti-spam assessment regardless of the policy and whether it is applied to the message. The rua= part requests daily aggregate reports to be sent to the specified address, which is automatically configured and reports automatically analyzed.", c.domain.ASCII+".", mox.TXTStrings(dmarcr.String()))
+	instr := fmt.Sprintf("Ensure a DNS TXT record like the following exists:\n\n\t_dmarc.%s TXT %s\n\nYou can start with testing mode by replacing p=reject with p=none. You can also keep the policy and ask receivers not to apply it yet, by adding t=y. Keep in mind that receiving mail servers will apply some anti-spam assessment regardless of the policy and whether it is applied to the message. The rua= part requests daily aggregate reports to be sent to the specified address, which is automatically configured and reports automatically analyzed.", c.domain.ASCII+".", mox.TXTStrings(dmarcr.String()))
 	addf(&r.Instructions, "%s", instr)
 	if extInstr != "" {
 		addf(&r.Instructions, "%s", extInstr)

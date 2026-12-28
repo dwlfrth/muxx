@@ -3,6 +3,7 @@ package spf
 import (
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -81,6 +82,9 @@ func (r Record) Record() (string, error) {
 	return b.String(), nil
 }
 
+// ../rfc/7208:2600
+var modifierRegexp = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9._-]*=`)
+
 type parser struct {
 	s     string
 	lower string
@@ -138,7 +142,11 @@ func ParseRecord(s string) (r *Record, isspf bool, rerr error) {
 		}
 
 		qualifier := p.takelist("+", "-", "?", "~")
-		mechanism := p.takelist("all", "include:", "a", "mx", "ptr", "ip4:", "ip6:", "exists:")
+		var mechanism string
+		// The name of a modifier can start with a mechanism, e.g. "accredit=".
+		if !modifierRegexp.MatchString(p.s[p.o:]) {
+			mechanism = p.takelist("all", "include:", "a", "mx", "ptr", "ip4:", "ip6:", "exists:")
+		}
 		if qualifier != "" && mechanism == "" {
 			p.xerrorf("expected mechanism after qualifier")
 		}
@@ -332,7 +340,8 @@ func (p *parser) xmacroString(includingSlash bool) string {
 		if w != "%{" {
 			continue
 		}
-		r.WriteString(p.xtakelist("s", "l", "o", "d", "i", "p", "h", "c", "r", "t", "v")) // "macro-letter"
+		p.xtakelist("s", "l", "o", "d", "i", "p", "h", "c", "r", "t", "v") // "macro-letter"
+		r.WriteByte(p.s[p.o-1])                                            // Original case, upper case is for escaping.
 		digits := p.digits()
 		if digits != "" {
 			if v, err := strconv.Atoi(digits); err != nil {

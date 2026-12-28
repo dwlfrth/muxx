@@ -3,8 +3,10 @@ package dkim
 import (
 	"encoding/base64"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -262,6 +264,8 @@ func (p *parser) xsignedHeaderFields() []string {
 	return l
 }
 
+var qpRegexp = regexp.MustCompile(`=[0-9A-F]{2}`)
+
 func (p *parser) xauid() Identity {
 	// ../rfc/6376:1192
 	// Localpart is optional.
@@ -269,6 +273,16 @@ func (p *parser) xauid() Identity {
 		return Identity{Domain: p.xdomain()}
 	}
 	lp := p.xlocalpart()
+	// ../rfc/6376:1171
+	s := qpRegexp.ReplaceAllStringFunc(string(lp), func(s string) string {
+		c, _ := strconv.ParseUint(s[1:], 16, 8)
+		return string([]byte{byte(c)})
+	})
+	// Some signers don't encode a "=" in the localpart, e.g. of "prvs=1234ABCDEF=user".
+	control := func(c rune) bool { return c < ' ' && c != '\t' || c == 0x7f }
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, control) {
+		lp = smtp.Localpart(s)
+	}
 	p.xtake("@")
 	dom := p.xdomain()
 	return Identity{&lp, dom}

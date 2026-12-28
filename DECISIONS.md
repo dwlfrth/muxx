@@ -372,7 +372,7 @@ evidence corrects an entry, qualify it in place; do not delete it.
 
 - 2026-12-26: a review of the whole codebase, mox's code included, for security,
   bugs, dead and duplicate code, complexity, tests and documentation, by topic.
-  RFC compliance is a separate review, still to do. What changed on purpose,
+  RFC compliance was a separate review, see 2026-12-27. What changed on purpose,
   and why; from mox unless noted:
   - **Parsing.** Values built one character at a time, or per line, are built in
     linear time (HTML preview: 10 s CPU for 1 MB of `<p>a`; addresses; header
@@ -458,6 +458,53 @@ evidence corrects an entry, qualify it in place; do not delete it.
   `limitReader`, so the client package has no internal imports; the parsers of
   `mtasts` and `tlsrpt`, each following its own RFC; `quickstart` as one long
   function, a script run top to bottom.
+
+- 2026-12-27: a review of the code against the RFCs it follows, by topic, with a
+  test for each fix. The state per RFC is in `rfc/index.txt`. What was decided,
+  and what differs from an RFC on purpose; do not report these as findings:
+  - **DMARC** follows RFC 9989, 9990 and 9991, which replaced 7489: the
+    organizational domain is found with DNS lookups (the tree walk), not with the
+    public suffix list. A record at a public suffix without `psd=` says nothing
+    about the domains below it (measured 2026-12-27: 1,403 of the 1,416 public
+    suffixes with a record have no `psd=y`), and a DNS failure there counts as no
+    record. When a message aligns by the old rule but not by the tree walk, and no
+    record separates the domains with `psd=`, DMARC fails but the message is not
+    rejected for it (`local_policy` in reports). `pct` is still honoured, as
+    senders still use it; quarantine is treated as reject, as before; `t=y` means
+    the policy is not applied; duplicate tags make a record invalid. Reputation
+    keeps the public suffix list. Reports say disposition `none`, not the new
+    `pass`; the error report about size, from 7489, is kept. No failure reports.
+  - **DKIM.** `rsa-sha1` signatures are a permanent error, and `sha1` cannot be
+    chosen for new selectors. Several valid keys at a selector stay a temporary
+    error.
+  - **Receiving.** A HELO (not EHLO) name that does not resolve is refused; reads
+    time out after 30 seconds (the RFC suggests 5 minutes); VRFY and EXPN with an
+    address give 501; a line that is too long closes the connection; bare LF is
+    accepted as data, except around a dot; without an SPF pass, or with a null
+    sender, a message can have one recipient.
+  - **Messages.** Go's `net/mail` parses addresses and dates, without some
+    obsolete forms (comments or spaces inside an address, source routes, a leap
+    second): such a header is shown empty. An unknown Content-Transfer-Encoding is
+    not treated as `application/octet-stream`; a multipart without its closing
+    boundary is.
+  - **Sending.** Delivery is tried 8 times in about 1.5 days (the RFC suggests 4 to
+    5 days), so a sender hears sooner; most waits for a server are 30 seconds. A
+    relay without SMTPUTF8 still gets a message with UTF-8 headers: most accept
+    it, and refusing would stop mail that arrives now. Relays do not use DANE.
+    REQUIRETLS with a failing TLS handshake is retried, not returned at once.
+    SCRAM-PLUS with TLS 1.2 without extended master secret fails.
+  - **TLS reports** are sent to `mailto:` addresses only.
+  - **IMAP.** Fetching a part that one of the messages does not have ends FETCH
+    with NO. Group addresses are flattened in ENVELOPE. COPY and MOVE to the
+    selected mailbox are refused. `BODY[]` with NUL bytes is sent as is. Patterns
+    match Inbox in the case `INBOX` or `Inbox` only. SEARCH with CHARSET is accepted
+    with UTF-8 enabled. APPEND of a message with 8-bit headers is accepted without
+    UTF-8 enabled: imports have them. SELECT gives HIGHESTMODSEQ only after a
+    command that enables CONDSTORE. QUOTAROOT is also sent without a limit.
+  - **DNS block lists.** An answer outside 127.0.0.0/8 counts as listed: the health
+    check already skips a list that answers for every address.
+  - **Bounces received** are used when an optional field is not understood, e.g.
+    the `X-Postfix` diagnostic type; the whole report was ignored.
 
 ## Authentication decisions
 

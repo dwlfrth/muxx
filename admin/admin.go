@@ -247,7 +247,7 @@ func DKIMAdd(ctx context.Context, domain, selector dns.Domain, algorithm, hash s
 	}()
 
 	switch hash {
-	case "sha256", "sha1":
+	case "sha256": // Not sha1, ../rfc/8301:135
 	default:
 		return fmt.Errorf("%w: unknown hash algorithm %q", ErrRequest, hash)
 	}

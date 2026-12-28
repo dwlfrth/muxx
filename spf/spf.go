@@ -49,6 +49,8 @@ var (
 	ErrTooManyDNSRequests = errors.New("spf: too many dns requests")
 	ErrTooManyVoidLookups = errors.New("spf: too many void lookups")
 	ErrMacroSyntax        = errors.New("spf: bad macro syntax")
+
+	errLocalpartUTF8 = errors.New("spf: macro expands to non-ascii localpart")
 )
 
 const (
@@ -128,6 +130,9 @@ func Lookup(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, domai
 	}()
 
 	// ../rfc/7208:586
+	if !strings.Contains(domain.ASCII, ".") {
+		return StatusNone, "", nil, false, fmt.Errorf("%w: %s: single label", ErrName, domain)
+	}
 	host := domain.ASCII + "."
 	if err := validateDNS(host); err != nil {
 		return StatusNone, "", nil, false, fmt.Errorf("%w: %s: %s", ErrName, domain, err)
@@ -374,6 +379,16 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 			}
 		}
 
+		// Domain to look up, for mechanisms other than "all", "ip4" and "ip6".
+		target, authentic, err := evaluateDomainSpec(ctx, resolver, d.DomainSpec, args)
+		rauthentic = rauthentic && authentic
+		if errors.Is(err, errLocalpartUTF8) {
+			// ../rfc/8616:155
+			continue
+		} else if err != nil {
+			return StatusPermerror, d.MechanismString(), "", rauthentic, fmt.Errorf("expanding domain-spec for %s: %w", d.Mechanism, err)
+		}
+
 		switch d.Mechanism {
 		case "all":
 			// ../rfc/7208:1127
@@ -381,13 +396,8 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 
 		case "include":
 			// ../rfc/7208:1143
-			name, authentic, err := expandDomainSpecDNS(ctx, resolver, d.DomainSpec, args)
-			rauthentic = rauthentic && authentic
-			if err != nil {
-				return StatusPermerror, d.MechanismString(), "", rauthentic, fmt.Errorf("expanding domain-spec for include: %w", err)
-			}
 			nargs := args
-			nargs.domain = dns.Domain{ASCII: strings.TrimSuffix(name, ".")}
+			nargs.domain = target
 			nargs.inInclude = true
 			status, _, _, authentic, err := checkHost(ctx, log, resolver, nargs)
 			rauthentic = rauthentic && authentic
@@ -396,23 +406,14 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 			case StatusPass:
 				match = true
 			case StatusTemperror:
-				return StatusTemperror, d.MechanismString(), "", rauthentic, fmt.Errorf("include %q: %w", name, err)
+				return StatusTemperror, d.MechanismString(), "", rauthentic, fmt.Errorf("include %q: %w", target.ASCII, err)
 			case StatusPermerror, StatusNone:
-				return StatusPermerror, d.MechanismString(), "", rauthentic, fmt.Errorf("include %q resulted in status %q: %w", name, status, err)
+				return StatusPermerror, d.MechanismString(), "", rauthentic, fmt.Errorf("include %q resulted in status %q: %w", target.ASCII, status, err)
 			}
 
 		case "a":
 			// ../rfc/7208:1249
-			// note: the syntax for DomainSpec hints that macros should be expanded. But
-			// expansion is explicitly documented, and only for "include", "exists" and
-			// "redirect". This reason for this could be low-effort reuse of the domain-spec
-			// ABNF rule. It could be an oversight. We are not implementing expansion for the
-			// mechanism for which it isn't specified.
-			host, err := evaluateDomainSpec(d.DomainSpec, args.domain)
-			if err != nil {
-				return StatusPermerror, d.MechanismString(), "", rauthentic, err
-			}
-			hmatch, status, err := checkHostIP(host, d, &args)
+			hmatch, status, err := checkHostIP(target, d, &args)
 			if err != nil {
 				return status, d.MechanismString(), "", rauthentic, err
 			}
@@ -420,12 +421,8 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 
 		case "mx":
 			// ../rfc/7208:1262
-			host, err := evaluateDomainSpec(d.DomainSpec, args.domain)
-			if err != nil {
-				return StatusPermerror, d.MechanismString(), "", rauthentic, err
-			}
 			// Note: LookupMX can return an error and still return MX records.
-			mxs, result, err := resolver.LookupMX(ctx, host.ASCII+".")
+			mxs, result, err := resolver.LookupMX(ctx, target.ASCII+".")
 			rauthentic = rauthentic && result.Authentic
 			trackVoidLookup(err, &args)
 			// note: we handle "not found" simply as a result of zero mx records.
@@ -462,16 +459,13 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 
 		case "ptr":
 			// ../rfc/7208:1281
-			host, err := evaluateDomainSpec(d.DomainSpec, args.domain)
-			if err != nil {
-				return StatusPermerror, d.MechanismString(), "", rauthentic, err
-			}
-
 			rnames, result, err := resolver.LookupAddr(ctx, args.RemoteIP.String())
 			rauthentic = rauthentic && result.Authentic
 			trackVoidLookup(err, &args)
-			if err != nil && !dns.IsNotFound(err) {
-				return StatusTemperror, d.MechanismString(), "", rauthentic, err
+			if err != nil {
+				// No match: the DNS for the IP is under control of the sender, who could otherwise
+				// turn a fail into a temperror. ../rfc/7208:1317
+				log.Debugx("looking up names of remote ip for ptr", err)
 			}
 			lookups := 0
 		ptrnames:
@@ -482,7 +476,7 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 					continue
 				}
 				// ../rfc/7208-eid4751 ../rfc/7208:1323
-				if rd.ASCII != host.ASCII && !strings.HasSuffix(rd.ASCII, "."+host.ASCII) {
+				if rd.ASCII != target.ASCII && !strings.HasSuffix(rd.ASCII, "."+target.ASCII) {
 					continue
 				}
 
@@ -514,13 +508,7 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 
 		case "exists":
 			// ../rfc/7208:1382
-			name, authentic, err := expandDomainSpecDNS(ctx, resolver, d.DomainSpec, args)
-			rauthentic = rauthentic && authentic
-			if err != nil {
-				return StatusPermerror, d.MechanismString(), "", rauthentic, fmt.Errorf("expanding domain-spec for exists: %w", err)
-			}
-
-			ips, result, err := resolver.LookupIP(ctx, "ip4", ensureAbsDNS(name))
+			ips, result, err := resolver.LookupIP(ctx, "ip4", target.ASCII+".")
 			rauthentic = rauthentic && result.Authentic
 			// Note: we do count this for void lookups, as that is an anti-abuse mechanism.
 			// ../rfc/7208:1382 does not say anything special, so ../rfc/7208:984 applies.
@@ -569,13 +557,13 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 		}
 
 		// ../rfc/7208:1440
-		name, authentic, err := expandDomainSpecDNS(ctx, resolver, record.Redirect, args)
+		target, authentic, err := evaluateDomainSpec(ctx, resolver, record.Redirect, args)
 		rauthentic = rauthentic && authentic
 		if err != nil {
 			return StatusPermerror, "", "", rauthentic, fmt.Errorf("expanding domain-spec: %w", err)
 		}
 		nargs := args
-		nargs.domain = dns.Domain{ASCII: strings.TrimSuffix(name, ".")}
+		nargs.domain = target
 		status, mechanism, expl, authentic, err := checkHost(ctx, log, resolver, nargs)
 		rauthentic = rauthentic && authentic
 		if status == StatusNone {
@@ -588,18 +576,14 @@ func evaluate(ctx context.Context, log mlog.Log, record *Record, resolver dns.Re
 	return StatusNeutral, "default", "", rauthentic, nil
 }
 
-// evaluateDomainSpec returns the parsed dns domain for spec if non-empty, and
-// otherwise returns d, which must be the Domain in checkHost Args.
-func evaluateDomainSpec(spec string, d dns.Domain) (dns.Domain, error) {
-	// ../rfc/7208:1037
+// evaluateDomainSpec returns the domain for spec after expanding macros if
+// non-empty, and otherwise the domain from args. ../rfc/7208:1024
+func evaluateDomainSpec(ctx context.Context, resolver dns.Resolver, spec string, args Args) (dns.Domain, bool, error) {
 	if spec == "" {
-		return d, nil
+		return args.domain, true, nil
 	}
-	d, err := dns.ParseDomain(spec)
-	if err != nil {
-		return d, fmt.Errorf("%w: %s", ErrName, err)
-	}
-	return d, nil
+	name, authentic, err := expandDomainSpecDNS(ctx, resolver, spec, args)
+	return dns.Domain{ASCII: strings.ToLower(strings.TrimSuffix(name, "."))}, authentic, err
 }
 
 func expandDomainSpecDNS(ctx context.Context, resolver dns.Resolver, domainSpec string, args Args) (string, bool, error) {
@@ -663,13 +647,15 @@ func expandDomainSpec(ctx context.Context, resolver dns.Resolver, domainSpec str
 			c += 'a' - 'A'
 		}
 
+		if (c == 's' || c == 'l') && dns && !isASCII(string(args.senderLocalpart)) {
+			return "", rauthentic, errLocalpartUTF8
+		}
+
 		var v string
 		switch c {
 		case 's':
-			// todo: should we check for utf8 in localpart, and fail? we may now generate utf8 strings to places that may not be able to parse them. it will probably lead to relatively harmless error somewhere else. perhaps we can just transform the localpart to IDN? because it may be used in a dns lookup. ../rfc/7208:1507
 			v = smtp.NewAddress(args.senderLocalpart, args.senderDomain).String()
 		case 'l':
-			// todo: same about utf8 as for 's'.
 			v = string(args.senderLocalpart)
 		case 'o':
 			v = args.senderDomain.ASCII
@@ -835,7 +821,7 @@ func expandDomainSpec(ctx context.Context, resolver dns.Resolver, domainSpec str
 
 		// ../rfc/7208:1755
 		if upper {
-			v = url.QueryEscape(v)
+			v = strings.ReplaceAll(url.QueryEscape(v), "+", "%20")
 		}
 
 		b.WriteString(v)
@@ -866,6 +852,10 @@ func expandDomainSpec(ctx context.Context, resolver dns.Resolver, domainSpec str
 		}
 	}
 	return r, rauthentic, nil
+}
+
+func isASCII(s string) bool {
+	return strings.IndexFunc(s, func(c rune) bool { return c >= 0x80 }) < 0
 }
 
 func expandIP(ip net.IP) string {
@@ -945,11 +935,11 @@ func explanation(ctx context.Context, resolver dns.Resolver, r *Record, args Arg
 	}
 	txts, result, err := resolver.LookupTXT(ctx, ensureAbsDNS(name))
 	authentic = authentic && result.Authentic
-	if err != nil || len(txts) == 0 {
+	if err != nil || len(txts) != 1 {
+		// ../rfc/7208:1499
 		return authentic, ""
 	}
-	txt := strings.Join(txts, "")
-	s, exauthentic, err := expandDomainSpecExp(ctx, resolver, txt, args)
+	s, exauthentic, err := expandDomainSpecExp(ctx, resolver, txts[0], args)
 	authentic = authentic && exauthentic
 	if err != nil {
 		return authentic, ""
@@ -970,7 +960,7 @@ func trackLookupLimits(args *Args) error {
 		return ErrTooManyDNSRequests
 	}
 	// ../rfc/7208:988
-	if *args.voidLookups >= voidLookupsMax {
+	if *args.voidLookups > voidLookupsMax {
 		return ErrTooManyVoidLookups
 	}
 	*args.dnsRequests++

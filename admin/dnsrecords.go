@@ -351,7 +351,7 @@ func DMARCRecord(domConf config.Domain) dmarc.Record {
 	r.Policy = "reject"
 	if domConf.DMARC != nil {
 		addr := smtp.NewAddress(domConf.DMARC.ParsedLocalpart, domConf.DMARC.DNSDomain)
-		r.AggregateReportAddresses = []dmarc.URI{{Address: mailtoURI(addr), MaxSize: 10, Unit: "m"}}
+		r.AggregateReportAddresses = []dmarc.URI{{Address: mailtoURI(addr)}}
 	}
 	return r
 }

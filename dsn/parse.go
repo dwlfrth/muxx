@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/mail"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -21,7 +22,8 @@ import (
 const MaxDecodeSize = 64 * 1024
 
 // Decode parses the (global) delivery-status part of a DSN, of at most
-// MaxDecodeSize bytes.
+// MaxDecodeSize bytes. Optional fields that cannot be parsed are left empty, their
+// text is in the headers of the message and its recipients.
 //
 // utf8 indicates if UTF-8 is allowed for this message, if used by the media
 // subtype of the message parts.
@@ -56,33 +58,23 @@ func Decode(r io.Reader, utf8 bool) (*Message, error) {
 		case "Original-Envelope-Id":
 			m.OriginalEnvelopeID = v
 		case "Reporting-Mta":
-			mta, err := parseMTA(v, utf8)
+			mta, err := parseMTA(v)
 			if err != nil {
 				return nil, fmt.Errorf("parsing reporting-mta: %v", err)
 			}
 			m.ReportingMTA = mta
 		case "Dsn-Gateway":
-			mta, err := parseMTA(v, utf8)
-			if err != nil {
-				return nil, fmt.Errorf("parsing dsn-gateway: %v", err)
+			if mta, err := parseMTA(v); err == nil {
+				m.DSNGateway = mta
 			}
-			m.DSNGateway = mta
 		case "Received-From-Mta":
-			mta, err := parseMTA(v, utf8)
-			if err != nil {
-				return nil, fmt.Errorf("parsing received-from-mta: %v", err)
+			if mta, err := parseMTA(v); err == nil {
+				if d, err := dns.ParseDomain(mta); err == nil {
+					m.ReceivedFromMTA = smtp.Ehlo{Name: dns.IPDomain{Domain: d}}
+				}
 			}
-			d, err := dns.ParseDomain(mta)
-			if err != nil {
-				return nil, fmt.Errorf("parsing received-from-mta domain %q: %v", mta, err)
-			}
-			m.ReceivedFromMTA = smtp.Ehlo{Name: dns.IPDomain{Domain: d}}
 		case "Arrival-Date":
-			tm, err := parseDateTime(v)
-			if err != nil {
-				return nil, fmt.Errorf("parsing arrival-date: %v", err)
-			}
-			m.ArrivalDate = tm
+			m.ArrivalDate, _ = parseDateTime(v)
 		default:
 			// We'll assume it is an extension field, we'll ignore it for now.
 		}
@@ -131,7 +123,7 @@ func parseRecipientHeader(mr *textproto.Reader, utf8 bool) (Recipient, error) {
 		var err error
 		switch k {
 		case "Original-Recipient":
-			r.OriginalRecipient, err = parseAddress(v, utf8)
+			r.OriginalRecipient, _ = parseAddress(v, utf8)
 		case "Final-Recipient":
 			r.FinalRecipient, err = parseAddress(v, utf8)
 		case "Action":
@@ -150,23 +142,18 @@ func parseRecipientHeader(mr *textproto.Reader, utf8 bool) (Recipient, error) {
 			if len(t) == 2 && strings.HasSuffix(v, ")") {
 				r.Status = strings.TrimSpace(t[0])
 				r.StatusComment = strings.TrimSpace(strings.TrimSuffix(t[1], ")"))
+				r.StatusComment = strings.NewReplacer(`\\`, `\`, `\(`, `(`, `\)`, `)`).Replace(r.StatusComment)
 			}
 
 		case "Remote-Mta":
 			r.RemoteMTA = NameIP{Name: v}
 		case "Diagnostic-Code":
-			// ../rfc/3464:518
-			t := strings.SplitN(v, ";", 2)
-			dt := strings.TrimSpace(t[0])
-			if strings.ToLower(dt) != "smtp" {
-				err = fmt.Errorf("unknown diagnostic-type %q, expected smtp", dt)
-			} else if len(t) != 2 {
-				err = fmt.Errorf("missing semicolon to separate diagnostic-type from code")
-			} else {
-				r.DiagnosticCodeSMTP = strings.TrimSpace(t[1])
+			// Other types exist, e.g. "X-Postfix". ../rfc/3464:518
+			if dt, code, ok := strings.Cut(v, ";"); ok && strings.EqualFold(strings.TrimSpace(dt), "smtp") {
+				r.DiagnosticCodeSMTP = strings.TrimSpace(code)
 			}
 		case "Last-Attempt-Date":
-			r.LastAttemptDate, err = parseDateTime(v)
+			r.LastAttemptDate, _ = parseDateTime(v)
 		case "Final-Log-Id":
 			r.FinalLogID = v
 		case "Will-Retry-Until":
@@ -194,38 +181,32 @@ func parseRecipientHeader(mr *textproto.Reader, utf8 bool) (Recipient, error) {
 	return r, nil
 }
 
-// ../rfc/3464:525
-func parseMTA(s string, utf8 bool) (string, error) {
-	s = removeComments(s)
+// parseMTA returns the name of an MTA, of any type: "dns", or e.g.
+// "x-local-hostname". ../rfc/3464:525
+func parseMTA(s string) (string, error) {
+	s = message.RemoveComments(s)
 	t := strings.SplitN(s, ";", 2)
 	if len(t) != 2 {
 		return "", fmt.Errorf("missing semicolon that splits type and name")
-	}
-	k := strings.TrimSpace(t[0])
-	if !strings.EqualFold(k, "dns") {
-		return "", fmt.Errorf("unknown type %q, expected dns", k)
 	}
 	return strings.TrimSpace(t[1]), nil
 }
 
 func parseDateTime(s string) (time.Time, error) {
-	s = removeComments(s)
-	return time.Parse(message.RFC5322Z, s)
+	s = message.RemoveComments(s)
+	return mail.ParseDate(strings.TrimSpace(s))
 }
 
 func parseAddress(s string, utf8 bool) (smtp.Path, error) {
-	s = removeComments(s)
+	s = message.RemoveComments(s)
 	t := strings.SplitN(s, ";", 2)
 	// ../rfc/3464:513 ../rfc/6533:250
 	addrType := strings.ToLower(strings.TrimSpace(t[0]))
 	if len(t) != 2 {
 		return smtp.Path{}, fmt.Errorf("missing semicolon that splits address type and address")
-	} else if addrType == "utf-8" {
-		if !utf8 {
-			return smtp.Path{}, fmt.Errorf("utf-8 address type for non-utf-8 dsn")
-		}
-	} else if addrType != "rfc822" {
-		return smtp.Path{}, fmt.Errorf("unrecognized address type %q, expected rfc822", addrType)
+	} else if addrType != "utf-8" && addrType != "rfc822" {
+		// The type utf-8 can also be used with ASCII only, below. ../rfc/6533:259
+		return smtp.Path{}, fmt.Errorf("unrecognized address type %q, expected rfc822 or utf-8", addrType)
 	}
 	s = strings.TrimSpace(t[1])
 	if !utf8 {
@@ -279,19 +260,4 @@ func parseAddress(s string, utf8 bool) (smtp.Path, error) {
 	}
 	p := smtp.Path{Localpart: localpart, IPDomain: dns.IPDomain{Domain: d}}
 	return p, nil
-}
-
-func removeComments(s string) string {
-	n := 0
-	var r strings.Builder
-	for _, c := range s {
-		if c == '(' {
-			n++
-		} else if c == ')' && n > 0 {
-			n--
-		} else if n == 0 {
-			r.WriteString(string(c))
-		}
-	}
-	return r.String()
 }

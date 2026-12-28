@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/message"
@@ -241,4 +242,105 @@ func TestRemoteText(t *testing.T) {
 	tcompare(t, pm.Recipients[0].StatusComment, "a b")
 	tcompare(t, pm.Recipients[0].DiagnosticCodeSMTP, "550 refus?  Final-Log-ID: injected")
 	tcompare(t, pm.Recipients[0].FinalLogID, "")
+}
+
+// Lines may have at most 998 bytes, comments have their parentheses escaped, and
+// headers with 8-bit bytes are not sent as 7bit. ../rfc/5322:363
+func TestLongLines(t *testing.T) {
+	long := "550 (" + strings.Repeat("word ", 500) + strings.Repeat("x", 2000)
+	m := Message{
+		From:         smtp.Path{Localpart: "postmaster", IPDomain: xparseIPDomain("mox.example")},
+		To:           smtp.Path{Localpart: "mjl", IPDomain: xparseIPDomain("remote.example")},
+		Subject:      "dsn",
+		MessageID:    "test@localhost",
+		TextBody:     long + "\n",
+		ReportingMTA: "mox.example",
+		ArrivalDate:  time.Now(),
+		Recipients: []Recipient{{
+			FinalRecipient:     smtp.Path{Localpart: "mjl", IPDomain: xparseIPDomain("remote.example")},
+			Action:             Failed,
+			Status:             "5.0.0",
+			StatusComment:      "a) (b",
+			DiagnosticCodeSMTP: long,
+		}},
+		Original: []byte("Subject: caf\xe9\r\nX: " + long + "\r\n\r\n"),
+	}
+	buf, err := m.Compose(false)
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	if longLines(string(buf)) || !isASCII(string(buf)) {
+		t.Fatalf("message has long lines or 8-bit bytes")
+	}
+	pm, p := tparseMessage(t, buf, 3)
+	tcheckType(t, &p.Parts[0], "text", "plain", "quoted-printable")
+	tcheckType(t, &p.Parts[2], "text", "rfc822-headers", "base64")
+	orig, err := io.ReadAll(p.Parts[2].Reader())
+	if err != nil {
+		t.Fatalf("read headers: %v", err)
+	}
+	tcompare(t, string(orig)+"\r\n", string(m.Original))
+	text, err := io.ReadAll(p.Parts[0].Reader())
+	if err != nil {
+		t.Fatalf("read text: %v", err)
+	}
+	tcompare(t, strings.TrimSpace(string(text)), strings.TrimSpace(long))
+	tcompare(t, pm.Recipients[0].StatusComment, "a) (b")
+	tcompare(t, pm.Recipients[0].DiagnosticCodeSMTP, long[:len(long)-2000+maxLine-1])
+
+	// A character is not cut in half.
+	m.Recipients[0].DiagnosticCodeSMTP = "550 " + strings.Repeat("é", 700)
+	m.Original, m.SMTPUTF8 = nil, true
+	buf, err = m.Compose(true)
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	if longLines(string(buf)) || !utf8.Valid(buf) {
+		t.Fatalf("message has long lines or invalid utf-8")
+	}
+}
+
+// TestAddresses checks the address types: an ASCII address is sent as is, with "+",
+// and one that is not ASCII is of type utf-8, encoded if needed.
+// ../rfc/3464:514 ../rfc/6533:250 ../rfc/6533:259
+func TestAddresses(t *testing.T) {
+	check := func(localpart smtp.Localpart, utf8 bool, exp string) {
+		t.Helper()
+		p := smtp.Path{Localpart: localpart, IPDomain: xparseIPDomain("remote.example")}
+		m := Message{SMTPUTF8: utf8, MessageID: "x@localhost", ReportingMTA: "mox.example", Recipients: []Recipient{{FinalRecipient: p, OriginalRecipient: p, Action: Failed}}}
+		buf, err := m.Compose(utf8)
+		if err != nil {
+			t.Fatalf("compose: %v", err)
+		}
+		pmsg, _ := tparseMessage(t, buf, 2)
+		tcompare(t, pmsg.Recipients[0].Header.Get("Final-Recipient"), exp)
+		tcompare(t, pmsg.Recipients[0].Header.Get("Original-Recipient"), exp)
+		tcompare(t, pmsg.Recipients[0].FinalRecipient, p)
+	}
+	check("a+b=c", false, "rfc822;a+b=c@remote.example")
+	check("møx", false, `utf-8;m\x{f8}x@remote.example`)
+	check("møx", true, "utf-8;møx@remote.example")
+}
+
+// TestDecodeOtherTypes checks that a DSN with other types, or with an optional field
+// that is not valid, is not refused as a whole. ../rfc/3464:518
+func TestDecodeOtherTypes(t *testing.T) {
+	const s = "Reporting-MTA: x-local-hostname; host1\r\nReceived-From-MTA: dns; [192.0.2.1]\r\nArrival-Date: Fri, 21 Nov 1997 09:55:06 -0600 (CST)\r\n" +
+		"\r\nOriginal-Recipient: unknown; user\r\nFinal-Recipient: rfc822; user@remote.example\r\nAction: failed\r\nStatus: 5.1.1\r\nDiagnostic-Code: X-Postfix; unknown user: \"user\"\r\nLast-Attempt-Date: yesterday\r\n"
+	m, err := Decode(strings.NewReader(s), false)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	tcompare(t, m.ReportingMTA, "host1")
+	tcompare(t, m.ArrivalDate.IsZero(), false)
+	r := m.Recipients[0]
+	tcompare(t, r.FinalRecipient.String(), "user@remote.example")
+	p, err := parseAddress(`rfc822; "a(b)c"@remote.example (comment)`, false)
+	if err != nil {
+		t.Fatalf("parse address: %v", err)
+	}
+	tcompare(t, p.Localpart, smtp.Localpart("a(b)c"))
+	tcompare(t, r.Status, "5.1.1")
+	tcompare(t, r.DiagnosticCodeSMTP, "")
+	tcompare(t, r.Header.Get("Diagnostic-Code"), `X-Postfix; unknown user: "user"`)
 }

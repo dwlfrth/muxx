@@ -8,6 +8,7 @@ import (
 	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/imapclient"
+	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/store"
 )
 
@@ -48,6 +49,7 @@ func testFetch(t *testing.T, uidonly bool) {
 		MediaSubtype: "PLAIN",
 		BodyFields: imapclient.BodyFields{
 			Params: [][2]string{[...]string{"CHARSET", "US-ASCII"}},
+			CTE:    "7BIT",
 			Octets: 57,
 		},
 		Lines: 2,
@@ -92,7 +94,7 @@ func testFetch(t *testing.T, uidonly bool) {
 	headerSplit := strings.SplitN(exampleMsgHeader, "\r\n", 2)
 	dateheader1 := imapclient.FetchBody{RespAttr: "BODY[HEADER.FIELDS (Date)]", Section: "HEADER.FIELDS (Date)", Body: headerSplit[0] + "\r\n\r\n"}
 	nodateheader1 := imapclient.FetchBody{RespAttr: "BODY[HEADER.FIELDS.NOT (Date)]", Section: "HEADER.FIELDS.NOT (Date)", Body: headerSplit[1]}
-	mime1 := imapclient.FetchBody{RespAttr: "BODY[1.MIME]", Section: "1.MIME", Body: "Content-Type: TEXT/PLAIN; CHARSET=US-ASCII\r\n"}
+	mime1 := imapclient.FetchBody{RespAttr: "BODY[1.MIME]", Section: "1.MIME", Body: "Content-Type: TEXT/PLAIN; CHARSET=US-ASCII\r\n\r\n"}
 
 	flagsSeen := imapclient.FetchFlags{`\Seen`}
 
@@ -306,8 +308,8 @@ func testFetch(t *testing.T, uidonly bool) {
 		RespAttr: "BODYSTRUCTURE",
 		Body: imapclient.BodyTypeMpart{
 			Bodies: []any{
-				imapclient.BodyTypeBasic{BodyFields: imapclient.BodyFields{Octets: 275}, Ext: &bodyext1},
-				imapclient.BodyTypeText{MediaType: "TEXT", MediaSubtype: "PLAIN", BodyFields: imapclient.BodyFields{Params: [][2]string{{"CHARSET", "US-ASCII"}}, Octets: 114}, Lines: 3, Ext: &bodyext1},
+				imapclient.BodyTypeText{MediaType: "TEXT", MediaSubtype: "PLAIN", BodyFields: imapclient.BodyFields{Params: [][2]string{{"CHARSET", "US-ASCII"}}, CTE: "7BIT", Octets: 275}, Lines: 7, Ext: &bodyext1},
+				imapclient.BodyTypeText{MediaType: "TEXT", MediaSubtype: "PLAIN", BodyFields: imapclient.BodyFields{Params: [][2]string{{"CHARSET", "US-ASCII"}}, CTE: "7BIT", Octets: 114}, Lines: 3, Ext: &bodyext1},
 				imapclient.BodyTypeMpart{
 					Bodies: []any{
 						imapclient.BodyTypeBasic{MediaType: "AUDIO", MediaSubtype: "BASIC", BodyFields: imapclient.BodyFields{CTE: "BASE64", Octets: 22}, Ext: &bodyext1},
@@ -327,11 +329,11 @@ func testFetch(t *testing.T, uidonly bool) {
 						Location:          ptr((*string)(nil)),
 					},
 				},
-				imapclient.BodyTypeText{MediaType: "TEXT", MediaSubtype: "ENRICHED", BodyFields: imapclient.BodyFields{Octets: 145}, Lines: 5, Ext: &bodyext1},
+				imapclient.BodyTypeText{MediaType: "TEXT", MediaSubtype: "ENRICHED", BodyFields: imapclient.BodyFields{CTE: "7BIT", Octets: 145}, Lines: 5, Ext: &bodyext1},
 				imapclient.BodyTypeMsg{
 					MediaType:    "MESSAGE",
 					MediaSubtype: "RFC822",
-					BodyFields:   imapclient.BodyFields{Octets: 228},
+					BodyFields:   imapclient.BodyFields{CTE: "7BIT", Octets: 228},
 					Envelope: imapclient.Envelope{
 						Subject: "(subject in US-ASCII)",
 						From:    []imapclient.Address{{Name: "", Adl: "", Mailbox: "info", Host: "mox.example"}},
@@ -442,7 +444,7 @@ Content-Disposition: inline; filename=image.jpg
 	tc.transactf("ok", "uid fetch 2 body.peek[3]")
 	tc.xuntagged(tc.untaggedFetch(2, 2, imapclient.FetchBody{RespAttr: "BODY[3]", Section: "3", Body: part3}))
 
-	part2mime := "Content-type: text/plain; charset=US-ASCII\r\n"
+	part2mime := "Content-type: text/plain; charset=US-ASCII\r\n\r\n"
 	tc.transactf("ok", "uid fetch 2 body.peek[2.mime]")
 	tc.xuntagged(tc.untaggedFetch(2, 2, imapclient.FetchBody{RespAttr: "BODY[2.MIME]", Section: "2.MIME", Body: part2mime}))
 
@@ -471,6 +473,7 @@ Content-Transfer-Encoding: Quoted-printable
 Content-MD5: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
 Content-Language: en,de
 Content-Location: http://localhost
+
 `)
 	tc.transactf("ok", "uid fetch 2 body.peek[5.mime]")
 	tc.xuntagged(tc.untaggedFetch(2, 2, imapclient.FetchBody{RespAttr: "BODY[5.MIME]", Section: "5.MIME", Body: part5mime}))
@@ -561,4 +564,13 @@ Content-Location: http://localhost
 	}
 
 	tc.client.Logout()
+}
+
+// TestBodystructureDispositionComment checks that a comment in Content-Disposition
+// does not hide the filename. ../rfc/2045:512
+func TestBodystructureDispositionComment(t *testing.T) {
+	s := "attachment (c); filename=x.pdf"
+	c := &conn{enabled: map[capability]bool{}}
+	got := bodyFldDisp(pkglog, &message.Part{ContentDisposition: &s}).pack(c)
+	tcompare(t, got, `("attachment" ("filename" "x.pdf"))`)
 }

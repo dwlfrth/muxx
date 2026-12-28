@@ -1,8 +1,13 @@
 package message
 
 import (
+	"bytes"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
+
+	"github.com/dwlfrth/muxx/dns"
 )
 
 // ../rfc/8601:577
@@ -101,6 +106,54 @@ func (h AuthResults) Header() string {
 		}
 	}
 	return w.String()
+}
+
+// HideAuthResults renames the Authentication-Results headers in a received message
+// that claim to be from one of hosts, which must be done before adding our own:
+// anyone can add them, and mail clients would believe them. The size of the message
+// stays the same. headerSize is the size of the header section, as in
+// Part.BodyOffset. ../rfc/8601:1521
+func HideAuthResults(f interface {
+	io.ReaderAt
+	io.WriterAt
+}, headerSize int64, hosts ...dns.Domain) (n int, rerr error) {
+	buf := make([]byte, headerSize)
+	if _, err := f.ReadAt(buf, 0); err != nil && err != io.EOF {
+		return 0, fmt.Errorf("reading headers: %v", err)
+	}
+	const name, hidden = "authentication-results", "X-Invalid-Auth-Results"
+	for o := 0; o < len(buf); {
+		// Find end of field, including lines that continue it.
+		end := o
+		for {
+			i := bytes.IndexByte(buf[end:], '\n')
+			if i < 0 {
+				end = len(buf)
+				break
+			}
+			end += i + 1
+			if end >= len(buf) || buf[end] != ' ' && buf[end] != '\t' {
+				break
+			}
+		}
+		key, v, _ := strings.Cut(string(buf[o:end]), ":")
+		if strings.EqualFold(strings.TrimRight(key, " \t"), name) {
+			v = RemoveComments(strings.NewReplacer("\r", "", "\n", "").Replace(v))
+			v, _, _ = strings.Cut(v, ";")
+			id := strings.Trim(strings.TrimSpace(v), `"`)
+			if t := strings.Fields(id); len(t) > 0 {
+				id = strings.Trim(t[0], `"`) // Without version.
+			}
+			if d, err := dns.ParseDomain(strings.TrimSuffix(id, ".")); err == nil && slices.Contains(hosts, d) {
+				if _, err := f.WriteAt([]byte(hidden), int64(o)); err != nil {
+					return n, fmt.Errorf("renaming header: %v", err)
+				}
+				n++
+			}
+		}
+		o = end
+	}
+	return n, nil
 }
 
 func value(s string, isAddrLike bool) string {

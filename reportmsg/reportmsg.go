@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/textproto"
+	"net/url"
 	"os"
 	"time"
 
@@ -36,6 +37,16 @@ type Composed struct {
 	Has8bit   bool
 	SMTPUTF8  bool
 	MessageID string
+}
+
+// MailtoAddress returns the address of a mailto URI in a DMARC or TLSRPT record,
+// in which special characters are percent-encoded. ../rfc/6068:178
+func MailtoAddress(u *url.URL) (smtp.Address, error) {
+	s, err := url.PathUnescape(u.Opaque)
+	if err != nil {
+		return smtp.Address{}, err
+	}
+	return smtp.ParseAddress(s)
 }
 
 // Compose writes the message to mf. Callers add the DKIM signature.

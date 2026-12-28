@@ -2,6 +2,7 @@ package mtasts
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/dwlfrth/muxx/dns"
@@ -52,6 +53,18 @@ func TestRecord(t *testing.T) {
 	got := record.String()
 	if got != want {
 		t.Fatalf("record string, got %q, want %q", got, want)
+	}
+}
+
+// The hosts in a policy must be A-labels, and clients cap max_age.
+func TestPolicyString(t *testing.T) {
+	s := Policy{Version: "STSv1", Mode: ModeEnforce, MaxAgeSeconds: 1, MX: []MX{{Domain: dns.Domain{ASCII: "xn--mx-lka.example", Unicode: "mxø.example"}}}}.String()
+	if !strings.Contains(s, "mx: xn--mx-lka.example\n") {
+		t.Fatalf("got policy %q", s)
+	}
+	p, err := ParsePolicy("version: STSv1\nmode: none\nmax_age: 9999999999\n")
+	if err != nil || p.MaxAgeSeconds != maxMaxAge {
+		t.Fatalf("got policy %v, err %v", p, err)
 	}
 }
 

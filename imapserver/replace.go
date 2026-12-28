@@ -341,12 +341,13 @@ func (c *conn) cmdxReplace(isUID bool, tag, cmd string, p *parser) {
 		xuserErrorf("message to be replaced does not exist or has been expunged")
 	}
 
+	// We send an untagged OK with APPENDUID, for sane bookkeeping in clients. ../rfc/8508:401
+	c.xbwritelinef("* OK [APPENDUID %d %d] replacement", mbDst.UIDValidity, nm.UID)
+
 	// If the destination mailbox is our currently selected mailbox, we register and
 	// announce the new message.
 	if mbDst.ID == c.mailboxID {
 		c.uidAppend(nm.UID)
-		// We send an untagged OK with APPENDUID, for sane bookkeeping in clients. ../rfc/8508:401
-		c.xbwritelinef("* OK [APPENDUID %d %d] ", mbDst.UIDValidity, nm.UID)
 		c.xbwritelinef("* %d EXISTS", c.exists)
 	}
 

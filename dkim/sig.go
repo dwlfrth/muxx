@@ -48,7 +48,7 @@ type Identity struct {
 	Domain    dns.Domain
 }
 
-// String returns a value for use in the i= DKIM-Signature field.
+// String returns the identity as an address, without localpart if it is absent.
 func (i Identity) String() string {
 	s := "@" + i.Domain.ASCII
 	// We need localpart as pointer to indicate it is missing because localparts can be
@@ -74,6 +74,8 @@ func (s Sig) Algorithm() string {
 	return s.AlgorithmSign + "-" + s.AlgorithmHash
 }
 
+var identityEncoder = strings.NewReplacer(";", "=3B", "=", "=3D", " ", "=20", "\t", "=09")
+
 // Header returns the DKIM-Signature header in string form, to be prepended to a
 // message, including DKIM-Signature field name and trailing \r\n.
 func (s *Sig) Header() (string, error) {
@@ -85,7 +87,9 @@ func (s *Sig) Header() (string, error) {
 	w.Addf(" ", "d=%s;", s.Domain.ASCII)
 	w.Addf(" ", "s=%s;", s.Selector.ASCII)
 	if s.Identity != nil {
-		w.Addf(" ", "i=%s;", s.Identity.String()) // todo: Is utf-8 ok here?
+		// Characters that can be in a localpart but not in a value are encoded, not UTF-8.
+		// ../rfc/6376:1171 ../rfc/8616:162
+		w.Addf(" ", "i=%s;", identityEncoder.Replace(s.Identity.String()))
 	}
 	w.Addf(" ", "a=%s;", s.Algorithm())
 
@@ -306,7 +310,7 @@ func parseSignature(buf []byte, smtputf8 bool) (sig *Sig, verifySig []byte, err 
 			ds.CopiedHeaders = p.xcopiedHeaderFields()
 		default:
 			// We must ignore unknown fields. ../rfc/6376:692 ../rfc/6376:1022
-			p.xchar() // ../rfc/6376-eid5070
+			// The value may be empty. ../rfc/6376-eid5070
 			for !p.empty() && !p.hasPrefix(";") {
 				p.xchar()
 			}

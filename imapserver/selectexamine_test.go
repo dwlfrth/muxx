@@ -41,6 +41,9 @@ func testSelectExamine(t *testing.T, examine, uidonly bool) {
 	uclosed := imapclient.UntaggedResult{Status: imapclient.OK, Code: imapclient.CodeWord("CLOSED"), Text: "x"}
 	flags := strings.Split(`\Seen \Answered \Flagged \Deleted \Draft $Forwarded $Junk $NotJunk $Phishing $MDNSent`, " ")
 	permflags := strings.Split(`\Seen \Answered \Flagged \Deleted \Draft $Forwarded $Junk $NotJunk $Phishing $MDNSent \*`, " ")
+	if examine {
+		permflags = []string{} // ../rfc/9051:1897
+	}
 	uflags := imapclient.UntaggedFlags(flags)
 	upermflags := imapclient.UntaggedResult{Status: imapclient.OK, Code: imapclient.CodePermanentFlags(permflags), Text: "x"}
 	urecent := imapclient.UntaggedRecent(0)

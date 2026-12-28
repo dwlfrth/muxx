@@ -14,6 +14,7 @@ import (
 
 	"github.com/dwlfrth/muxx/admin"
 	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/webauth"
 )
@@ -202,7 +203,7 @@ func autodiscoverHandle(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	if r.Method != "POST" {
-		http.Error(w, "405 - method not allowed - post required", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "POST")
 		return
 	}
 
@@ -383,7 +384,7 @@ func mobileconfigHandle(w http.ResponseWriter, r *http.Request) {
 	log := pkglog.WithContext(r.Context())
 
 	if r.Method != "GET" {
-		http.Error(w, "405 - method not allowed - get required", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "GET")
 		return
 	}
 	// From the query only: FormValue would also read a request body, before login.
@@ -419,7 +420,7 @@ func mobileconfigQRCodeHandle(w http.ResponseWriter, r *http.Request) {
 	log := pkglog.WithContext(r.Context())
 
 	if r.Method != "GET" {
-		http.Error(w, "405 - method not allowed - get required", http.StatusMethodNotAllowed)
+		mox.MethodNotAllowed(w, "GET")
 		return
 	}
 	if !strings.HasSuffix(r.URL.Path, ".qrcode.png") {

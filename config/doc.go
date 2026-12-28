@@ -1147,7 +1147,8 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 				Selectors:
 					x:
 
-						# sha256 (default) or (older, not recommended) sha1. (optional)
+						# sha256 (default). Signatures with the older sha1 are no longer accepted by other
+						# mail servers. (optional)
 						Hash:
 
 						# (optional)

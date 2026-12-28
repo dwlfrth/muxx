@@ -32,7 +32,6 @@ import (
 	"github.com/dwlfrth/muxx/metrics"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/publicsuffix"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/reportmsg"
 	"github.com/dwlfrth/muxx/smtp"
@@ -430,7 +429,7 @@ func parseRecipient(log mlog.Log, uri dmarc.URI) (r recipient, ok bool) {
 		log.Debug("skipping unrecognized scheme in dmarc record rua value")
 		return r, false
 	}
-	addr, err := smtp.ParseAddress(u.Opaque)
+	addr, err := reportmsg.MailtoAddress(u)
 	if err != nil {
 		log.Debugx("parsing mailto uri in dmarc record rua value", err)
 		return r, false
@@ -521,6 +520,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 	}
 
 	var recipients []recipient
+	evalOrgDom, evalOrgErr := dmarc.OrganizationalDomain(ctx, log.Logger, resolver, dom)
 
 	// Gather all aggregate reporting addresses to try to send to. We'll start with
 	// those in the initial DMARC record, but will follow external reporting addresses
@@ -532,9 +532,17 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 		}
 
 		// Check if domain of rua recipient has the same organizational domain as for the
-		// evaluations. If not, we need to verify we are allowed to send.
-		ruaOrgDom := publicsuffix.Lookup(ctx, log.Logger, r.address.Domain)
-		evalOrgDom := publicsuffix.Lookup(ctx, log.Logger, dom)
+		// evaluations. If not, we need to verify we are allowed to send. ../rfc/9990:947
+		ruaOrgDom, err := dmarc.OrganizationalDomain(ctx, log.Logger, resolver, r.address.Domain)
+		if err == nil {
+			err = evalOrgErr
+		}
+		if err != nil {
+			log.Debugx("looking up organizational domains for rua address", err, slog.Any("destinationdomain", r.address.Domain))
+			tempError = true
+			errors = append(errors, "temporary error looking up organizational domain of reporting address")
+			continue
+		}
 
 		if ruaOrgDom == evalOrgDom {
 			recipients = append(recipients, r)
@@ -564,12 +572,11 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 
 		// We can follow a _report DMARC DNS record once. In that record, a domain may
 		// specify alternative addresses that we should send reports to instead. Such
-		// alternative address(es) must have the same host. If not, we ignore the new
-		// value. Behaviour for multiple records and/or multiple new addresses is
-		// underspecified. We'll replace an address with one or more new addresses, and
-		// keep the original if there was no candidate (which covers the case of invalid
-		// alternative addresses and no new address specified).
-		// ../rfc/7489:1600
+		// alternative address(es) must have the same host. If not, we send to neither the
+		// original address nor the new one. Behaviour for multiple records and/or multiple
+		// new addresses is underspecified. We'll replace an address with one or more new
+		// addresses, and keep the original if there was no new address.
+		// ../rfc/9990:1005
 		foundReplacement := false
 		rlog := log.With(slog.Any("followedaddress", uri.Address))
 		for _, record := range records {
@@ -581,6 +588,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 				if extr.address.Domain != r.address.Domain {
 					rlog.Debug("rua address in external _report dmarc record has different host than initial dmarc record, ignoring new name", slog.Any("externaladdress", extr.address))
 					errors = append(errors, fmt.Sprintf("rua %s is external domain with a replacement address %s with different host", r.address, extr.address))
+					foundReplacement = true
 				} else {
 					rlog.Debug("using replacement rua address from external _report dmarc record", slog.Any("externaladdress", extr.address))
 					foundReplacement = true
@@ -674,12 +682,16 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 	// We may include errors we encountered when composing the report. We
 	// don't currently include errors about dmarc evaluations, e.g. DNS
 	// lookup errors during incoming deliveries.
-	report.ReportMetadata.Errors = errors
+	// At most one element. ../rfc/9990:1428
+	if len(errors) > 0 {
+		report.ReportMetadata.Errors = []string{strings.Join(errors, "; ")}
+	}
 
 	// We'll fill this with the last-used record, not the one we fetch fresh from DNS.
 	// They will almost always be the same, but if not, the fresh record was never
 	// actually used for evaluations, so no point in reporting it.
 	report.PolicyPublished = last.PolicyPublished
+	report.PolicyPublished.Percentage = 0 // No longer in reports. ../rfc/9990:1483
 
 	// Process records in-order for testable results.
 	for _, recstr := range slices.Sorted(maps.Keys(counts)) {
@@ -699,7 +711,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 	enc := xml.NewEncoder(gzw)
 	enc.Indent("", "\t") // Keep up pretention that xml is human-readable.
 	if err == nil {
-		err = enc.Encode(report)
+		err = enc.EncodeElement(report, xml.StartElement{Name: xml.Name{Space: dmarcrpt.Namespace, Local: "feedback"}})
 	}
 	if err == nil {
 		err = enc.Close()

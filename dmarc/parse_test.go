@@ -6,7 +6,7 @@ import (
 )
 
 func TestParse(t *testing.T) {
-	// ../rfc/7489:3224
+	// ../rfc/9989:3104
 
 	// bad cases
 	bad := func(s string) {
@@ -18,39 +18,41 @@ func TestParse(t *testing.T) {
 	}
 	bad("")
 	bad("v=")
-	bad("v=DMARC12")                                           // "2" leftover
-	bad("v=DMARC1")                                            // semicolon required
-	bad("v=dmarc1; p=none")                                    // dmarc1 is case-sensitive
-	bad("v=DMARC1 p=none")                                     // missing ;
-	bad("v=DMARC1;")                                           // missing p, no rua
-	bad("v=DMARC1; sp=invalid")                                // invalid sp, no rua
-	bad("v=DMARC1; sp=reject; p=reject")                       // p must be directly after v
-	bad("v=DMARC1; p=none; p=none")                            // dup
-	bad("v=DMARC1; p=none; p=reject")                          // dup
-	bad("v=DMARC1;;")                                          // missing tag
-	bad("v=DMARC1; adkim=x")                                   // bad value
-	bad("v=DMARC1; aspf=123")                                  // bad value
-	bad("v=DMARC1; ri=")                                       // missing value
-	bad("v=DMARC1; ri=-1")                                     // invalid, must be >= 0
-	bad("v=DMARC1; ri=99999999999999999999999999999999999999") // does not fit in int
-	bad("v=DMARC1; ri=123bad")                                 // leftover data
-	bad("v=DMARC1; ri=bad")                                    // not a number
-	bad("v=DMARC1; fo=")
-	bad("v=DMARC1; fo=01")
-	bad("v=DMARC1; fo=bad")
-	bad("v=DMARC1; rf=bad-trailing-dash-")
-	bad("v=DMARC1; rf=")
-	bad("v=DMARC1; rf=bad.non-alphadigitdash")
-	bad("v=DMARC1; p=badvalue")
-	bad("v=DMARC1; sp=bad")
-	bad("v=DMARC1; pct=110")
-	bad("v=DMARC1; pct=bogus")
-	bad("v=DMARC1; pct=")
-	bad("v=DMARC1; rua=")
-	bad("v=DMARC1; rua=bogus")
-	bad("v=DMARC1; rua=mailto:dmarc-feedback@example.com!")
-	bad("v=DMARC1; rua=mailto:dmarc-feedback@example.com!99999999999999999999999999999999999999999999999")
-	bad("v=DMARC1; rua=mailto:dmarc-feedback@example.com!10p")
+	bad("v=DMARC12")                  // "2" leftover
+	bad("v=dmarc1; p=none")           // dmarc1 is case-sensitive
+	bad("v=DMARC1 p=none")            // missing ;
+	bad("p=none; v=DMARC1")           // v must be first
+	bad("v=DMARC1")                   // missing p, no rua
+	bad("v=DMARC1;;")                 // missing p, no rua
+	bad("v=DMARC1; sp=reject")        // missing p, no rua
+	bad("v=DMARC1; p=badvalue")       // invalid p, no rua
+	bad("v=DMARC1; p=none bad")       // invalid p, no rua
+	bad("v=DMARC1; p=reject; sp=bad") // invalid sp, no rua
+	bad("v=DMARC1; p=reject; np=bad") // invalid np, no rua
+	bad("v=DMARC1; p=bad; rua=bogus") // no valid rua
+	bad("v=DMARC1; p=none; p=none")   // dup
+	bad("v=DMARC1; p=none; p=reject") // dup
+
+	// Other tags with a syntax error are ignored. ../rfc/9989:1018
+	for _, s := range []string{
+		"adkim=x", "adkim=ss", "aspf=123", "psd=x", "t=maybe", "bogus", "=x",
+		"ri=", "ri=-1", "ri=99999999999999999999999999999999999999", "ri=123bad", "ri=bad",
+		"fo=", "fo=01", "fo=bad", "rf=bad-trailing-dash-", "rf=", "rf=bad.non-alphadigitdash",
+		"pct=110", "pct=bogus", "pct=", "rua=", "rua=bogus", "rua=mailto:dmarc-feedback@example.com!",
+		"rua=mailto:dmarc-feedback@example.com!99999999999999999999999999999999999999999999999",
+		"rua=mailto:dmarc-feedback@example.com!10p",
+	} {
+		r, _, err := ParseRecord("v=DMARC1; " + s + "; p=reject")
+		if err != nil || len(r.Invalid) != 1 {
+			t.Fatalf("%s: got record %#v, error %v", s, r, err)
+		}
+		r.Invalid = nil
+		exp := DefaultRecord
+		exp.Policy = PolicyReject
+		if !reflect.DeepEqual(r, &exp) {
+			t.Fatalf("%s: got:\n%#v\nexpected:\n%#v", s, r, &exp)
+		}
+	}
 
 	valid := func(s string, exp Record) {
 		t.Helper()
@@ -82,6 +84,7 @@ func TestParse(t *testing.T) {
 		if r.Percentage != 0 {
 			rr.Percentage = r.Percentage
 		}
+		rr.Invalid = r.Invalid
 		return rr
 	}
 
@@ -90,13 +93,15 @@ func TestParse(t *testing.T) {
 		AggregateReportAddresses: []URI{
 			{Address: "mailto:mjl@mox.example"},
 		},
-	})) // ../rfc/7489:1407
+	})) // ../rfc/9989:1320
 	valid("v=DMARC1; p=reject; sp=invalid; rua=mailto:mjl@mox.example", record(Record{
-		Policy: "none",
+		Invalid: []string{`sp=invalid: expected on one [none quarantine reject] (remain "invalid")`},
+		Policy:  "none",
 		AggregateReportAddresses: []URI{
 			{Address: "mailto:mjl@mox.example"},
 		},
-	})) // ../rfc/7489:1407
+	})) // ../rfc/9989:1320
+	valid("v=DMARC1; sp=reject; p=reject", record(Record{Policy: "reject", SubdomainPolicy: "reject"}))
 	valid("v=DMARC1; p=none; rua=mailto:dmarc-feedback@example.com", record(Record{
 		Policy: "none",
 		AggregateReportAddresses: []URI{
@@ -135,6 +140,7 @@ func TestParse(t *testing.T) {
 			Version:         "DMARC1",
 			Policy:          "reject",
 			SubdomainPolicy: "none",
+			PSD:             "u",
 			ADKIM:           "s",
 			ASPF:            "s",
 			AggregateReportAddresses: []URI{
@@ -160,6 +166,9 @@ func TestRecordString(t *testing.T) {
 		Version:                    "DMARC1",
 		Policy:                     "reject",
 		SubdomainPolicy:            "none",
+		NonexistentPolicy:          "quarantine",
+		PSD:                        "n",
+		Testing:                    true,
 		AggregateReportAddresses:   []URI{{Address: "mailto:a@example.com", MaxSize: 10, Unit: "m"}},
 		FailureReportAddresses:     []URI{{Address: "mailto:f@example.com"}},
 		ADKIM:                      "s",

@@ -104,6 +104,7 @@ func testNotify(t *testing.T, uidonly bool) {
 							MediaType:    "TEXT",
 							MediaSubtype: "PLAIN",
 							BodyFields: imapclient.BodyFields{
+								CTE:    "7BIT",
 								Params: [][2]string{[...]string{"CHARSET", "utf-8"}},
 								Octets: 21,
 							},
@@ -119,6 +120,7 @@ func testNotify(t *testing.T, uidonly bool) {
 							MediaType:    "TEXT",
 							MediaSubtype: "HTML",
 							BodyFields: imapclient.BodyFields{
+								CTE:    "7BIT",
 								Params: [][2]string{[...]string{"CHARSET", "utf-8"}},
 								Octets: 15,
 							},

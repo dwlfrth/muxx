@@ -158,7 +158,11 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			recipientDomainResult.Summary.TotalFailureSessionCount++
 		}
 		if permanent {
-			err = smtpclient.Error{Permanent: true, Err: err}
+			cerr := smtpclient.Error{Permanent: true, Err: err}
+			if errors.Is(err, smtpclient.ErrNoMail) {
+				cerr.Secode = smtp.SeAddr1NullMX // ../rfc/7505:237
+			}
+			err = cerr
 		}
 		failMsgs(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, err)
 		return
@@ -296,7 +300,9 @@ func deliverDirect(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 				if cerr.Secode == smtp.SePol7MissingReqTLS30 {
 					nmissingRequireTLS++
 				}
-				if cerr.Permanent {
+				// A server that refuses all connections, e.g. with 521, says nothing about the
+				// other MX hosts. ../rfc/7504:179
+				if cerr.Permanent && cerr.Command != "(greeting)" {
 					break
 				}
 			}
@@ -570,7 +576,13 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 	// todo: for requiretls, should an MTA-STS policy in mode testing be treated as good enough for requiretls? let's be strict and assume not.
 	// todo: ../rfc/8689:276 seems to specify stricter requirements on name in certificate than DANE (which allows original recipient domain name and cname-expanded name, and hints at following CNAME for MX targets as well, allowing both their original and expanded names too). perhaps the intent was just to say the name must be validated according to the relevant specifications?
 	// todo: for requiretls, should we allow no usable dane records with requiretls? dane allows it, but doesn't seem in spirit of requiretls, so not allowing it.
-	if err == nil && m0.RequireTLS != nil && *m0.RequireTLS && !(tlsDANE && len(daneRecords) > 0) && !enforceMTASTS {
+	requireTLS := m0.RequireTLS != nil && *m0.RequireTLS
+	if err == nil && requireTLS && !(tlsDANE && len(daneRecords) > 0) && !enforceMTASTS && m0.Sender().IsZero() {
+		// A bounce must not be lost for this reason. The server's name isn't verified, so
+		// we must not specify requiretls. ../rfc/8689:384 ../rfc/8689:182
+		requireTLS = false
+	}
+	if err == nil && requireTLS && !(tlsDANE && len(daneRecords) > 0) && !enforceMTASTS {
 		log.Info("verified tls is required, but destination has no usable dane records and no mta-sts policy, canceling delivery attempt to host")
 		metricRequireTLSUnsupported.WithLabelValues("nopolicy").Inc()
 		// Resond with proper enhanced status code. ../rfc/8689:301
@@ -730,9 +742,9 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 		// 7-bit-only, but the trouble likely isn't worth it.
 		req8bit := has8bit && mox.Pedantic
 
-		resps, err := sc.DeliverMultiple(ctx, mailFrom, rcpts, size, msg, req8bit, smtputf8, m0.RequireTLS != nil && *m0.RequireTLS)
+		resps, err := sc.DeliverMultiple(ctx, mailFrom, rcpts, size, msg, req8bit, smtputf8, requireTLS)
 		for i, r := range resps {
-			if r.Code != smtp.C250Completed && r.Err != nil {
+			if r.Err != nil {
 				if cerr, ok := inspectError(smtpclient.Error(r)).(smtpclient.Error); ok {
 					resps[i] = smtpclient.Response(cerr)
 				}
@@ -761,7 +773,7 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 				failed = append(failed, mr)
 			} else if i > 0 && (resps[i].Code == smtp.C452StorageFull || resps[i].Code == smtp.C552MailboxFull) {
 				ntodo = append(ntodo, mr)
-			} else if resps[i].Code == smtp.C250Completed {
+			} else if resps[i].Err == nil {
 				mr.resp = resps[i]
 				delivered = append(delivered, mr)
 			} else {

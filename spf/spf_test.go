@@ -392,7 +392,7 @@ func TestVerifyScenarios(t *testing.T) {
 	r := dns.MockResolver{
 		TXT: map[string][]string{
 			"mox.example.":                {"v=spf1 ip6:2001:db8::0/64 -all"},
-			"void.example.":               {"v=spf1 exists:absent1.example exists:absent2.example ip4:1.2.3.4 exists:absent3.example -all"},
+			"void.example.":               {"v=spf1 exists:absent1.example exists:absent2.example exists:absent3.example ip4:1.2.3.4 exists:absent4.example -all"},
 			"loop.example.":               {"v=spf1 include:loop.example -all"},
 			"a-unknown.example.":          {"v=spf1 a:absent.example"},
 			"include-bad-expand.example.": {"v=spf1 include:%{c}"},  // macro 'c' only valid while expanding for "exp".
@@ -404,7 +404,7 @@ func TestVerifyScenarios(t *testing.T) {
 			"include-temperror.example.":  {"v=spf1 include:temperror.example"},
 			"include-none.example.":       {"v=spf1 include:absent.example"},
 			"include-permerror.example.":  {"v=spf1 include:permerror.example"},
-			"permerror.example.":          {"v=spf1 a:%%"},
+			"permerror.example.":          {"v=spf1 a:%{c}"},
 			"no-mx.example.":              {"v=spf1 mx -all"},
 			"many-mx.example.":            {"v=spf1 mx -all"},
 			"many-ptr.example.":           {"v=spf1 ptr:many-mx.example ~all"},
@@ -464,8 +464,8 @@ func TestVerifyScenarios(t *testing.T) {
 	test(r, Args{RemoteIP: net.ParseIP("2001:db8::1"), HelloDomain: dns.IPDomain{Domain: dns.Domain{ASCII: "mail.mox.example"}}}, StatusNone, "", "", ErrNoRecord)
 
 	// Too many void lookups.
-	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "void.example"}}, StatusPass, "", "", nil)                        // IP found after 2 void lookups, but before 3rd.
-	test(r, Args{RemoteIP: net.ParseIP("1.1.1.1"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "void.example"}}, StatusPermerror, "", "", ErrTooManyVoidLookups) // IP not found, not doing 3rd lookup.
+	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "void.example"}}, StatusPass, "", "", nil)                        // IP found after 3 void lookups, no more lookups needed.
+	test(r, Args{RemoteIP: net.ParseIP("1.1.1.1"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "void.example"}}, StatusPermerror, "", "", ErrTooManyVoidLookups) // IP not found, not doing 4th lookup.
 
 	// Too many DNS requests.
 	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "loop.example"}}, StatusPermerror, "", "", ErrTooManyDNSRequests) // Self-referencing record, will abort after 10 includes.
@@ -478,15 +478,14 @@ func TestVerifyScenarios(t *testing.T) {
 	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "exists-bad-expand.example"}}, StatusPermerror, "", "", ErrMacroSyntax)
 	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "redir-bad-expand.example"}}, StatusPermerror, "", "", ErrMacroSyntax)
 
-	// Expand with invalid character (because macros are not expanded).
-	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "a-bad-expand.example"}}, StatusPermerror, "", "", ErrName)
-	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "mx-bad-expand.example"}}, StatusPermerror, "", "", ErrName)
-	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "ptr-bad-expand.example"}}, StatusPermerror, "", "", ErrName)
+	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "a-bad-expand.example"}}, StatusPermerror, "", "", ErrMacroSyntax)
+	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "mx-bad-expand.example"}}, StatusPermerror, "", "", ErrMacroSyntax)
+	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "ptr-bad-expand.example"}}, StatusPermerror, "", "", ErrMacroSyntax)
 
 	// Include with varying results.
 	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "include-temperror.example"}}, StatusTemperror, "", "", ErrDNS)
 	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "include-none.example"}}, StatusPermerror, "", "", ErrNoRecord)
-	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "include-permerror.example"}}, StatusPermerror, "", "", ErrName)
+	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "include-permerror.example"}}, StatusPermerror, "", "", ErrMacroSyntax)
 
 	// MX with explicit "." for "no mail".
 	test(r, Args{RemoteIP: net.ParseIP("1.2.3.4"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "no-mx.example"}}, StatusFail, "", "", nil)
@@ -505,7 +504,7 @@ func TestVerifyScenarios(t *testing.T) {
 	test(r, Args{RemoteIP: net.ParseIP("10.0.1.1"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "expl.example"}}, StatusPass, "", "", nil)
 	test(r, Args{RemoteIP: net.ParseIP("10.0.1.2"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "expl.example"}}, StatusFail, "", "your ip 10.0.1.2 is not allowed", nil)
 	test(r, Args{RemoteIP: net.ParseIP("10.0.1.3"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "expl.example"}}, StatusNeutral, "", "", nil)
-	test(r, Args{RemoteIP: net.ParseIP("10.0.1.2"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "expl-multi.example"}}, StatusFail, "", "your ip 10.0.1.2 is not allowed", nil)
+	test(r, Args{RemoteIP: net.ParseIP("10.0.1.2"), MailFromLocalpart: "x", MailFromDomain: dns.Domain{ASCII: "expl-multi.example"}}, StatusFail, "", "", nil)
 
 	// Verify with IP EHLO.
 	test(r, Args{RemoteIP: net.ParseIP("2001:db8::1"), HelloDomain: dns.IPDomain{IP: net.ParseIP("::1")}}, StatusNone, "", "", nil)
@@ -570,4 +569,53 @@ func TestIncludeNoExplanation(t *testing.T) {
 	if slices.Contains(resolver.names, "incexpl.example.org.") {
 		t.Fatalf("explanation of include looked up: %v", resolver.names)
 	}
+}
+
+// TestRules checks evaluation against single records for d.example.
+func TestRules(t *testing.T) {
+	test := func(record string, localpart smtp.Localpart, exp Status) {
+		t.Helper()
+		resolver := dns.MockResolver{
+			TXT: map[string][]string{"d.example.": {record}},
+			A: map[string][]string{
+				"_hosts.d.example.":            {"10.0.0.1"},
+				"1.0.0.10.d.example.":          {"10.0.0.1"},
+				"mx.d.example.":                {"10.0.0.1"},
+				"user.d.example.":              {"10.0.0.1"},
+				"user%2btag.d.example.":        {"10.0.0.1"},
+				"\u00fc.d.example.":            {"10.0.0.1"},
+				"10.0.0.1.in-addr.ok.example.": {"127.0.0.2"},
+			},
+			MX:   map[string][]*net.MX{"1.0.0.10.mx.d.example.": {{Host: "mx.d.example.", Pref: 10}}},
+			Fail: []string{"ptr 10.0.0.1"},
+		}
+		args := Args{RemoteIP: net.ParseIP("10.0.0.1"), MailFromLocalpart: localpart, MailFromDomain: dns.Domain{ASCII: "d.example"}}
+		r, _, _, _, err := Verify(context.Background(), pkglog.Logger, resolver, args)
+		if r.Result != exp {
+			t.Errorf("record %q: got %v, err %v, expected %v", record, r.Result, err, exp)
+		}
+	}
+
+	// Macros and underscores in all mechanisms with a domain. ../rfc/7208:1024
+	test("v=spf1 a:_hosts.d.example -all", "user", StatusPass)
+	test("v=spf1 a:_hosts.d.example. -all", "user", StatusPass)
+	test("v=spf1 a:%{ir}.%{d} -all", "user", StatusPass)
+	test("v=spf1 mx:%{ir}.mx.%{d} -all", "user", StatusPass)
+	test("v=spf1 exists:%{i}.%{v}.ok.example -all", "user", StatusPass)
+	test("v=spf1 a:%{l}.%{d} -all", "user", StatusPass)
+	test("v=spf1 a:%{L}.%{d} -all", "user+tag", StatusPass)
+	// Terms with a localpart that is not ASCII do not match. ../rfc/8616:155
+	test("v=spf1 a:%{l}.%{d} -all", "\u00fc", StatusFail)
+
+	// The sender controls the DNS for its IP: a failure must not become a temperror.
+	// ../rfc/7208:1317
+	test("v=spf1 ptr -all", "user", StatusFail)
+
+	// Unknown modifiers are ignored, also if they start with the name of a mechanism.
+	// ../rfc/7208:1423
+	test("v=spf1 accredit=x.example all.x=y mx-more=z a:_hosts.d.example -all", "user", StatusPass)
+
+	// Two void lookups are allowed. ../rfc/7208:988
+	test("v=spf1 a:x1.example a:x2.example a:_hosts.d.example -all", "user", StatusPass)
+	test("v=spf1 a:x1.example a:x2.example a:x3.example a:_hosts.d.example -all", "user", StatusPermerror)
 }
