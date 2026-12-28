@@ -138,7 +138,7 @@ func HideAuthResults(f interface {
 		}
 		key, v, _ := strings.Cut(string(buf[o:end]), ":")
 		if strings.EqualFold(strings.TrimRight(key, " \t"), name) {
-			v = removeComments(strings.NewReplacer("\r", "", "\n", "").Replace(v))
+			v = RemoveComments(strings.NewReplacer("\r", "", "\n", "").Replace(v))
 			v, _, _ = strings.Cut(v, ";")
 			id := strings.Trim(strings.TrimSpace(v), `"`)
 			if t := strings.Fields(id); len(t) > 0 {

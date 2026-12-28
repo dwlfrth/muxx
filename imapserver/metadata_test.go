@@ -101,6 +101,16 @@ func testMetadata(t *testing.T, uidonly bool) {
 	tc.transactf("ok", `getmetadata inbox (/private/comment)`)
 	tc.xuntagged()
 
+	// A regular literal is a string. ../rfc/5464:776
+	tc.transactf("ok", "setmetadata inbox (/private/comment {4+}\r\ntest)")
+	tc.transactf("ok", `getmetadata inbox (/private/comment)`)
+	tc.xuntagged(imapclient.UntaggedMetadataAnnotations{
+		Mailbox: "Inbox",
+		Annotations: []imapclient.Annotation{
+			{Key: "/private/comment", IsString: true, Value: []byte("test")},
+		},
+	})
+
 	// Create a literal8 value, not a string.
 	tc.transactf("ok", "setmetadata inbox (/private/comment ~{4+}\r\ntest)")
 	tc.transactf("ok", `getmetadata inbox (/private/comment)`)

@@ -970,7 +970,7 @@ func bodyFldDisp(log mlog.Log, p *message.Part) token {
 	// And decodes character sets and removes language tags, like
 	// "title*0*=us-ascii'en'hello%20world. ../rfc/2231:210
 
-	disp, params, err := mime.ParseMediaType(*p.ContentDisposition)
+	disp, params, err := message.ParseMediaType(*p.ContentDisposition)
 	if err != nil && !errors.Is(err, mime.ErrInvalidMediaParameter) {
 		log.Debugx("parsing content-disposition, ignoring", err, slog.String("header", *p.ContentDisposition))
 		return nilt

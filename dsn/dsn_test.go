@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/message"
@@ -286,6 +287,17 @@ func TestLongLines(t *testing.T) {
 	tcompare(t, strings.TrimSpace(string(text)), strings.TrimSpace(long))
 	tcompare(t, pm.Recipients[0].StatusComment, "a) (b")
 	tcompare(t, pm.Recipients[0].DiagnosticCodeSMTP, long[:len(long)-2000+maxLine-1])
+
+	// A character is not cut in half.
+	m.Recipients[0].DiagnosticCodeSMTP = "550 " + strings.Repeat("é", 700)
+	m.Original, m.SMTPUTF8 = nil, true
+	buf, err = m.Compose(true)
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	if longLines(string(buf)) || !utf8.Valid(buf) {
+		t.Fatalf("message has long lines or invalid utf-8")
+	}
 }
 
 // TestAddresses checks the address types: an ASCII address is sent as is, with "+",
@@ -323,6 +335,11 @@ func TestDecodeOtherTypes(t *testing.T) {
 	tcompare(t, m.ArrivalDate.IsZero(), false)
 	r := m.Recipients[0]
 	tcompare(t, r.FinalRecipient.String(), "user@remote.example")
+	p, err := parseAddress(`rfc822; "a(b)c"@remote.example (comment)`, false)
+	if err != nil {
+		t.Fatalf("parse address: %v", err)
+	}
+	tcompare(t, p.Localpart, smtp.Localpart("a(b)c"))
 	tcompare(t, r.Status, "5.1.1")
 	tcompare(t, r.DiagnosticCodeSMTP, "")
 	tcompare(t, r.Header.Get("Diagnostic-Code"), `X-Postfix; unknown user: "user"`)

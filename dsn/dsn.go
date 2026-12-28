@@ -268,7 +268,8 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 				if i > 0 {
 					sb.WriteString(" ")
 				}
-				w = w[:min(len(w), maxLine-1)] // A remote server's text without spaces.
+				// A remote server's text without spaces.
+				w = strings.ToValidUTF8(w[:min(len(w), maxLine-1)], "")
 				sb.WriteString(w)
 				n += 1 + len(w)
 			}

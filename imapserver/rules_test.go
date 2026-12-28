@@ -138,7 +138,7 @@ AAEC
 
 	// Values can be regular literals too. ../rfc/5464:776
 	check(`setmetadata "" (/private/comment {1+}`+"\r\nx)", "TAG OK")
-	check(`getmetadata "" /private/comment`, `* METADATA "" (/private/comment ~{1}`+"\r\nx)")
+	check(`getmetadata "" /private/comment`, `* METADATA "" (/private/comment "x")`)
 
 	// ../rfc/6154:158
 	check(`list (special-use) "" "*" return (special-use)`, `* LIST (\Trash) "/" Trash`, "!Inbox", "!nonexist")

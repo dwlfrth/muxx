@@ -445,7 +445,7 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 	}
 
 	ct := p.header.Get("Content-Type")
-	mt, params, err := parseMediaType(ct)
+	mt, params, err := ParseMediaType(ct)
 	if err != nil && ct != "" {
 		if Pedantic || strict {
 			return p, fmt.Errorf("%w: %s: %q", ErrBadContentType, err, ct)
@@ -498,7 +498,7 @@ func newPart(log mlog.Log, strict bool, r io.ReaderAt, offset int64, parent *Par
 	p.ContentDescription = p.headerGet("Content-Description")
 	cte := p.headerGet("Content-Transfer-Encoding")
 	if cte != nil {
-		s := strings.ToUpper(strings.TrimSpace(removeComments(*cte)))
+		s := strings.ToUpper(strings.TrimSpace(RemoveComments(*cte)))
 		cte = &s
 	}
 	p.ContentTransferEncoding = cte
@@ -831,7 +831,7 @@ func (p *Part) DispositionFilename() (disposition string, filename string, err e
 	var disp string
 	var params map[string]string
 	if cd != nil && *cd != "" {
-		disp, params, err = parseMediaType(*cd)
+		disp, params, err = ParseMediaType(*cd)
 	}
 	if err != nil {
 		return "", "", fmt.Errorf("%w: parsing disposition header: %v", ErrParamEncoding, err)
@@ -1011,21 +1011,21 @@ func (d *base64Reader) Read(buf []byte) (n int, err error) {
 	return n, nil
 }
 
-// parseMediaType is like mime.ParseMediaType, but also for values with comments.
+// ParseMediaType is like mime.ParseMediaType, but also for values with comments.
 // ../rfc/2045:512
-func parseMediaType(s string) (string, map[string]string, error) {
+func ParseMediaType(s string) (string, map[string]string, error) {
 	mt, params, err := mime.ParseMediaType(s)
 	if err != nil {
-		if ns := removeComments(s); ns != s {
+		if ns := RemoveComments(s); ns != s {
 			return mime.ParseMediaType(ns)
 		}
 	}
 	return mt, params, err
 }
 
-// removeComments removes comments from the value of a structured header field. If s
+// RemoveComments removes comments from the value of a structured header field. If s
 // is not valid, it is returned unchanged. ../rfc/5322:636
-func removeComments(s string) string {
+func RemoveComments(s string) string {
 	if !strings.Contains(s, "(") {
 		return s
 	}

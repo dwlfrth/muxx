@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/smtp"
 	"slices"
 )
@@ -183,7 +184,7 @@ func parseRecipientHeader(mr *textproto.Reader, utf8 bool) (Recipient, error) {
 // parseMTA returns the name of an MTA, of any type: "dns", or e.g.
 // "x-local-hostname". ../rfc/3464:525
 func parseMTA(s string) (string, error) {
-	s = removeComments(s)
+	s = message.RemoveComments(s)
 	t := strings.SplitN(s, ";", 2)
 	if len(t) != 2 {
 		return "", fmt.Errorf("missing semicolon that splits type and name")
@@ -192,12 +193,12 @@ func parseMTA(s string) (string, error) {
 }
 
 func parseDateTime(s string) (time.Time, error) {
-	s = removeComments(s)
+	s = message.RemoveComments(s)
 	return mail.ParseDate(strings.TrimSpace(s))
 }
 
 func parseAddress(s string, utf8 bool) (smtp.Path, error) {
-	s = removeComments(s)
+	s = message.RemoveComments(s)
 	t := strings.SplitN(s, ";", 2)
 	// ../rfc/3464:513 ../rfc/6533:250
 	addrType := strings.ToLower(strings.TrimSpace(t[0]))
@@ -259,19 +260,4 @@ func parseAddress(s string, utf8 bool) (smtp.Path, error) {
 	}
 	p := smtp.Path{Localpart: localpart, IPDomain: dns.IPDomain{Domain: d}}
 	return p, nil
-}
-
-func removeComments(s string) string {
-	n := 0
-	var r strings.Builder
-	for _, c := range s {
-		if c == '(' {
-			n++
-		} else if c == ')' && n > 0 {
-			n--
-		} else if n == 0 {
-			r.WriteString(string(c))
-		}
-	}
-	return r.String()
 }

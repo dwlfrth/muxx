@@ -747,6 +747,24 @@ func TestDataHashRepeatedHeaders(t *testing.T) {
 	}
 }
 
+// TestIdentityEncoding checks that i= is decoded, unless its "=" isn't an encoding.
+// ../rfc/6376:1171
+func TestIdentityEncoding(t *testing.T) {
+	for value, exp := range map[string]smtp.Localpart{
+		"a=3Db":           "a=b",
+		"a=C3=A9b":        "aéb",
+		"prvs=ABCDEF12=u": "prvs=ABCDEF12=u",
+		"prvs=12345678=u": "prvs=12345678=u",
+	} {
+		sig, _, err := parseSignature([]byte("DKIM-Signature: v=1; a=rsa-sha256; d=mox.example; s=s; h=from; i="+value+"@mox.example; bh=LjkN2rUhrS3zKXfH2vNgUzz5ERRJkgP9CURXBX0JP0Q=; b=dGVzdAo=\r\n"), false)
+		if err != nil {
+			t.Fatalf("parsing signature with %q: %v", value, err)
+		} else if *sig.Identity.Localpart != exp {
+			t.Errorf("identity %q: got %q, expected %q", value, *sig.Identity.Localpart, exp)
+		}
+	}
+}
+
 // TestSignIdentity checks that the localpart in i= does not break the header, and
 // verifies with a key in the form RFC 6376 specifies. ../rfc/6376:1171 ../rfc/6376:1479
 func TestSignIdentity(t *testing.T) {

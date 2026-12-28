@@ -8,6 +8,7 @@ import (
 	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/imapclient"
+	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/store"
 )
 
@@ -563,4 +564,13 @@ Content-Location: http://localhost
 	}
 
 	tc.client.Logout()
+}
+
+// TestBodystructureDispositionComment checks that a comment in Content-Disposition
+// does not hide the filename. ../rfc/2045:512
+func TestBodystructureDispositionComment(t *testing.T) {
+	s := "attachment (c); filename=x.pdf"
+	c := &conn{enabled: map[capability]bool{}}
+	got := bodyFldDisp(pkglog, &message.Part{ContentDisposition: &s}).pack(c)
+	tcompare(t, got, `("attachment" ("filename" "x.pdf"))`)
 }

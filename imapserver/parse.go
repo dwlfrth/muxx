@@ -951,6 +951,7 @@ func (p *parser) xmetadataKeyValue() (key string, isString bool, value []byte) {
 	p.xspace()
 
 	if p.hasPrefix("~{") || p.hasPrefix("{") {
+		isString = p.hasPrefix("{")
 		size, sync := p.xliteralSize(true, true)
 		value = p.conn.xreadliteral(size, sync)
 		line := p.conn.xreadline(false)

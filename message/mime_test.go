@@ -53,8 +53,8 @@ func TestMIMEIgnored(t *testing.T) {
 	check("Content-Type: text/plain (c); charset=iso-8859-1 (Latin)\nContent-Transfer-Encoding: 8bit", "\xe9", "é")
 	check(`Content-Type: text/plain; name="a (1).txt"`, "x", "x")
 
-	tcompare(t, removeComments(`a "(b)" (c "d) e`), `a "(b)"  e`)
-	tcompare(t, removeComments("a (b"), "a (b")
+	tcompare(t, RemoveComments(`a "(b)" (c "d) e`), `a "(b)"  e`)
+	tcompare(t, RemoveComments("a (b"), "a (b")
 }
 
 // Parts of a digest are messages by default.

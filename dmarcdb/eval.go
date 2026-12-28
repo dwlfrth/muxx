@@ -520,6 +520,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 	}
 
 	var recipients []recipient
+	evalOrgDom, evalOrgErr := dmarc.OrganizationalDomain(ctx, log.Logger, resolver, dom)
 
 	// Gather all aggregate reporting addresses to try to send to. We'll start with
 	// those in the initial DMARC record, but will follow external reporting addresses
@@ -533,9 +534,8 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 		// Check if domain of rua recipient has the same organizational domain as for the
 		// evaluations. If not, we need to verify we are allowed to send. ../rfc/9990:947
 		ruaOrgDom, err := dmarc.OrganizationalDomain(ctx, log.Logger, resolver, r.address.Domain)
-		var evalOrgDom dns.Domain
 		if err == nil {
-			evalOrgDom, err = dmarc.OrganizationalDomain(ctx, log.Logger, resolver, dom)
+			err = evalOrgErr
 		}
 		if err != nil {
 			log.Debugx("looking up organizational domains for rua address", err, slog.Any("destinationdomain", r.address.Domain))
