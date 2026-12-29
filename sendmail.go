@@ -89,8 +89,8 @@ the user's home directory.
 
 Most flags are ignored to fake compatibility with other sendmail
 implementations. A single recipient or the -t flag with a To-header is required.
-With the -t flag, Cc and Bcc headers are not handled specially, so Bcc is not
-removed and the addresses do not receive the email.
+A Bcc header is removed. With the -t flag, addresses in Cc and Bcc headers do
+not receive the email.
 
 /etc/moxsubmit.conf should be group-readable and not readable by others and this
 binary should be setgid that group:
@@ -409,6 +409,8 @@ func sendmailMessage(input io.Reader, recipient string) (string, string, error) 
 		switch strings.ToLower(strings.TrimRight(name, " \t")) {
 		case "from":
 			continue // We already added a From header.
+		case "bcc":
+			continue // The recipient must not see it.
 		case "to":
 			haveTo = true
 			if !tflag {

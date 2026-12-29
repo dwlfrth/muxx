@@ -2221,6 +2221,43 @@ func hasTLSRequiredNo(h textproto.MIMEHeader) bool {
 	return true
 }
 
+// removeBcc returns a new temporary file with the message from f without its Bcc and
+// Resent-Bcc headers, and its size. The caller must close and remove the file.
+func removeBcc(log mlog.Log, f *os.File) (rf *os.File, size int64, rerr error) {
+	hdrs, err := message.ReadHeaders(bufio.NewReader(&moxio.AtReader{R: f}))
+	if err != nil {
+		return nil, 0, fmt.Errorf("reading headers: %v", err)
+	}
+	var keep []byte
+	skip := false
+	for line := range bytes.Lines(hdrs) {
+		// Continuation lines go with their header.
+		if line[0] != ' ' && line[0] != '\t' {
+			name, _, _ := bytes.Cut(line, []byte(":"))
+			name = bytes.TrimRight(name, " \t")
+			skip = bytes.EqualFold(name, []byte("Bcc")) || bytes.EqualFold(name, []byte("Resent-Bcc"))
+		}
+		if !skip {
+			keep = append(keep, line...)
+		}
+	}
+
+	nf, err := store.CreateMessageTemp(log, "smtp-submit-nobcc")
+	if err != nil {
+		return nil, 0, fmt.Errorf("creating temporary file: %v", err)
+	}
+	defer func() {
+		if rerr != nil {
+			store.CloseRemoveTempFile(log, nf, "submitted message without bcc")
+		}
+	}()
+	size, err = io.Copy(nf, io.MultiReader(bytes.NewReader(keep), &moxio.AtReader{R: f, Offset: int64(len(hdrs))}))
+	if err != nil {
+		return nil, 0, fmt.Errorf("writing message: %v", err)
+	}
+	return nf, size, nil
+}
+
 // submit is used for mail from authenticated users that we will try to deliver.
 func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWriter *message.Writer, dataFile *os.File, part *message.Part) {
 	// Similar between ../smtpserver/server.go:/submit\( and ../webmail/api.go:/MessageSubmit\( and ../webapisrv/server.go:/Send\(
@@ -2263,6 +2300,16 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 		xsmtpUserErrorf(smtp.C550MailboxUnavail, smtp.SeMsg6Other0, "message should not have Return-Path header")
 	}
 
+	// All recipients get the same message, so would see who got a blind copy.
+	// ../rfc/5322:1300
+	if header.Values("Bcc") != nil || header.Values("Resent-Bcc") != nil {
+		nf, size, err := removeBcc(c.log, dataFile)
+		xcheckf(err, "removing bcc header")
+		defer store.CloseRemoveTempFile(c.log, nf, "submitted message without bcc")
+		dataFile = nf
+		msgWriter.Size = size
+	}
+
 	// Add Message-Id header if missing.
 	// ../rfc/5321:4131 ../rfc/6409:751
 	messageID := header.Get("Message-Id")
@@ -2295,8 +2342,6 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 		}
 		extra[xk] = vl[len(vl)-1]
 	}
-
-	// todo future: in a pedantic mode, we can parse the headers, and return an error if rcpt is only in To or Cc header, and not in the non-empty Bcc header. indicates a client that doesn't blind those bcc's.
 
 	// Add DKIM signatures.
 	confDom, ok := mox.Conf.Domain(msgFrom.Domain)
