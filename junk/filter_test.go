@@ -187,3 +187,18 @@ func TestFilter(t *testing.T) {
 	err = f.Close()
 	tcheck(t, err, "close filter")
 }
+
+// Undoing the training of one message leaves the words of another as they were.
+func TestUntrainFirst(t *testing.T) {
+	dir := t.TempDir()
+	f, err := NewFilter(ctxbg, mlog.New("junk", nil), Params{Onegrams: true}, filepath.Join(dir, "f.db"), filepath.Join(dir, "f.bloom"))
+	tcheck(t, err, "new filter")
+	defer f.Close()
+	words := map[string]struct{}{"invoice": {}}
+	tcheck(t, f.Train(ctxbg, true, words), "train first message")
+	tcheck(t, f.Train(ctxbg, true, words), "train second message")
+	tcheck(t, f.Untrain(ctxbg, true, words), "untrain first message")
+	if w := f.cache["invoice"]; w.Ham != 1 {
+		t.Fatalf("word has count %d after untraining one of two messages, expected 1", w.Ham)
+	}
+}

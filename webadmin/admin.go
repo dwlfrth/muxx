@@ -1161,7 +1161,7 @@ func (Admin) TLSRPTResults(ctx context.Context) []tlsrptdb.TLSResult {
 	return results
 }
 
-// TLSRPTResultsPolicyDomain returns the TLS results for a domain.
+// TLSRPTResultsDomain returns the TLS results for a domain.
 func (Admin) TLSRPTResultsDomain(ctx context.Context, isRcptDom bool, policyDomain string) (dns.Domain, []tlsrptdb.TLSResult) {
 	dom := xparseDomain(ctx, policyDomain)
 

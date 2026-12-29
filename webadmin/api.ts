@@ -247,7 +247,7 @@ export interface Report {
 	Policies?: Result[] | null
 }
 
-// note: with TLSRPT prefix to prevent clash in sherpadoc types.
+// TLSRPTDateRange has the TLSRPT prefix to prevent clash in sherpadoc types.
 export interface TLSRPTDateRange {
 	Start: Date
 	End: Date
@@ -2195,7 +2195,7 @@ export class Client {
 		return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params) as TLSResult[] | null
 	}
 
-	// TLSRPTResultsPolicyDomain returns the TLS results for a domain.
+	// TLSRPTResultsDomain returns the TLS results for a domain.
 	async TLSRPTResultsDomain(isRcptDom: boolean, policyDomain: string): Promise<[Domain, TLSResult[] | null]> {
 		const fn: string = "TLSRPTResultsDomain"
 		const paramTypes: string[][] = [["bool"],["string"]]

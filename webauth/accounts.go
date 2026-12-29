@@ -11,7 +11,7 @@ import (
 	"github.com/dwlfrth/muxx/store"
 )
 
-// AccountAuth is for user accounts, with username/password, and sessions stored in
+// Accounts is for user accounts, with username/password, and sessions stored in
 // memory and in the database with lifetimes that are automatically extended.
 var Accounts SessionAuth = accountSessionAuth{}
 

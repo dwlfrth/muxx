@@ -547,7 +547,9 @@ func (f *Filter) ClassifyMessageReader(ctx context.Context, mf io.ReaderAt, size
 // sure sign of spam.
 var SureSpam = Result{Probability: 1, Significant: true}
 
-// Train adds the words of a single message to the filter.
+// Train adds the words of a single message to the filter. Unlike TrainDir, also
+// words not seen before: Untrain could not tell that they were not counted, and
+// would remove the count of another message.
 func (f *Filter) Train(ctx context.Context, ham bool, words map[string]struct{}) error {
 	if err := f.ensureBloom(); err != nil {
 		return err

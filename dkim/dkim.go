@@ -34,7 +34,7 @@ import (
 	"slices"
 )
 
-// If set, signatures for top-level domain "localhost" are accepted.
+// Localserve makes signatures for top-level domain "localhost" accepted, when set.
 var Localserve bool
 
 var (

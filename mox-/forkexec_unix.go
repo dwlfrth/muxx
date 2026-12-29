@@ -10,7 +10,7 @@ import (
 	"syscall"
 )
 
-// Fork and exec as unprivileged user.
+// ForkExecUnprivileged forks and execs as unprivileged user.
 //
 // We don't use just setuid because it is hard to guarantee that no other
 // privileged go worker processes have been started before we get here. E.g. init

@@ -43,7 +43,7 @@ var (
 
 var ErrConfig = errors.New("config error")
 
-// Set by packages webadmin, webaccount, webmail, webapisrv to prevent cyclic dependencies.
+// NewWebadminHandler and the next handlers are set by packages webadmin, webaccount, webmail, webapisrv to prevent cyclic dependencies.
 var NewWebadminHandler = func(basePath string, isForwarded bool) http.Handler { return nopHandler }
 var NewWebaccountHandler = func(basePath string, isForwarded bool) http.Handler { return nopHandler }
 var NewWebmailHandler = func(maxMsgSize int64, basePath string, isForwarded bool, accountPath string) http.Handler {
@@ -414,7 +414,7 @@ func SetConfig(c *Config) {
 	SetPedantic(c.Static.Pedantic)
 }
 
-// Set pedantic in all packages.
+// SetPedantic sets pedantic in all packages.
 func SetPedantic(p bool) {
 	dkim.Pedantic = p
 	dns.Pedantic = p

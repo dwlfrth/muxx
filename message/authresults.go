@@ -12,7 +12,7 @@ import (
 
 // ../rfc/8601:577
 
-// Authentication-Results header, see RFC 8601.
+// AuthResults is an Authentication-Results header, see RFC 8601.
 type AuthResults struct {
 	Hostname string
 	// Optional version of Authentication-Results header, assumed "1" when absent,

@@ -3790,7 +3790,7 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 			}
 		}
 
-		var f io.Writer = io.Discard
+		f := io.Discard
 		if file != nil {
 			f = file
 		}

@@ -64,7 +64,7 @@ import (
 	"github.com/dwlfrth/muxx/smtp"
 )
 
-// If true, each time an account is closed its database file is checked for
+// CheckConsistencyOnClose set means each time an account is closed its database file is checked for
 // consistency. If an inconsistency is found, panic is called. Set by default
 // because of all the packages with tests, the mox main function sets it to
 // false again.
@@ -102,7 +102,7 @@ type CRAMMD5 struct {
 	Opad hash.Hash
 }
 
-// BinaryMarshal is used by bstore to store the ipad/opad hash states.
+// MarshalBinary is used by bstore to store the ipad/opad hash states.
 func (c CRAMMD5) MarshalBinary() ([]byte, error) {
 	if c.Ipad == nil || c.Opad == nil {
 		return nil, nil
@@ -125,7 +125,7 @@ func (c CRAMMD5) MarshalBinary() ([]byte, error) {
 	return buf, nil
 }
 
-// BinaryUnmarshal is used by bstore to restore the ipad/opad hash states.
+// UnmarshalBinary is used by bstore to restore the ipad/opad hash states.
 func (c *CRAMMD5) UnmarshalBinary(buf []byte) error {
 	if len(buf) == 0 {
 		*c = CRAMMD5{}
@@ -361,7 +361,7 @@ func (mb Mailbox) ChangeCounts() ChangeMailboxCounts {
 	return ChangeMailboxCounts{mb.ID, mb.Name, mb.MailboxCounts}
 }
 
-// Subscriptions are separate from existence of mailboxes.
+// Subscription is separate from existence of mailboxes.
 type Subscription struct {
 	Name string
 }
@@ -937,7 +937,7 @@ type MessageErase struct {
 	SkipUpdateDiskUsage bool
 }
 
-// Types stored in DB.
+// DBTypes are the types stored in DB.
 var DBTypes = []any{
 	NextUIDValidity{},
 	Message{},
@@ -2649,7 +2649,7 @@ func (a *Account) Subjectpass(email string) (key string, err error) {
 	})
 }
 
-// Ensure mailbox is present in database, adding records for the mailbox and its
+// MailboxEnsure ensures mailbox is present in database, adding records for the mailbox and its
 // parents if they aren't present.
 //
 // If subscribe is true, any mailboxes that were created will also be subscribed to.

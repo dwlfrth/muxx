@@ -69,8 +69,8 @@ func CleanupPassedFiles() {
 	}
 }
 
-// For privileged file descriptor operations (listen and opening privileged files),
-// perform them immediately, regardless of running as root or other user, in case
+// FilesImmediate makes privileged file descriptor operations (listen and opening privileged files)
+// be performed immediately, regardless of running as root or other user, in case
 // ForkExecUnprivileged is not used.
 var FilesImmediate bool
 
@@ -114,7 +114,7 @@ func Listen(network, addr string) (net.Listener, error) {
 	return ln, err
 }
 
-// Open a privileged file, such as a TLS private key. When running as root
+// OpenPrivileged opens a privileged file, such as a TLS private key. When running as root
 // (during startup), the file is opened and the file descriptor is stored.
 // These file descriptors are passed to the unprivileged process. When in the
 // unprivileged processed, we lookup a passed file descriptor.
@@ -147,7 +147,7 @@ func OpenPrivileged(path string) (*os.File, error) {
 var Shutdown context.Context
 var ShutdownCancel func()
 
-// This context should be used as parent by most operations. It is canceled 1
+// Context should be used as parent by most operations. It is canceled 1
 // second after graceful shutdown was initiated with the cancelation of the
 // Shutdown context. This should abort active operations.
 //

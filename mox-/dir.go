@@ -11,7 +11,7 @@ func ConfigDirPath(f string) string {
 	return configDirPath(ConfigStaticPath, f)
 }
 
-// Like ConfigDirPath, but relative paths are interpreted relative to the directory
+// ConfigDynamicDirPath is like ConfigDirPath, but relative paths are interpreted relative to the directory
 // of the dynamic configuration file (domains.conf).
 func ConfigDynamicDirPath(f string) string {
 	return configDirPath(ConfigDynamicPath, f)
