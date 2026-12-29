@@ -13,6 +13,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -783,4 +784,30 @@ func TestSignIdentity(t *testing.T) {
 			t.Errorf("localpart %q: results %v, err %v, headers %s", lp, results, err, headers)
 		}
 	}
+}
+
+// TestSignHeadersPresent checks that these headers are signed only as often as they
+// occur: a header added later must not break the signature, a changed one must.
+func TestSignHeadersPresent(t *testing.T) {
+	key := getRSAKey(t)
+	record := "v=DKIM1; p=" + base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PublicKey(&key.PublicKey))
+	resolver := dns.MockResolver{TXT: map[string][]string{"s._domainkey.mox.example.": {record}}}
+	sel := Selector{Hash: "sha256", PrivateKey: key, Headers: []string{"From", "Subject"}, HeadersPresent: []string{"List-Unsubscribe"}, SealHeaders: true, Domain: dns.Domain{ASCII: "s"}}
+	const plain = "From: <x@mox.example>\r\nSubject: test\r\n\r\ntest\r\n"
+	const list = "List-Unsubscribe: <https://a.example>\r\n"
+	test := func(msg, received string, expSigned []string, expStatus Status) {
+		t.Helper()
+		headers, err := Sign(context.Background(), pkglog.Logger, "x", dns.Domain{ASCII: "mox.example"}, []Selector{sel}, false, strings.NewReader(msg))
+		if err != nil {
+			t.Fatalf("sign: %v", err)
+		}
+		results, err := Verify(context.Background(), pkglog.Logger, resolver, false, DefaultPolicy, strings.NewReader(headers+received), false)
+		if err != nil || len(results) != 1 || results[0].Status != expStatus || !slices.Equal(results[0].Sig.SignedHeaders, expSigned) {
+			t.Fatalf("results %v, err %v, expected status %v, signed %v", results, err, expStatus, expSigned)
+		}
+	}
+	test(plain, plain, []string{"From", "Subject", "From", "Subject"}, StatusPass)
+	test(plain, list+plain, []string{"From", "Subject", "From", "Subject"}, StatusPass)
+	test(list+plain, list+plain, []string{"From", "Subject", "List-Unsubscribe", "From", "Subject"}, StatusPass)
+	test(list+plain, "List-Unsubscribe: <https://b.example>\r\n"+plain, []string{"From", "Subject", "List-Unsubscribe", "From", "Subject"}, StatusFail)
 }

@@ -385,7 +385,7 @@ type Selector struct {
 	Hash             string           `sconf:"optional" sconf-doc:"sha256 (default). Signatures with the older sha1 are no longer accepted by other mail servers."`
 	HashEffective    string           `sconf:"-"`
 	Canonicalization Canonicalization `sconf:"optional"`
-	Headers          []string         `sconf:"optional" sconf-doc:"Headers to sign with DKIM. If empty, a reasonable default set of headers is selected."`
+	Headers          []string         `sconf:"optional" sconf-doc:"Headers to sign with DKIM. If empty, a reasonable default set of headers is selected. List-Unsubscribe and List-Unsubscribe-Post are always signed when a message has them."`
 	HeadersEffective []string         `sconf:"-"` // Used when signing. Based on Headers from config, or the reasonable default.
 	DontSealHeaders  bool             `sconf:"optional" sconf-doc:"If set, don't prevent duplicate headers from being added. Not recommended."`
 	Expiration       string           `sconf:"optional" sconf-doc:"Period a signature is valid after signing, as duration, e.g. 72h. The period should be enough for delivery at the final destination, potentially with several hops/relays. In the order of days at least."`

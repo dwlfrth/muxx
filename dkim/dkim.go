@@ -123,6 +123,10 @@ type Selector struct {
 	BodyRelaxed   bool     // If the body is canonicalized in relaxed instead of simple mode.
 	Headers       []string // Headers to include in signature.
 
+	// Headers to include in signature as often as they occur in the message. Not
+	// oversigned, so a mailing list can still add its own.
+	HeadersPresent []string
+
 	// Whether to "oversign" headers, ensuring additional/new values of existing
 	// headers cannot be added.
 	SealHeaders bool
@@ -187,16 +191,19 @@ func Sign(ctx context.Context, elog *slog.Logger, localpart smtp.Localpart, doma
 		sig.Selector = sel.Domain
 		sig.Identity = &Identity{&localpart, domain}
 		sig.SignedHeaders = slices.Clone(sel.Headers)
+		counts := map[string]int{}
+		for _, h := range hdrs {
+			counts[h.lkey]++
+		}
+		for _, h := range sel.HeadersPresent {
+			sig.SignedHeaders = append(sig.SignedHeaders, slices.Repeat([]string{h}, counts[strings.ToLower(h)])...)
+		}
 		if sel.SealHeaders {
 			// ../rfc/6376:2156
 			// Each time a header name is added to the signature, the next unused value is
 			// signed (in reverse order as they occur in the message). So we can add each
 			// header name as often as it occurs. But now we'll add the header names one
 			// additional time, preventing someone from adding one more header later on.
-			counts := map[string]int{}
-			for _, h := range hdrs {
-				counts[h.lkey]++
-			}
 			for _, h := range sel.Headers {
 				for j := counts[strings.ToLower(h)]; j > 0; j-- {
 					sig.SignedHeaders = append(sig.SignedHeaders, h)

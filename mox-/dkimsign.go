@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,15 +20,23 @@ func DKIMSelectors(dkimConf config.DKIM) []dkim.Selector {
 	var l []dkim.Selector
 	for _, sign := range dkimConf.Sign {
 		sel := dkimConf.Selectors[sign]
+		// Mail services only offer one-click unsubscribe if these are signed. ../rfc/8058:256
+		var present []string
+		for _, h := range []string{"List-Unsubscribe", "List-Unsubscribe-Post"} {
+			if !slices.ContainsFunc(sel.HeadersEffective, func(s string) bool { return strings.EqualFold(s, h) }) {
+				present = append(present, h)
+			}
+		}
 		s := dkim.Selector{
-			Hash:          sel.HashEffective,
-			HeaderRelaxed: sel.Canonicalization.HeaderRelaxed,
-			BodyRelaxed:   sel.Canonicalization.BodyRelaxed,
-			Headers:       sel.HeadersEffective,
-			SealHeaders:   !sel.DontSealHeaders,
-			Expiration:    time.Duration(sel.ExpirationSeconds) * time.Second,
-			PrivateKey:    sel.Key,
-			Domain:        sel.Domain,
+			Hash:           sel.HashEffective,
+			HeaderRelaxed:  sel.Canonicalization.HeaderRelaxed,
+			BodyRelaxed:    sel.Canonicalization.BodyRelaxed,
+			Headers:        sel.HeadersEffective,
+			HeadersPresent: present,
+			SealHeaders:    !sel.DontSealHeaders,
+			Expiration:     time.Duration(sel.ExpirationSeconds) * time.Second,
+			PrivateKey:     sel.Key,
+			Domain:         sel.Domain,
 		}
 		l = append(l, s)
 	}
