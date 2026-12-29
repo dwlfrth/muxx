@@ -1347,7 +1347,7 @@
 			const params = [];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
-		// TLSRPTResultsPolicyDomain returns the TLS results for a domain.
+		// TLSRPTResultsDomain returns the TLS results for a domain.
 		async TLSRPTResultsDomain(isRcptDom, policyDomain) {
 			const fn = "TLSRPTResultsDomain";
 			const paramTypes = [["bool"], ["string"]];
@@ -2385,7 +2385,7 @@
 			}, "submit"), fieldset2 = dom.fieldset(dom.label(dom.div("Message to user"), loginDisabled = dom.input(attr.required(""), style({ width: "100%" })), dom.p(style({ fontStyle: "italic" }), "Will be shown to user on login attempts. Single line, no special and maximum 256 characters since message is used in IMAP/SMTP.")), dom.div(dom.submitbutton("Disable login")))));
 		}, "click"))), dom.br(), dom.h2("Recent login attempts", attr.title("Login attempts are stored for 30 days. At most 10000 failed login attempts are stored per account to prevent unlimited growth of the database.")), renderLoginAttempts(false, loginAttempts || []), dom.br(), loginAttempts && loginAttempts.length >= 10 ? dom.p("See ", dom.a(attr.href(accountPath(name) + "/loginattempts"), "all login attempts"), " for this account.") : [], dom.br(), dom.clickbutton("Remove account", /* @__PURE__ */ __name(async function click(e) {
 			e.preventDefault();
-			if (!window.confirm("Are you sure you want to remove this account? All account data, including messages will be removed.")) {
+			if (!window.confirm("Are you sure you want to remove this account? All account data, including messages will be removed. Its messages in the queue are dropped.")) {
 				return;
 			}
 			await check(e.target, client.AccountRemove(name));

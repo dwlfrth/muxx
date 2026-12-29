@@ -24,6 +24,8 @@ import (
 	"github.com/mjl-/sconf"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/mjl-/bstore"
+
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/junk"
@@ -34,6 +36,7 @@ import (
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/webapi"
 )
 
 var pkglog = mlog.New("admin", nil)
@@ -612,7 +615,8 @@ func AccountAdd(ctx context.Context, account, address string) (rerr error) {
 	return nil
 }
 
-// AccountRemove removes an account and reloads the configuration.
+// AccountRemove removes an account and reloads the configuration. Its messages in
+// the queue are dropped.
 func AccountRemove(ctx context.Context, account string) (rerr error) {
 	log := pkglog.WithContext(ctx)
 	defer func() {
@@ -628,47 +632,11 @@ func AccountRemove(ctx context.Context, account string) (rerr error) {
 		return fmt.Errorf("%w: open account: %v", ErrRequest, err)
 	}
 	defer func() {
-		err := acc.SessionsClear(context.Background(), log)
-		log.Check(err, "clearing account login sessions")
-
-		err = acc.Close()
+		err := acc.Close()
 		log.Check(err, "closing account after error")
 	}()
 
-	// Fail message and webhook deliveries from the queue for this account.
-	// Must be before the dynamic lock, since failing a message delivers a DSN to the
-	// account. We fail instead of drop because an error can still occur causing us to
-	// abort.
-	nfailed, err := queue.Fail(ctx, log, queue.Filter{Account: account})
-	if nfailed > 0 {
-		log.Info("failing queued messages for removed account", slog.Int("count", nfailed))
-	}
-	if err != nil {
-		return fmt.Errorf("failing queued messages for account before removing: %v", err)
-	}
-	ncanceled, err := queue.HookCancel(ctx, log, queue.HookFilter{Account: account})
-	if ncanceled > 0 {
-		log.Info("canceling queued webhooks for removed account", slog.Int("count", ncanceled))
-	}
-	if err != nil {
-		return fmt.Errorf("canceling queued webhooks for account before removing: %v", err)
-	}
-
-	// Cleanup suppressed addresses for account.
-	suppressions, err := queue.SuppressionList(ctx, account)
-	if err != nil {
-		return fmt.Errorf("listing suppressed addresses for account: %v", err)
-	}
-	for _, sup := range suppressions {
-		addr, err := smtp.ParseAddress(sup.BaseAddress)
-		if err != nil {
-			return fmt.Errorf("parsing suppressed address %q: %v", sup.BaseAddress, err)
-		}
-		if err := queue.SuppressionRemove(ctx, account, addr.Path()); err != nil {
-			return fmt.Errorf("removing suppression %q for account: %v", sup.BaseAddress, err)
-		}
-	}
-
+	// First, as it can be refused, e.g. for the postmaster account.
 	err = mox.Conf.DynamicSave(ctx, log, func(c *config.Dynamic) error {
 		delete(c.Accounts, account)
 		return nil
@@ -677,9 +645,48 @@ func AccountRemove(ctx context.Context, account string) (rerr error) {
 		return err
 	}
 
+	// The account is gone from here on: also finish if the client disconnects.
+	ctx = context.WithoutCancel(ctx)
+
+	// Before emptying the queue, so connected clients don't add to it.
+	err = acc.SessionsClear(ctx, log)
+	log.Check(err, "clearing account login sessions")
+
 	// Mark files for account for removal as soon as all references have gone.
-	if err := acc.Remove(context.Background()); err != nil {
+	if err := acc.Remove(ctx); err != nil {
 		return fmt.Errorf("account removed from configuration file, but scheduling account directory for removal failed: %v", err)
+	}
+
+	// Without DSNs, there is no account to deliver them to.
+	ndropped, err := queue.Drop(ctx, log, queue.Filter{Account: account})
+	if ndropped > 0 {
+		log.Info("dropped queued messages of removed account", slog.Int("count", ndropped))
+	}
+	if err != nil {
+		return fmt.Errorf("account removed, but dropping its queued messages failed: %v", err)
+	}
+	ncanceled, err := queue.HookCancel(ctx, log, queue.HookFilter{Account: account})
+	if ncanceled > 0 {
+		log.Info("canceled queued webhooks of removed account", slog.Int("count", ncanceled))
+	}
+	if err != nil {
+		return fmt.Errorf("account removed, but canceling its queued webhooks failed: %v", err)
+	}
+
+	// Also the history, including what was just dropped and canceled: without account,
+	// that is kept for a week.
+	if _, err := bstore.QueryDB[queue.MsgRetired](ctx, queue.DB).FilterNonzero(queue.MsgRetired{SenderAccount: account}).Delete(); err != nil {
+		return fmt.Errorf("account removed, but removing its retired messages failed: %v", err)
+	}
+	if _, err := bstore.QueryDB[queue.HookRetired](ctx, queue.DB).FilterNonzero(queue.HookRetired{Account: account}).Delete(); err != nil {
+		return fmt.Errorf("account removed, but removing its retired webhooks failed: %v", err)
+	}
+
+	if _, err := bstore.QueryDB[queue.HoldRule](ctx, queue.DB).FilterNonzero(queue.HoldRule{Account: account}).Delete(); err != nil {
+		return fmt.Errorf("account removed, but removing its hold rules failed: %v", err)
+	}
+	if _, err := bstore.QueryDB[webapi.Suppression](ctx, queue.DB).FilterNonzero(webapi.Suppression{Account: account}).Delete(); err != nil {
+		return fmt.Errorf("account removed, but removing its suppressed addresses failed: %v", err)
 	}
 
 	log.Info("account marked for removal", slog.String("account", account))

@@ -955,7 +955,8 @@ func cmdConfigAccountRemove(c *cmd) {
 Email addresses for this account will also be removed, and incoming email for
 these addresses will be rejected.
 
-All data for the account will be removed.
+All data for the account will be removed, and its messages in the queue are
+dropped, without notifying anyone.
 `
 	args := c.Parse()
 	if len(args) != 1 {

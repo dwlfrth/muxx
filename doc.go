@@ -990,7 +990,8 @@ Remove an account and reload the configuration.
 Email addresses for this account will also be removed, and incoming email for
 these addresses will be rejected.
 
-All data for the account will be removed.
+All data for the account will be removed, and its messages in the queue are
+dropped, without notifying anyone.
 
 	usage: muxx config account rm $account
 
