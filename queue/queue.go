@@ -49,7 +49,7 @@ var ErrFromID = errors.New("fromid not unique")
 var (
 	metricConnection = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_queue_connection_total",
+			Name: "muxx_queue_connection_total",
 			Help: "Queue client connections, outgoing.",
 		},
 		[]string{
@@ -58,7 +58,7 @@ var (
 	)
 	metricDelivery = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_queue_delivery_duration_seconds",
+			Name:    "muxx_queue_delivery_duration_seconds",
 			Help:    "SMTP client delivery attempt to single host.",
 			Buckets: []float64{0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30, 60, 120},
 		},
@@ -71,7 +71,7 @@ var (
 	)
 	metricHold = promauto.NewGauge(
 		prometheus.GaugeOpts{
-			Name: "mox_queue_hold",
+			Name: "muxx_queue_hold",
 			Help: "Messages in queue that are on hold.",
 		},
 	)

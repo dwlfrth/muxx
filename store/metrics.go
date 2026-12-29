@@ -20,7 +20,7 @@ import (
 // resource-exhaustion attempt.
 var metricParseLimitHit = promauto.NewCounterVec(
 	prometheus.CounterOpts{
-		Name: "mox_store_parse_limit_hit_total",
+		Name: "muxx_store_parse_limit_hit_total",
 		Help: "Message deliveries whose MIME parse hit a safety limit (nesting depth, nested encoded messages, number of parts, header size or encoded embedded message size); stored as application/octet-stream.",
 	},
 	[]string{"limit"},

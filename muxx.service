@@ -1,5 +1,5 @@
 [Unit]
-Description=mox mail server
+Description=muxx mail server
 After=network-online.target
 Wants=network-online.target
 
@@ -7,19 +7,19 @@ Wants=network-online.target
 UMask=007
 LimitNOFILE=65535
 Type=simple
-# Mox starts as root, but drops privileges after binding network addresses.
-WorkingDirectory=/home/mox
-ExecStart=/home/mox/mox serve
+# Muxx starts as root, but drops privileges after binding network addresses.
+WorkingDirectory=/home/muxx
+ExecStart=/home/muxx/muxx serve
 RestartSec=5s
 Restart=always
-ExecStop=/home/mox/mox stop
+ExecStop=/home/muxx/muxx stop
 SyslogFacility=mail
 
 # Isolate process, reducing attack surface.
 PrivateDevices=yes
 PrivateTmp=yes
 ProtectSystem=strict
-ReadWritePaths=/home/mox/config /home/mox/data
+ReadWritePaths=/home/muxx/config /home/muxx/data
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 AmbientCapabilities=
@@ -47,7 +47,7 @@ SystemCallFilter=@system-service
 #PrivateUsers=yes
 
 # To check security-related settings:
-# sudo systemd-analyze security mox.service
+# sudo systemd-analyze security muxx.service
 
 [Install]
 WantedBy=multi-user.target

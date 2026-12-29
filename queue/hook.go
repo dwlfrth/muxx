@@ -40,14 +40,14 @@ import (
 var (
 	metricHookRequest = promauto.NewHistogram(
 		prometheus.HistogramOpts{
-			Name:    "mox_webhook_request_duration_seconds",
+			Name:    "muxx_webhook_request_duration_seconds",
 			Help:    "HTTP webhook call duration.",
 			Buckets: []float64{0.01, 0.05, 0.1, 0.5, 1, 5, 10, 20, 30},
 		},
 	)
 	metricHookResult = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_webhook_results_total",
+			Name: "muxx_webhook_results_total",
 			Help: "HTTP webhook call results.",
 		},
 		[]string{"code"}, // Known http status codes (e.g. "404"), or "<major>xx" for unknown http status codes, or "error".
@@ -1182,8 +1182,8 @@ func HookPost(ctx context.Context, log mlog.Log, hookID int64, attempt int, hook
 	}
 	req.Header.Set("User-Agent", moxvar.UserAgent()+" (webhook)")
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	req.Header.Set(moxvar.HeaderPrefix()+"Webhook-ID", fmt.Sprintf("%d", hookID))
-	req.Header.Set(moxvar.HeaderPrefix()+"Webhook-Attempt", fmt.Sprintf("%d", attempt))
+	req.Header.Set("X-Muxx-Webhook-ID", fmt.Sprintf("%d", hookID))
+	req.Header.Set("X-Muxx-Webhook-Attempt", fmt.Sprintf("%d", attempt))
 	if authz != "" {
 		req.Header.Set("Authorization", authz)
 	}

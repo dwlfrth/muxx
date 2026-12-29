@@ -51,7 +51,7 @@ var (
 	// metricRequest tracks performance (time to write response header) of server.
 	metricRequest = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_httpserver_request_duration_seconds",
+			Name:    "muxx_httpserver_request_duration_seconds",
 			Help:    "HTTP(s) server request with handler name, protocol, method, result codes, and duration until response status code is written, in seconds.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30, 60, 120},
 		},
@@ -67,7 +67,7 @@ var (
 	// could act on.
 	metricResponse = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_httpserver_response_duration_seconds",
+			Name:    "muxx_httpserver_response_duration_seconds",
 			Help:    "HTTP(s) server response with handler name, protocol, method, result codes, and duration of entire response, in seconds.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30, 60, 120},
 		},

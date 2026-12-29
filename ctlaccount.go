@@ -14,7 +14,6 @@ import (
 
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/store"
 )
 
@@ -323,7 +322,7 @@ func xfixmsgsizectl(ctx context.Context, xctl *ctl) {
 
 	xeachaccount(xctl, xw, accountOpt, "Fixing message sizes in account", xfixmsgsize)
 	if foundProblem {
-		fmt.Fprint(xw, moxvar.Rename("\nProblems were found and fixed. You should invalidate messages stored at imap clients with the \"mox bumpuidvalidity account [mailbox]\" command.\n"))
+		fmt.Fprint(xw, "\nProblems were found and fixed. You should invalidate messages stored at imap clients with the \"muxx bumpuidvalidity account [mailbox]\" command.\n")
 	}
 
 	xw.xclose()
@@ -390,7 +389,7 @@ func xreassignthreadsctl(ctx context.Context, xctl *ctl) {
 		err = acc.AssignThreads(ctx, log, nil, 0, 50000, xw)
 		xctl.xcheck(err, "reassign threads")
 
-		fmt.Fprint(xw, moxvar.Rename("Threads reassigned. You should invalidate messages stored at imap clients with the \"mox bumpuidvalidity account [mailbox]\" command.\n"))
+		fmt.Fprint(xw, "Threads reassigned. You should invalidate messages stored at imap clients with the \"muxx bumpuidvalidity account [mailbox]\" command.\n")
 	}
 
 	xeachaccount(xctl, xw, accountOpt, "Reassigning threads for account", xreassignThreads)

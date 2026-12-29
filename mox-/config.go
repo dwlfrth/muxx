@@ -24,7 +24,6 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/smtp"
 )
 
@@ -438,8 +437,8 @@ func ParseConfig(ctx context.Context, log mlog.Log, p string, checkOnly, doLoadT
 
 	f, err := os.Open(p)
 	if err != nil {
-		if os.IsNotExist(err) && os.Getenv(moxvar.EnvName("CONF")) == "" {
-			return nil, []error{fmt.Errorf("open config file: %v (hint: use %s -config ... or set %s=...)", err, moxvar.ProductName(), moxvar.EnvName("CONF"))}
+		if os.IsNotExist(err) && os.Getenv("MUXXCONF") == "" {
+			return nil, []error{fmt.Errorf("open config file: %v (hint: use muxx -config ... or set MUXXCONF=...)", err)}
 		}
 		return nil, []error{fmt.Errorf("open config file: %v", err)}
 	}

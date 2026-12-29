@@ -98,7 +98,7 @@ List-Unsubscribe-Post.
 
 # Webapi examples
 
-Below are examples for making webapi calls to a locally running "mox
+Below are examples for making webapi calls to a locally running "muxx
 localserve" with its default credentials.
 
 Send a basic message:

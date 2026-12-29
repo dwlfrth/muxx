@@ -245,17 +245,6 @@ func (t listspace) xwriteTo(c *conn, xw io.Writer) {
 // concatenate tokens space-separated
 type concatspace []token
 
-func (t concatspace) pack(c *conn) string {
-	var s strings.Builder
-	for i, e := range t {
-		if i > 0 {
-			s.WriteString(" ")
-		}
-		s.WriteString(e.pack(c))
-	}
-	return s.String()
-}
-
 func (t concatspace) xwriteTo(c *conn, xw io.Writer) {
 	for i, e := range t {
 		if i > 0 {

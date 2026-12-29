@@ -49,9 +49,10 @@ says so. mox's update check, for example, is removed, as it announced mox
 releases.
 
 muxx presents itself as muxx: in its version, the SMTP
-greeting, the IMAP ID, the HTTP User-Agent, the command line, help texts and
-log messages, the titles of the web interfaces, its own message and webhook
-headers (`X-Muxx-*`), its metrics (`muxx_*`), the default configuration file
+greeting, the IMAP greeting and ID, the HTTP User-Agent, the command line,
+help texts and log messages, the titles of the web interfaces, its own
+message and webhook headers (`X-Muxx-*`), its metrics (`muxx_*`), the default
+configuration file
 (`muxx.conf`), the service files it generates (`muxx.service`,
 `muxx.freebsd.rc`), the environment variables `MUXXCONF` and `MUXX_DOCKER`,
 and the default system user and home directory (`muxx`, `/home/muxx`).
@@ -252,10 +253,12 @@ Releases are annotated git tags `muxx-YYYYMMDDHHMM`, in UTC, e.g.
 changes. Each release also
 has a page on the Releases of GitHub and GitLab, made from that note.
 
-A release build shows its release and the version stamp Go gives the commit,
-e.g. `muxx 202611191730 (v0.0.18-0.20261119…-ac22e02)`; the stamp counts from
-mox's last release tag, `v0.0.17`. Up to the fork, versions read
-`(mox v0.0.18-…)`.
+A release build shows its release, and the commit and Go version it was built
+from, e.g. `muxx 202611191730 (20261119173012-ac22e02…-go1.27.5)`: the time of
+the commit in UTC and the start of its hash, with `+dirty` after them for a build
+with local changes. Up to `muxx-202612171728` a version number came before them,
+`v0.0.18-0.`, which Go counted from mox's last release tag, `v0.0.17`. Up to the
+fork, versions read `(mox v0.0.18-…)`.
 
 ## Building
 
@@ -266,11 +269,11 @@ with a muxx tag, and carries that tag:
       go build -o muxx -ldflags "-X github.com/dwlfrth/muxx/moxvar.Distribution=$tag"
 
 On a commit without a muxx tag, `git describe` fails and nothing is built. A
-binary built with a name other than a lower case name of letters and digits,
-optionally followed by a dash and a release, refuses to start.
+binary built with a name other than `muxx-` and a release of letters, digits
+and dots refuses to start.
 
 Any other build is a development build, marked as such instead of as a
-release, e.g. `muxx dev (v0.0.18-…-531ebb8…)`:
+release, e.g. `muxx dev (20261119173012-531ebb8…-go1.27.5)`:
 
     go build -o muxx
 

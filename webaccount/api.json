@@ -1640,7 +1640,7 @@
 				},
 				{
 					"Name": "Extra",
-					"Docs": "Extra fields set for message during submit, through webapi call or through X-Mox-Extra-* headers during SMTP submission.",
+					"Docs": "Extra fields set for message during submit, through webapi call or through X-Muxx-Extra-* headers during SMTP submission.",
 					"Typewords": [
 						"{}",
 						"string"

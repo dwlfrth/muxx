@@ -346,7 +346,7 @@ export interface Settings {
 	ShowAddressSecurity: boolean  // Whether to show the bars underneath the address input fields indicating starttls/dnssec/dane/mtasts/requiretls support by address.
 	ShowHTML: boolean  // Show HTML version of message by default, instead of plain text.
 	NoShowShortcuts: boolean  // If true, don't show shortcuts in webmail after mouse interaction.
-	ShowHeaders?: string[] | null  // Additional headers to display in message view. E.g. Delivered-To, User-Agent, X-Mox-Reason.
+	ShowHeaders?: string[] | null  // Additional headers to display in message view. E.g. Delivered-To, User-Agent, X-Muxx-Reason.
 }
 
 export interface Ruleset {

@@ -15,7 +15,7 @@ func init() {
 }
 
 func cmdLicenses(c *cmd) {
-	c.help = `Print licenses of mox source code and dependencies.`
+	c.help = `Print licenses of muxx source code and dependencies.`
 	args := c.Parse()
 	if len(args) != 0 {
 		c.Usage()

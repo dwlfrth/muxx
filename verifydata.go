@@ -39,10 +39,10 @@ Consistency of message/mailbox UID, UIDNEXT and UIDVALIDITY is verified as
 well.
 
 Because verifydata opens the database files, schema upgrades may automatically
-be applied. This can happen if you use a new mox release. It is useful to run
-"mox verifydata" with a new binary before attempting an upgrade, but only on a
-copy of the database files, as made with "mox backup". Before upgrading, make a
-new backup again since "mox verifydata" may have upgraded the database files,
+be applied. This can happen if you use a new muxx release. It is useful to run
+"muxx verifydata" with a new binary before attempting an upgrade, but only on a
+copy of the database files, as made with "muxx backup". Before upgrading, make a
+new backup again since "muxx verifydata" may have upgraded the database files,
 possibly making them potentially no longer readable by the previous version.
 `
 	var fix bool
@@ -159,7 +159,7 @@ possibly making them potentially no longer readable by the previous version.
 		checkf(err, path, "checking if file exists")
 		if !skipSizeCheck && err == nil && int64(prefixSize)+st.Size() != size {
 			filesize := st.Size()
-			checkf(fmt.Errorf("%s: message size is %d, should be %d (length of MsgPrefix %d + file size %d), see \"mox fixmsgsize\"", path, size, int64(prefixSize)+st.Size(), prefixSize, filesize), dbpath, "checking message size")
+			checkf(fmt.Errorf("%s: message size is %d, should be %d (length of MsgPrefix %d + file size %d), see \"muxx fixmsgsize\"", path, size, int64(prefixSize)+st.Size(), prefixSize, filesize), dbpath, "checking message size")
 		}
 	}
 
@@ -278,7 +278,7 @@ possibly making them potentially no longer readable by the previous version.
 				mailboxes[mb.ID] = mb
 
 				if mb.UIDValidity >= uidvalidity.Next {
-					checkf(errors.New(`inconsistent uidvalidity for mailbox/account, see "mox fixuidmeta"`), dbpath, "mailbox %q (id %d) has uidvalidity %d >= account nextuidvalidity %d", mb.Name, mb.ID, mb.UIDValidity, uidvalidity.Next)
+					checkf(errors.New(`inconsistent uidvalidity for mailbox/account, see "muxx fixuidmeta"`), dbpath, "mailbox %q (id %d) has uidvalidity %d >= account nextuidvalidity %d", mb.Name, mb.ID, mb.UIDValidity, uidvalidity.Next)
 				}
 				return nil
 			})
@@ -289,7 +289,7 @@ possibly making them potentially no longer readable by the previous version.
 			err = bstore.QueryDB[store.Message](ctxbg, db).ForEach(func(m store.Message) error {
 				mb := mailboxes[m.MailboxID]
 				if m.UID >= mb.UIDNext {
-					checkf(errors.New(`inconsistent uidnext for message/mailbox, see "mox fixuidmeta"`), dbpath, "message id %d in mailbox %q (id %d) has uid %d >= mailbox uidnext %d", m.ID, mb.Name, mb.ID, m.UID, mb.UIDNext)
+					checkf(errors.New(`inconsistent uidnext for message/mailbox, see "muxx fixuidmeta"`), dbpath, "message id %d in mailbox %q (id %d) has uid %d >= mailbox uidnext %d", m.ID, mb.Name, mb.ID, m.UID, mb.UIDNext)
 				}
 
 				if m.ModSeq < m.CreateSeq {
@@ -318,13 +318,13 @@ possibly making them potentially no longer readable by the previous version.
 				}
 
 				if m.ThreadID <= 0 {
-					checkf(errors.New(`see "mox reassignthreads"`), dbpath, "message id %d, thread %d in mailbox %q (id %d) has bad threadid", m.ID, m.ThreadID, mb.Name, mb.ID)
+					checkf(errors.New(`see "muxx reassignthreads"`), dbpath, "message id %d, thread %d in mailbox %q (id %d) has bad threadid", m.ID, m.ThreadID, mb.Name, mb.ID)
 				}
 				if len(m.ThreadParentIDs) == 0 {
 					return nil
 				}
 				if slices.Contains(m.ThreadParentIDs, m.ID) {
-					checkf(errors.New(`see "mox reassignthreads"`), dbpath, "message id %d, thread %d in mailbox %q (id %d) has itself as thread parent", m.ID, m.ThreadID, mb.Name, mb.ID)
+					checkf(errors.New(`see "muxx reassignthreads"`), dbpath, "message id %d, thread %d in mailbox %q (id %d) has itself as thread parent", m.ID, m.ThreadID, mb.Name, mb.ID)
 				}
 				for i, pid := range m.ThreadParentIDs {
 					am := store.Message{ID: pid}
@@ -333,7 +333,7 @@ possibly making them potentially no longer readable by the previous version.
 					} else if err != nil {
 						return fmt.Errorf("get ancestor message: %v", err)
 					} else if !slices.Equal(m.ThreadParentIDs[i+1:], am.ThreadParentIDs) {
-						checkf(errors.New(`see "mox reassignthreads"`), dbpath, "message %d, thread %d has ancestor ids %v, and ancestor at index %d with id %d should have the same tail but has %v", m.ID, m.ThreadID, m.ThreadParentIDs, i, am.ID, am.ThreadParentIDs)
+						checkf(errors.New(`see "muxx reassignthreads"`), dbpath, "message %d, thread %d has ancestor ids %v, and ancestor at index %d with id %d should have the same tail but has %v", m.ID, m.ThreadID, m.ThreadParentIDs, i, am.ID, am.ThreadParentIDs)
 					} else {
 						break
 					}
@@ -349,7 +349,7 @@ possibly making them potentially no longer readable by the previous version.
 					haveCounts = false
 				}
 				if mb.HaveCounts && mb.MailboxCounts != mbCounts[mb.ID] {
-					checkf(errors.New(`wrong mailbox counts, see "mox recalculatemailboxcounts"`), dbpath, "mailbox %q (id %d) has wrong counts %s, should be %s", mb.Name, mb.ID, mb.MailboxCounts, mbCounts[mb.ID])
+					checkf(errors.New(`wrong mailbox counts, see "muxx recalculatemailboxcounts"`), dbpath, "mailbox %q (id %d) has wrong counts %s, should be %s", mb.Name, mb.ID, mb.MailboxCounts, mbCounts[mb.ID])
 				}
 			}
 
@@ -358,7 +358,7 @@ possibly making them potentially no longer readable by the previous version.
 				err := db.Get(ctxbg, &du)
 				if err == nil {
 					if du.MessageSize != totalSize {
-						checkf(errors.New(`wrong total message size, see "mox recalculatemailboxcounts"`), dbpath, "account has wrong total message size %d, should be %d", du.MessageSize, totalSize)
+						checkf(errors.New(`wrong total message size, see "muxx recalculatemailboxcounts"`), dbpath, "account has wrong total message size %d, should be %d", du.MessageSize, totalSize)
 					}
 				} else if !errors.Is(err, bstore.ErrAbsent) {
 					checkf(err, dbpath, "get disk usage")
@@ -472,7 +472,7 @@ possibly making them potentially no longer readable by the previous version.
 	checkOther()
 
 	if backupmoxversion != moxvar.Version {
-		log.Printf(moxvar.Rename("NOTE: The backup was made with mox version %q, while verifydata was run with mox version %q. Database files have probably been modified by running mox verifydata. Make a fresh backup before upgrading."), backupmoxversion, moxvar.Version)
+		log.Printf("NOTE: The backup was made with muxx version %q, while verifydata was run with muxx version %q. Database files have probably been modified by running muxx verifydata. Make a fresh backup before upgrading.", backupmoxversion, moxvar.Version)
 	}
 
 	if fail {

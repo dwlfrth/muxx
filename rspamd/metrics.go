@@ -14,42 +14,42 @@ import (
 var (
 	metricCheck = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_rspamd_check_total",
-			Help: "Incoming messages checked with rspamd, by result: the rspamd action applied; fallback when mox's own checks decided because rspamd could not be used; or reused when the result for an earlier recipient of the message was applied because the time limit for checks was reached.",
+			Name: "muxx_rspamd_check_total",
+			Help: "Incoming messages checked with rspamd, by result: the rspamd action applied; fallback when muxx's own checks decided because rspamd could not be used; or reused when the result for an earlier recipient of the message was applied because the time limit for checks was reached.",
 		},
 		[]string{"result"},
 	)
 	metricCheckDuration = prometheus.NewHistogram(
 		prometheus.HistogramOpts{
-			Name:    "mox_rspamd_check_duration_seconds",
+			Name:    "muxx_rspamd_check_duration_seconds",
 			Help:    "Duration of checks with rspamd, including failed checks.",
 			Buckets: []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16, 32},
 		},
 	)
 	metricCheckFailed = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_rspamd_check_failed_total",
-			Help: "Checks with rspamd that failed, so mox's own checks decided (each also counted as fallback in the total of checks), by reason: timeout (the configured Timeout was reached), shutdown (mox was stopping), unreachable (rspamd could not be reached, e.g. a DNS or connection error), http (rspamd answered with an error status or a redirect), tooold (rspamd does not serve /checkv3), noverdict (rspamd skipped the message without verdict, or gave an unknown action), error (any other error, e.g. an unreadable response).",
+			Name: "muxx_rspamd_check_failed_total",
+			Help: "Checks with rspamd that failed, so muxx's own checks decided (each also counted as fallback in the total of checks), by reason: timeout (the configured Timeout was reached), shutdown (muxx was stopping), unreachable (rspamd could not be reached, e.g. a DNS or connection error), http (rspamd answered with an error status or a redirect), tooold (rspamd does not serve /checkv3), noverdict (rspamd skipped the message without verdict, or gave an unknown action), error (any other error, e.g. an unreadable response).",
 		},
 		[]string{"reason"},
 	)
 	metricLearn = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_rspamd_learn_total",
+			Name: "muxx_rspamd_learn_total",
 			Help: "Messages for training rspamd, by result: ok, already (learned before), refused (by rspamd's conditions), failed, dropped (queue full, or message removed before sending).",
 		},
 		[]string{"result"},
 	)
 	metricLearnQueue = prometheus.NewGaugeFunc(
 		prometheus.GaugeOpts{
-			Name: "mox_rspamd_learn_queue_length",
+			Name: "muxx_rspamd_learn_queue_length",
 			Help: "Messages waiting to be sent to rspamd for training.",
 		},
 		func() float64 { return float64(LearnQueueLength()) },
 	)
 	metricLearnFailed = prometheus.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_rspamd_learn_failed_total",
+			Name: "muxx_rspamd_learn_failed_total",
 			Help: "Messages for training rspamd that failed (each also counted as failed in the total of training), by reason: timeout (the configured Timeout was reached), unreachable (rspamd could not be reached, e.g. a DNS or connection error), http (rspamd answered with an error status or a redirect), error (any other error, e.g. an unreadable response, or the message could not be read).",
 		},
 		[]string{"reason"},

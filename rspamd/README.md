@@ -396,7 +396,7 @@ refusals.
 ## Observing it
 
 - **Reason header.** Every delivered message gets muxx's reason header
-  (`X-Mox-Reason`; `X-Muxx-Reason` in muxx builds) with the decision
+  (`X-Muxx-Reason`) with the decision
   (`rspamd-accept`, `rspamd-junk`, `msgtofull` for a known correspondent,
   `subjectpass`, ...), rspamd's action, score, required score and up to 10
   symbols, largest contribution first. It also notes a reused result, a
@@ -412,22 +412,21 @@ refusals.
   mox's own checks decide, while the controller can still look fine. `/ping`
   does not tell which worker answers, so a `CheckURL` pointing at the
   controller is not caught; its checks fail with "Unauthorized" in the log.
-- **Metrics,** registered only with rspamd configured (named `muxx_rspamd_*` in
-  muxx builds):
-  - `mox_rspamd_check_total{result}`: the action applied, `fallback`, or
+- **Metrics,** registered only with rspamd configured:
+  - `muxx_rspamd_check_total{result}`: the action applied, `fallback`, or
     `reused`;
-  - `mox_rspamd_check_failed_total{reason}`: each `fallback` by its reason:
+  - `muxx_rspamd_check_failed_total{reason}`: each `fallback` by its reason:
     `timeout` (`Timeout` reached), `shutdown` (muxx was stopping),
     `unreachable` (e.g. DNS or connection error), `http` (an error status or a
     redirect), `tooold`, `noverdict` (skipped without verdict, or an unknown
     action), `error` (anything else, e.g. an unreadable response);
-  - `mox_rspamd_check_duration_seconds`;
-  - `mox_rspamd_learn_total{result}`: `ok`, `already`, `refused`, `failed`,
+  - `muxx_rspamd_check_duration_seconds`;
+  - `muxx_rspamd_learn_total{result}`: `ok`, `already`, `refused`, `failed`,
     `dropped`;
-  - `mox_rspamd_learn_failed_total{reason}`: each `failed` by its reason:
+  - `muxx_rspamd_learn_failed_total{reason}`: each `failed` by its reason:
     `timeout`, `unreachable`, `http` or `error` (also when the message could
     not be read), as for checks;
-  - `mox_rspamd_learn_queue_length`.
+  - `muxx_rspamd_learn_queue_length`.
 
   Every result and reason listed is on `/metrics` from startup, at 0, so an
   alert on its increase sees the first one.

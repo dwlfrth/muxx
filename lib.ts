@@ -1,6 +1,6 @@
 // Javascript is generated from typescript, do not modify generated javascript because changes will be overwritten.
 
-export {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productHeaders, oidcCSRFTokenTake, loginForm, popup, popupStyled, localStorageGet, localStorageRemove, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, parseDuration, formatDuration, randomPassword, routePages}
+export {dom, style, attr, prop, ElemArg, oidcCSRFTokenTake, loginForm, popup, popupStyled, localStorageGet, localStorageRemove, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, parseDuration, formatDuration, randomPassword, routePages}
 
 type ElemArg = string | String | Element | Function | {_class: string[]} | {_attrs: {[k: string]: string}} | {_styles: {[k: string]: string | number}} | {_props: {[k: string]: any}} | {root: HTMLElement} | ElemArg[]
 
@@ -226,33 +226,6 @@ const attr = {
 }
 const style = (x: {[k: string]: string | number}) => { return {_styles: x}}
 const prop = (x: {[k: string]: any}) => { return {_props: x}}
-
-// For builds as a distribution of mox, the version starts with the product name,
-// e.g. "muxx 202611191730 (v0.0.18-...)". Versions of plain mox don't contain
-// " (". The format comes from withDistribution in moxvar/distribution.go,
-// whose tests pin it.
-const productName = (version: string): string => {
-	if (!version || version.indexOf(' (') < 0) {
-		return 'mox'
-	}
-	return version.substring(0, version.indexOf(' '))
-}
-
-// The product name with its first letter in upper case, e.g. "Mox".
-const productTitle = (version: string): string => {
-	const name = productName(version)
-	return name.charAt(0).toUpperCase() + name.substring(1)
-}
-
-// Returns title with a leading "Mox " replaced by the product title.
-const productTitled = (title: string, version: string): string =>
-	title.startsWith('Mox ') ? productTitle(version) + title.substring(3) : title
-
-// Returns text with header names starting with "X-Mox-" using the product title
-// instead, e.g. "X-Muxx-Webhook-ID", as the server sends them. Only for fixed text,
-// not for values entered by users.
-const productHeaders = (text: string, version: string): string =>
-	text.split('X-Mox-').join('X-' + productTitle(version) + '-')
 
 // oidcCodeStep returns whether the page was opened to complete a login through
 // single sign-on with the account's own two-factor authentication code: the
@@ -535,8 +508,8 @@ const crumblink = (text: string, path: string) => {
 
 // pageHeader returns the links to the pages above the current one, as title, and a
 // logout button. It also sets the window title.
-const pageHeader = (kind: string, version: string, client: {Logout: () => Promise<void>}, user: ElemArg, l: Crumb[]) => {
-	const crumbs = l.map(e => typeof e === 'string' ? {text: productTitled(e, version), path: ''} : {text: productTitled(e.text, version), path: e.path})
+const pageHeader = (kind: string, client: {Logout: () => Promise<void>}, user: ElemArg, l: Crumb[]) => {
+	const crumbs = l.map(e => typeof e === 'string' ? {text: e, path: ''} : {text: e.text, path: e.path})
 	document.title = crumbs.map(e => e.text).join(' - ')
 
 	return [
@@ -570,7 +543,6 @@ const pageHeader = (kind: string, version: string, client: {Logout: () => Promis
 const pageFooter = (version: string, goos: string, goarch: string) =>
 	dom.div(
 		style({marginTop: '6ex', opacity: 0.75}),
-		productName(version) === 'mox' ? [dom.a(attr.href('https://www.xmox.nl'), attr.rel('noopener noreferrer'), 'mox'), ' '] : [],
 		version, ' ',
 		goos, '/', goarch,
 		', ', dom.a(attr.href('licenses.txt'), 'licenses')

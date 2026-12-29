@@ -1,5 +1,5 @@
 /* Javascript is generated from typescript, do not modify generated javascript because changes will be overwritten. */
-import { dom, style, attr, productHeaders, oidcCSRFTokenTake, loginForm, popup, localStorageGet, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, routePages, parseDuration, formatDuration, randomPassword } from "../lib"
+import { dom, style, attr, oidcCSRFTokenTake, loginForm, popup, localStorageGet, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, routePages, parseDuration, formatDuration, randomPassword } from "../lib"
 import * as api from './api'
 
 // From HTML.
@@ -20,7 +20,7 @@ if (oidcAddress) {
 }
 const client = new api.Client().withOptions({csrfHeader: 'x-mox-csrf', login: login}).withAuthToken(localStorageGet('webaccountcsrftoken') || '')
 
-const crumbs = (...l: Crumb[]) => pageHeader('webaccount', moxversion, client, localStorageGet('webaccountaddress') || '(unknown)', l)
+const crumbs = (...l: Crumb[]) => pageHeader('webaccount', client, localStorageGet('webaccountaddress') || '(unknown)', l)
 
 const footer = () => pageFooter(moxversion, moxgoos, moxgoarch)
 
@@ -433,7 +433,7 @@ const index = async () => {
 	// Text of a curl command for a test call. Values are quoted for the shell.
 	const curlCommand = (url: string, authorization: string, data: any) => {
 		const quote = (s: string) => "'" + s.split("'").join("'\\''") + "'"
-		return 'curl ' + (authorization ? '-H ' + quote('Authorization: '+authorization) + ' ' : '') + productHeaders("-H 'X-Mox-Webhook-ID: 1' -H 'X-Mox-Webhook-Attempt: 1'", moxversion) + ' --json ' + quote(JSON.stringify(data)) + ' ' + quote(url)
+		return 'curl ' + (authorization ? '-H ' + quote('Authorization: '+authorization) + ' ' : '') + "-H 'X-Muxx-Webhook-ID: 1' -H 'X-Muxx-Webhook-Attempt: 1'" + ' --json ' + quote(JSON.stringify(data)) + ' ' + quote(url)
 	}
 
 	const popupTestOutgoing = () => {
@@ -458,7 +458,7 @@ const index = async () => {
 			QueueMsgID: 123,
 			FromID: 'MDEyMzQ1Njc4OWFiY2RlZg',
 			MessageID: '<QnxzgulZK51utga6agH_rg@mox.example>',
-			Subject: 'test from mox web pages',
+			Subject: 'test from muxx web pages',
 			WebhookQueued: new Date(),
 			SMTPCode: 0,
 			SMTPEnhancedCode: '',
@@ -482,7 +482,7 @@ const index = async () => {
 				QueueMsgID: parseInt(queueMsgID.value),
 				FromID: fromID.value,
 				MessageID: messageID.value,
-				Subject: 'test from mox web pages',
+				Subject: 'test from muxx web pages',
 				WebhookQueued: new Date(),
 				SMTPCode: 0,
 				SMTPEnhancedCode: '',
@@ -538,7 +538,7 @@ const index = async () => {
 						),
 						dom.div(
 							dom.h2('Headers'),
-							dom.pre(productHeaders('X-Mox-Webhook-ID: 1\nX-Mox-Webhook-Attempt: 1', moxversion)),
+							dom.pre('X-Muxx-Webhook-ID: 1\nX-Muxx-Webhook-Attempt: 1'),
 							dom.br(),
 							dom.h2('JSON'),
 							body=dom.textarea(attr.disabled(''), attr.rows('15'), style({width: '30em'})),
@@ -642,7 +642,7 @@ const index = async () => {
 						),
 						dom.div(
 							dom.h2('Headers'),
-							dom.pre(productHeaders('X-Mox-Webhook-ID: 1\nX-Mox-Webhook-Attempt: 1', moxversion)),
+							dom.pre('X-Muxx-Webhook-ID: 1\nX-Muxx-Webhook-Attempt: 1'),
 							dom.br(),
 
 							dom.h2('curl'),
@@ -662,7 +662,7 @@ const index = async () => {
 	}
 
 	const root = dom.div(
-		crumbs('Mox Account'),
+		crumbs('Muxx Account'),
 		dom.div(
 			'Default domain: ',
 			acc.DNSDomain.ASCII ? domainString(acc.DNSDomain) : '(none)',
@@ -1670,7 +1670,7 @@ const loginattempts = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Account', '#'),
+			crumblink('Muxx Account', '#'),
 			'Login attempts',
 		),
 		dom.h2('Login attempts'),
@@ -1816,7 +1816,7 @@ const destination = async (name: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Account', '#'),
+			crumblink('Muxx Account', '#'),
 			'Destination ' + name,
 		),
 		dom.div(

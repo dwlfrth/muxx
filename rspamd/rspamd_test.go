@@ -375,10 +375,10 @@ func TestRegisterZero(t *testing.T) {
 
 	Register()
 	exp := map[string][]string{
-		"mox_rspamd_check_total":        {"no action", "greylist", "add header", "rewrite subject", "soft reject", "reject", "fallback", "reused"},
-		"mox_rspamd_check_failed_total": {"timeout", "shutdown", "unreachable", "http", "tooold", "noverdict", "error"},
-		"mox_rspamd_learn_total":        {"ok", "already", "refused", "failed", "dropped"},
-		"mox_rspamd_learn_failed_total": {"timeout", "unreachable", "http", "error"},
+		"muxx_rspamd_check_total":        {"no action", "greylist", "add header", "rewrite subject", "soft reject", "reject", "fallback", "reused"},
+		"muxx_rspamd_check_failed_total": {"timeout", "shutdown", "unreachable", "http", "tooold", "noverdict", "error"},
+		"muxx_rspamd_learn_total":        {"ok", "already", "refused", "failed", "dropped"},
+		"muxx_rspamd_learn_failed_total": {"timeout", "unreachable", "http", "error"},
 	}
 	mfs, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {

@@ -6,7 +6,7 @@ branches, tests and releases is in CLAUDE.md, and its versions in MUXX.md.
 For a full build, you'll need a recent Go compiler/toolchain and nodejs/npm for
 the frontend. Run "make build" to do a full build. Run "make test" to run the
 test suite. With docker installed, you can run "make test-integration" to start
-up a few mox instances, a dns server, a postfix instance, and send email
+up a few muxx instances, a dns server, a postfix instance, and send email
 between them.
 
 "make test" includes browser tests of the web interfaces (TestBrowser in webmail,
@@ -15,8 +15,8 @@ Chromium. They are skipped if none is found; set MUXX_BROWSERTEST=required to
 fail instead, and CHROME to use another binary. See package browsertest for the
 functions the scripts can use.
 
-The mox localserve command is a convenient way to test locally. Most of the
-code paths are reachable/testable with mox localserve, but some use cases will
+The muxx localserve command is a convenient way to test locally. Most of the
+code paths are reachable/testable with muxx localserve, but some use cases will
 require a full setup.
 
 Before committing, run at least "make fmt" and "make check" (which requires
@@ -57,6 +57,8 @@ find the tests of a feature:
 - Configuration: mox- TestDynamic*, TestWriteDynamic, TestConfig*
 - Commands, control socket, backup, starting as root: root package TestCtl,
   TestLocal*, TestFixperms*, TestSendmail*
+- The first configuration of an installation: root package TestQuickstart, with a
+  test resolver and without the connectivity checks
 - Delivery between real servers, with TLS and Postfix: make test-integration
 - Data of older releases: test-upgrade.sh
 
@@ -80,7 +82,7 @@ Without a test of their own: the thin functions that read a command's parameters
 - We don't have an internal/ directory, really just to prevent long paths in
   the repo, and to keep all Go code matching *.go */*.go (without matching
   vendor/). Part of the packages are reusable by other software. Those reusable
-  packages must not cause mox implementation details (such as bstore) to get out,
+  packages must not cause muxx implementation details (such as bstore) to get out,
   which would cause unexpected dependencies. Those packages also only expose the
   standard slog package for logging, not our mlog package. Packages not intended
   for reuse do use mlog as it is more convenient. Internally, we always use
@@ -187,7 +189,7 @@ a large table), you will need to make changes in multiple transactions,
 committing partial work (and possibly adding a mechanism to undo the partial
 work). We want to keep working on machines with little memory too.
 
-See package "store" for details about storage in mox. See
+See package "store" for details about storage in muxx. See
 https://pkg.go.dev/github.com/mjl-/bstore for details about the bstore database
 files/library.
 
@@ -230,7 +232,7 @@ manageable.
 # TLS certificates
 
 https://github.com/cloudflare/cfssl is useful for testing with TLS
-certificates. Create a CA and configure it in mox.conf TLS.CA.CertFiles, and
+certificates. Create a CA and configure it in muxx.conf TLS.CA.CertFiles, and
 sign host certificates and configure them in the listeners TLS.KeyCerts.
 
 Setup a local CA with cfssl, run once:
@@ -286,14 +288,14 @@ EOF
 done
 ```
 
-Now configure mox.conf to add the cfssl CA root certificate:
+Now configure muxx.conf to add the cfssl CA root certificate:
 
 ```
 TLS:
 	CA:
 		AdditionalToSystem: true
 		CertFiles:
-			# Assuming local/<env>/config/mox.conf and local/cfssl/.
+			# Assuming local/<env>/config/muxx.conf and local/cfssl/.
 			- ../../cfssl/ca.pem
 
 [...]
@@ -302,7 +304,7 @@ Listeners:
 	public:
                 TLS:
 			KeyCerts:
-				# Assuming local/<env>/config/mox.conf and local/cfssl/.
+				# Assuming local/<env>/config/muxx.conf and local/cfssl/.
 				CertFile: ../../cfssl/wildcard.$domain.pem
 				KeyFile: ../../cfssl/wildcard.$domain-key.pem
 ```
@@ -314,7 +316,7 @@ https://github.com/letsencrypt/pebble is useful for testing with ACME. Start a
 pebble instance that uses the localhost TLS cert/key created by cfssl for its
 TLS serving. Pebble generates a new CA certificate for its own use each time it
 is started. Fetch it from https://localhost:15000/roots/0, write it to a file, and
-add it to mox.conf TLS.CA.CertFiles. See below.
+add it to muxx.conf TLS.CA.CertFiles. See below.
 
 Setup pebble, run once:
 
@@ -355,7 +357,7 @@ cat /etc/ssl/certs/ca-certificates.crt local/cfssl/ca.pem local/pebble/ca.pem >l
 rm -r local/*/data/acme/keycerts/pebble # remove existing pebble-signed certs in acme cert/key cache, they are invalid due to newly generated temp pebble ca.
 ```
 
-Edit mox.conf, adding pebble ACME and its ca.pem:
+Edit muxx.conf, adding pebble ACME and its ca.pem:
 
 ```
 ACME:
@@ -366,7 +368,7 @@ TLS:
 	CA:
 		AdditionalToSystem: true
 		CertFiles:
-			# Assuming local/<env>/config/mox.conf and local/pebble/ca.pem and local/cfssl/ca.pem.
+			# Assuming local/<env>/config/muxx.conf and local/pebble/ca.pem and local/cfssl/ca.pem.
 			- ../../pebble/ca.pem
 			- ../../cfssl/ca.pem
 

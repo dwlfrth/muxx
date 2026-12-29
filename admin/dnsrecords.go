@@ -205,7 +205,7 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 	} else if !domConf.ExternalMX {
 		records = append(records,
 			"; Note: No MTA-STS to indicate TLS should be used. Either because disabled for the",
-			"; domain or because mox.conf does not have a listener with MTA-STS configured.",
+			"; domain or because muxx.conf does not have a listener with MTA-STS configured.",
 			"",
 		)
 	}
@@ -273,7 +273,7 @@ func DomainRecords(domConf config.Domain, domain dns.Domain, hasDNSSEC bool, cer
 			// ../rfc/8657:147 for validationmethods.
 			records = append(records,
 				";",
-				"; Optionally limit certificates for this domain to the account ID and methods used by mox.",
+				"; Optionally limit certificates for this domain to the account ID and methods used by muxx.",
 				fmt.Sprintf(`;; %s.                 CAA 0 issue "%s; accounturi=%s; validationmethods=tls-alpn-01,http-01"`, d, certIssuerDomainName, acmeAccountURI),
 				";",
 				"; Or alternatively only limit for email-specific subdomains, so you can use",

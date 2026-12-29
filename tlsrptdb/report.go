@@ -25,7 +25,7 @@ import (
 var (
 	metricSession = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_tlsrptdb_session_total",
+			Name: "muxx_tlsrptdb_session_total",
 			Help: "Number of sessions, both success and known result types.",
 		},
 		[]string{"type"}, // Known result types, and "success"

@@ -1,15 +1,15 @@
 /*
-Command mox is a modern, secure, full-featured, open source mail server for
+Command muxx is a modern, secure, full-featured, open source mail server for
 low-maintenance self-hosted email.
 
-Mox is started with the "serve" subcommand, but mox also has many other
+Muxx is started with the "serve" subcommand, but muxx also has many other
 subcommands.
 
-Many of those commands talk to a running mox instance, through the ctl file in
+Many of those commands talk to a running muxx instance, through the ctl file in
 the data directory. Specify the configuration file (that holds the path to the
-data directory) through the -config flag or MOXCONF environment variable.
+data directory) through the -config flag or MUXXCONF environment variable.
 
-Commands that don't talk to a running mox instance are often for
+Commands that don't talk to a running muxx instance are often for
 testing/debugging email functionality. For example for parsing an email message,
 or looking up SPF/DKIM/DMARC records.
 
@@ -786,14 +786,14 @@ software development/testing. It listens for SMTP/Submission(s), IMAP(s) and
 HTTP(s), on the regular port numbers + 1000.
 
 Data is stored in the system user's configuration directory under
-"muxx-localserve", e.g. $HOME/.config/muxx-localserve/ on linux, but can be
+"mox-localserve", e.g. $HOME/.config/mox-localserve/ on linux, but can be
 overridden with the -dir flag. If the directory does not yet exist, it is
 automatically initialized with configuration files, an account with email
 address mox@localhost and password moxmoxmox, and a newly generated self-signed
 TLS certificate.
 
 Incoming messages are delivered as normal, falling back to accepting and
-delivering to the muxx account for unknown addresses.
+delivering to the mox account for unknown addresses.
 Submitted messages are added to the queue, which delivers by ignoring the
 destination servers, always connecting to itself instead.
 

@@ -1,5 +1,5 @@
 /* Javascript is generated from typescript, do not modify generated javascript because changes will be overwritten. */
-import {dom, style, attr, prop, ElemArg, productName, oidcCSRFTokenTake, loginForm, popup, localStorageGet, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, routePages, parseDuration, formatDuration, randomPassword} from '../lib'
+import {dom, style, attr, prop, ElemArg, oidcCSRFTokenTake, loginForm, popup, localStorageGet, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, routePages, parseDuration, formatDuration, randomPassword} from '../lib'
 import * as api from './api'
 
 // From HTML.
@@ -20,7 +20,7 @@ const red = '#ff7443'
 
 const link = (href: string, anchorOpt?: string) => dom.a(attr.href(href), attr.rel('noopener noreferrer'), anchorOpt || href)
 
-const crumbs = (...l: Crumb[]) => pageHeader('webadmin', moxversion, client, [], l)
+const crumbs = (...l: Crumb[]) => pageHeader('webadmin', client, [], l)
 
 const footer = () => pageFooter(moxversion, moxgoos, moxgoarch)
 
@@ -134,7 +134,7 @@ const index = async () => {
 		// rspamd treats a check with a Password header as a manual test and skips
 		// modules such as greylisting for it. Shown whatever rspamd's state, as it
 		// follows from the configuration, on its own line below the status.
-		const checksWithPassword = s.ChecksWithPassword ? [box(red, 'Checks are sent to the controller with the password, so rspamd treats them as manual tests and skips greylisting, rate limits, neural network and reputation for them. Set CheckURL in ' + productName(moxversion) + '.conf to rspamd\'s normal worker, e.g. http://localhost:11333.')] : []
+		const checksWithPassword = s.ChecksWithPassword ? [box(red, 'Checks are sent to the controller with the password, so rspamd treats them as manual tests and skips greylisting, rate limits, neural network and reputation for them. Set CheckURL in muxx.conf to rspamd\'s normal worker, e.g. http://localhost:11333.')] : []
 		// Checks go to CheckURL; if rspamd does not answer there, mox's own checks decide.
 		const checkError = s.CheckError ? [box(red, 'Checks: rspamd not reachable at CheckURL: ' + s.CheckError)] : []
 		// On the same line as the status, e.g. "Rspamd (version 4.3.0, training queue 0) -
@@ -146,7 +146,7 @@ const index = async () => {
 	})()
 
 	return dom.div(
-		crumbs('Mox Admin'),
+		crumbs('Muxx Admin'),
 		dom.p(
 			dom.a('Accounts', attr.href('#accounts')), dom.br(),
 			dom.a('Queue', attr.href('#queue')), ' ('+queueSize+')', dom.br(),
@@ -170,7 +170,7 @@ const index = async () => {
 			fieldset=dom.fieldset(
 				dom.label(
 					style({display: 'inline-block'}),
-					dom.span('Domain', attr.title('Domain for incoming/outgoing email to add to mox. Can also be a subdomain of a domain already configured.')),
+					dom.span('Domain', attr.title('Domain for incoming/outgoing email to add to muxx. Can also be a subdomain of a domain already configured.')),
 					dom.br(),
 					domain=dom.input(attr.required('')),
 				),
@@ -246,7 +246,7 @@ const globalRoutes = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'Routes',
 		),
 		RoutesEditor('global', transports, config.Routes || [], async (routes: api.Route[]) => await client.RoutesSave(routes)),
@@ -258,7 +258,7 @@ const config = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'Config',
 		),
 		dom.h2(staticPath),
@@ -280,10 +280,10 @@ const loglevels = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'Log levels',
 		),
-		dom.p('Note: changing a log level here only changes it for the current process. When mox restarts, it sets the log levels from the configuration file. Change mox.conf to keep the changes.'),
+		dom.p('Note: changing a log level here only changes it for the current process. When muxx restarts, it sets the log levels from the configuration file. Change muxx.conf to keep the changes.'),
 		dom.table(
 			dom.thead(
 				dom.tr(
@@ -379,7 +379,7 @@ const accounts = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'Accounts',
 		),
 		dom.h2('Accounts'),
@@ -441,7 +441,7 @@ const loginattempts = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Accounts', '#accounts'),
 			'Login attempts',
 		),
@@ -456,7 +456,7 @@ const accountloginattempts = async (accountName: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Accounts', '#accounts'),
 			['(admin)', '-'].includes(accountName) ? accountName : crumblink(accountName, accountPath(accountName)),
 			'Login attempts',
@@ -521,7 +521,7 @@ const RoutesEditor = (kind: string, transports: { [key: string]: api.Transport }
 	let routesElem: HTMLElement
 	const render = () => {
 		if (transportNames.length === 0) {
-			return [hdr, dom.p('No transports configured.', attr.title('To configure routes, first configure transports via the mox.conf config file.'))]
+			return [hdr, dom.p('No transports configured.', attr.title('To configure routes, first configure transports via the muxx.conf config file.'))]
 		}
 
 		let routesFieldset: HTMLFieldSetElement
@@ -700,7 +700,7 @@ const account = async (name: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Accounts', '#accounts'),
 			name,
 		),
@@ -1222,7 +1222,7 @@ const domain = async (d: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'Domain ' + domainString(dnsdomain),
 		),
 		domainConfig.Disabled ? dom.p(box(yellow, 'Warning: Domain is disabled. Incoming/outgoing messages involving this domain are rejected and ACME for new TLS certificates is disabled.')) : [],
@@ -1781,7 +1781,7 @@ const domainAlias = async (d: string, aliasLocalpart: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Domain ' + domainString(domain.Domain), '#domains/'+d),
 			'Alias ' + aliasLocalpart + '@' + domainName(domain.Domain),
 		),
@@ -1888,7 +1888,7 @@ const domainDNSRecords = async (d: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Domain ' + domainString(dnsdomain), '#domains/'+d),
 			'DNS Records',
 		),
@@ -2043,7 +2043,7 @@ const domainDNSCheck = async (d: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Domain ' + domainString(dnsdomain), '#domains/'+d),
 			'Check DNS',
 		),
@@ -2069,7 +2069,7 @@ const domainDNSCheck = async (d: string) => {
 const dmarcIndex = async () => {
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'DMARC',
 		),
 		dom.ul(
@@ -2090,7 +2090,7 @@ const dmarcReports = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('DMARC', '#dmarc'),
 			'Aggregate reporting summary',
 		),
@@ -2221,7 +2221,7 @@ const dmarcEvaluations = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('DMARC', '#dmarc'),
 			'Evaluations',
 		),
@@ -2288,7 +2288,7 @@ const dmarcEvaluationsDomain = async (domain: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('DMARC', '#dmarc'),
 			crumblink('Evaluations', '#dmarc/evaluations'),
 			'Domain '+domainString(d),
@@ -2394,7 +2394,7 @@ const domainDMARC = async (d: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Domain ' + domainString(dnsdomain), '#domains/'+d),
 			'DMARC aggregate reports',
 		),
@@ -2561,7 +2561,7 @@ const domainDMARCReport = async (d: string, reportID: number) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Domain ' + domainString(dnsdomain), '#domains/'+d),
 			crumblink('DMARC aggregate reports', '#domains/' + d + '/dmarc'),
 			'Report ' + reportID
@@ -2574,7 +2574,7 @@ const domainDMARCReport = async (d: string, reportID: number) => {
 const tlsrptIndex = async () => {
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'TLSRPT',
 		),
 		dom.ul(
@@ -2598,7 +2598,7 @@ const tlsrptResults = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('TLSRPT', '#tlsrpt'),
 			'Results',
 		),
@@ -2672,7 +2672,7 @@ const tlsrptResultsPolicyDomain = async (isrcptdom: boolean, domain: string) => 
 	let recordBox: HTMLElement
 	const root = dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('TLSRPT', '#tlsrpt'),
 			crumblink('Results', '#tlsrpt/results'),
 			(isrcptdom ? 'Recipient domain ' : 'Host ') + domainString(d),
@@ -2731,7 +2731,7 @@ const tlsrptReports = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('TLSRPT', '#tlsrpt'),
 			'Reports'
 		),
@@ -2788,7 +2788,7 @@ const domainTLSRPT = async (d: string) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('TLSRPT', '#tlsrpt'),
 			crumblink('Reports', '#tlsrpt/reports'),
 			'Domain '+domainString(dnsdomain),
@@ -2885,7 +2885,7 @@ const domainTLSRPTID = async (d: string, reportID: number) => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('TLSRPT', '#tlsrpt'),
 			crumblink('Reports', '#tlsrpt/reports'),
 			crumblink('Domain '+domainString(dnsdomain), '#tlsrpt/reports/' + d + ''),
@@ -2901,7 +2901,7 @@ const mtasts = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'MTA-STS policies',
 		),
 		dom.p("MTA-STS is a mechanism allowing email domains to publish a policy for using SMTP STARTTLS and TLS verification. See ", link('https://www.rfc-editor.org/rfc/rfc8461.html', 'RFC 8461'), '.'),
@@ -2973,7 +2973,7 @@ const dnsbl = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'DNS blocklist status for IPs',
 		),
 		dom.p('Follow the external links to a third party DNSBL checker to see if the IP is on one of the many blocklist.'),
@@ -3201,7 +3201,7 @@ const queueList = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'Queue',
 		),
 
@@ -3577,7 +3577,7 @@ const retiredList = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Queue', '#queue'),
 			'Retired messages',
 		),
@@ -3846,7 +3846,7 @@ const hooksList = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'Webhook queue',
 		),
 
@@ -4058,7 +4058,7 @@ const hooksRetiredList = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			crumblink('Webhook queue', '#webhookqueue'),
 			'Retired webhooks',
 		),
@@ -4381,7 +4381,7 @@ const webserver = async () => {
 					),
 					dom.td(
 						'Root',
-						attr.title('Directory to serve files from for this handler. Keep in mind that relative paths are relative to the working directory of mox.'),
+						attr.title('Directory to serve files from for this handler. Keep in mind that relative paths are relative to the working directory of muxx.'),
 					),
 					dom.td(
 						'ListFiles',
@@ -4805,7 +4805,7 @@ const webserver = async () => {
 
 	return dom.div(
 		crumbs(
-			crumblink('Mox Admin', '#'),
+			crumblink('Muxx Admin', '#'),
 			'Webserver config',
 		),
 		dom.form(
@@ -4837,7 +4837,7 @@ const webserver = async () => {
 				),
 				dom.br(),
 				dom.h2('Handlers', attr.title('Corresponds with WebHandlers in domains.conf')),
-				dom.p('Each incoming request is matched against the configured handlers, in order. The first matching handler serves the request. System handlers such as for ACME validation, MTA-STS and autoconfig, come first. Then these webserver handlers. Finally the internal service handlers for admin, account, webmail and webapi configured in mox.conf. Don\'t forget to save after making a change.'),
+				dom.p('Each incoming request is matched against the configured handlers, in order. The first matching handler serves the request. System handlers such as for ACME validation, MTA-STS and autoconfig, come first. Then these webserver handlers. Finally the internal service handlers for admin, account, webmail and webapi configured in muxx.conf. Don\'t forget to save after making a change.'),
 				dom.table(dom._class('long'),
 					dom.thead(
 						dom.tr(

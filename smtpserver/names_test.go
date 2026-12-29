@@ -11,23 +11,13 @@ import (
 	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/dns"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/smtpclient"
 	"github.com/dwlfrth/muxx/store"
 )
 
-// setDistribution sets moxvar.Distribution for the duration of a test.
-func setDistribution(t *testing.T, dist string) {
-	t.Helper()
-	orig := moxvar.Distribution
-	moxvar.Distribution = dist
-	t.Cleanup(func() { moxvar.Distribution = orig })
-}
-
-// The SMTP greeting and the headers mox adds to delivered messages use the product
-// name of a distribution, and plain mox's name without.
-func TestDistributionGreetingReason(t *testing.T) {
+// The SMTP greeting and the headers added to delivered messages name muxx.
+func TestGreetingReasonName(t *testing.T) {
 	// As in TestRatelimitDelivery, the message is delivered, with an X-*-Reason header.
 	resolver := dns.MockResolver{
 		A: map[string][]string{
@@ -66,15 +56,6 @@ func TestDistributionGreetingReason(t *testing.T) {
 		return "\r\n" + header
 	}
 
-	setDistribution(t, "")
-	if g := greeting(); !strings.HasSuffix(g, " ESMTP mox") {
-		t.Fatalf("got greeting %q, expected ESMTP mox", g)
-	}
-	if h := deliverHeader(); !strings.Contains(h, "\r\nX-Mox-Reason: ") {
-		t.Fatalf("missing X-Mox-Reason header in:\n%s", h)
-	}
-
-	setDistribution(t, "muxx-202611191730")
 	if g := greeting(); !strings.HasSuffix(g, " ESMTP muxx") {
 		t.Fatalf("got greeting %q, expected ESMTP muxx", g)
 	}
@@ -83,9 +64,8 @@ func TestDistributionGreetingReason(t *testing.T) {
 	}
 }
 
-// Metadata headers of submitted messages are recognized with the product name of a
-// distribution.
-func TestDistributionExtra(t *testing.T) {
+// Metadata headers of submitted messages are recognized by muxx's name only.
+func TestExtraHeaderName(t *testing.T) {
 	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), dns.MockResolver{})
 	defer ts.close()
 	ts.user = "mjl@mox.example"
@@ -104,10 +84,9 @@ func TestDistributionExtra(t *testing.T) {
 		return msgs[0].Extra
 	}
 
-	setDistribution(t, "muxx-202611191730")
 	tcompare(t, submit("X-Muxx-Extra-Order: 1"), map[string]string{"Order": "1"})
-	// The plain mox header is not metadata in a distribution.
+	// The header of mox is not metadata.
 	if extra := submit("X-Mox-Extra-Order: 2"); len(extra) != 0 {
-		t.Fatalf("got extra %v for X-Mox-Extra header in distribution, expected none", extra)
+		t.Fatalf("got extra %v for X-Mox-Extra header, expected none", extra)
 	}
 }

@@ -54,7 +54,7 @@ var (
 	// Similar between ../webmail/webmail.go:/metricSubmission and ../smtpserver/server.go:/metricSubmission and ../webapisrv/server.go:/metricSubmission
 	metricSubmission = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_webapi_submission_total",
+			Name: "muxx_webapi_submission_total",
 			Help: "Webapi message submission results, known values (those ending with error are server errors): ok, badfrom, messagelimiterror, recipientlimiterror, queueerror, storesenterror, domaindisabled.",
 		},
 		[]string{
@@ -63,7 +63,7 @@ var (
 	)
 	metricServerErrors = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_webapi_errors_total",
+			Name: "muxx_webapi_errors_total",
 			Help: "Webapi server errors, known values: dkimsign, submit.",
 		},
 		[]string{
@@ -72,14 +72,14 @@ var (
 	)
 	metricResults = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_webapi_results_total",
+			Name: "muxx_webapi_results_total",
 			Help: "HTTP webapi results by method and result.",
 		},
 		[]string{"method", "result"}, // result: "badauth", "ok", or error code
 	)
 	metricDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_webapi_duration_seconds",
+			Name:    "muxx_webapi_duration_seconds",
 			Help:    "HTTP webhook call duration.",
 			Buckets: []float64{0.01, 0.05, 0.1, 0.5, 1, 5, 10, 20, 30},
 		},
@@ -108,7 +108,7 @@ var docsMethodTemplate = htmltemplate.Must(htmltemplate.New("method").Parse(`<!d
 	<head>
 		<meta charset="utf-8" />
 		<meta name="robots" content="noindex,nofollow" />
-		<title>Method {{ .Method }} - WebAPI - Mox</title>
+		<title>Method {{ .Method }} - WebAPI - Muxx</title>
 		<style>
 body, html { padding: 1em; font-size: 16px; }
 * { font-size: inherit; font-family: ubuntu, lato, sans-serif; margin: 0; padding: 0; box-sizing: border-box; }
@@ -209,7 +209,7 @@ func init() {
 	<head>
 		<meta charset="utf-8" />
 		<meta name="robots" content="noindex,nofollow" />
-		<title>Webapi - Mox</title>
+		<title>Webapi - Muxx</title>
 		<style>
 body, html { padding: 1em; font-size: 16px; }
 * { font-size: inherit; font-family: ubuntu, lato, sans-serif; margin: 0; padding: 0; box-sizing: border-box; }
@@ -225,13 +225,13 @@ fieldset { border: 0; }
 	</head>
 	<body>
 		<h1>Webapi and webhooks</h1>
-		<p>The mox webapi is a simple HTTP/JSON-based API for sending messages and processing incoming messages.</p>
-		<p>Configure webhooks in mox to receive notifications about outgoing delivery event, and/or incoming deliveries of messages.</p>
+		<p>The muxx webapi is a simple HTTP/JSON-based API for sending messages and processing incoming messages.</p>
+		<p>Configure webhooks in muxx to receive notifications about outgoing delivery event, and/or incoming deliveries of messages.</p>
 		<p>Documentation and examples:</p>
 		<p><a href="{{ .WebapiDocsURL }}">{{ .WebapiDocsURL }}</a></p>
 		<p><a href="{{ .WebhookDocsURL }}">{{ .WebhookDocsURL }}</a></p>
 		<h2>Methods</h2>
-		<p>The methods below are available in this version of mox. Follow a link for an example request/response JSON, and a button to make an API call.</p>
+		<p>The methods below are available in this version of muxx. Follow a link for an example request/response JSON, and a button to make an API call.</p>
 		<ul>
 {{ range $i, $method := .Methods }}
 			<li><a href="{{ $method }}">{{ $method }}</a></li>
@@ -806,7 +806,7 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 	}
 	if !haveUserAgent {
 		// Without version: recipients need not know which bugs we have.
-		xc.Header("User-Agent", moxvar.ProductName())
+		xc.Header("User-Agent", "muxx")
 	}
 
 	// Whether we have additional separately alternative/inline/attached file(s).

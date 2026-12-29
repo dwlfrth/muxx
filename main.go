@@ -246,11 +246,6 @@ type cmd struct {
 }
 
 func (c *cmd) Parse() []string {
-	// For builds as a distribution, help texts use its name. Commands set their help
-	// and params before calling Parse.
-	c.params = moxvar.Rename(c.params)
-	c.help = moxvar.Rename(c.help)
-
 	// To gather params and usage information, we just run the command but cause this
 	// panic after the command has registered its flags and set its params and help
 	// information. This is then caught and that info printed.
@@ -265,7 +260,7 @@ func (c *cmd) Parse() []string {
 }
 
 func (c *cmd) gather() {
-	c.flag = flag.NewFlagSet(moxvar.ProductName()+" "+strings.Join(c.words, " "), flag.ExitOnError)
+	c.flag = flag.NewFlagSet("muxx "+strings.Join(c.words, " "), flag.ExitOnError)
 	c._gather = true
 	defer func() {
 		x := recover()
@@ -279,7 +274,7 @@ func (c *cmd) gather() {
 
 func (c *cmd) makeUsage() string {
 	var r strings.Builder
-	cs := moxvar.ProductName() + " " + strings.Join(c.words, " ")
+	cs := "muxx " + strings.Join(c.words, " ")
 	for i, line := range strings.Split(strings.TrimSpace(c.params), "\n") {
 		s := ""
 		if i == 0 {
@@ -291,9 +286,6 @@ func (c *cmd) makeUsage() string {
 		fmt.Fprintf(&r, "%6s %s%s\n", s, cs, line)
 	}
 	c.flag.SetOutput(&r)
-	// Flag descriptions are part of the help text too, their default values are not:
-	// those can come from the environment.
-	c.flag.VisitAll(func(f *flag.Flag) { f.Usage = moxvar.Rename(f.Usage) })
 	c.flag.PrintDefaults()
 	return r.String()
 }
@@ -348,7 +340,7 @@ If a single command matches, its usage and full help text is printed.
 	}
 	for _, c := range partial {
 		c.gather()
-		line := moxvar.ProductName() + " " + strings.Join(c.words, " ")
+		line := "muxx " + strings.Join(c.words, " ")
 		fmt.Printf("%s\n", line)
 		if c.help != "" {
 			fmt.Printf("\t%s\n", strings.Split(c.help, "\n")[0])
@@ -378,7 +370,7 @@ Used to generate documentation.
 		}
 		n++
 
-		fmt.Fprintf(os.Stderr, "# %s %s\n\n", moxvar.ProductName(), strings.Join(c.words, " "))
+		fmt.Fprintf(os.Stderr, "# muxx %s\n\n", strings.Join(c.words, " "))
 		if c.help != "" {
 			fmt.Fprintln(os.Stderr, c.help+"\n")
 		}
@@ -391,7 +383,7 @@ Used to generate documentation.
 func usage(l []cmd, unlisted bool) {
 	var lines []string
 	if !unlisted {
-		lines = append(lines, moxvar.Rename("mox [-config config/mox.conf] [-pedantic] ..."))
+		lines = append(lines, "muxx [-config config/muxx.conf] [-pedantic] ...")
 	}
 	for _, c := range l {
 		c.gather()
@@ -399,7 +391,7 @@ func usage(l []cmd, unlisted bool) {
 			continue
 		}
 		for line := range strings.SplitSeq(c.params, "\n") {
-			x := append([]string{moxvar.ProductName()}, c.words...)
+			x := append([]string{"muxx"}, c.words...)
 			if line != "" {
 				x = append(x, line)
 			}
@@ -472,7 +464,7 @@ func main() {
 		log.Fatalf("can only execute as sendmail when effective gid is different from gid")
 	}
 
-	flag.StringVar(&mox.ConfigStaticPath, "config", envString(moxvar.EnvName("CONF"), filepath.FromSlash("config/"+moxvar.ConfigFileName())), moxvar.Rename("configuration file, other config files are looked up in the same directory, defaults to $MOXCONF with a fallback to mox.conf"))
+	flag.StringVar(&mox.ConfigStaticPath, "config", envString("MUXXCONF", filepath.FromSlash("config/muxx.conf")), "configuration file, other config files are looked up in the same directory, defaults to $MUXXCONF with a fallback to muxx.conf")
 	flag.StringVar(&loglevel, "loglevel", "", "if non-empty, this log level is set early in startup")
 	flag.BoolVar(&pedantic, "pedantic", false, "protocol violations result in errors instead of accepting/working around them")
 	flag.BoolVar(&store.CheckConsistencyOnClose, "checkconsistency", false, "dangerous option for testing only, enables data checks that abort/panic when inconsistencies are found")
@@ -508,7 +500,7 @@ next:
 				continue next
 			}
 		}
-		c.flag = flag.NewFlagSet(moxvar.ProductName()+" "+strings.Join(c.words, " "), flag.ExitOnError)
+		c.flag = flag.NewFlagSet("muxx "+strings.Join(c.words, " "), flag.ExitOnError)
 		c.flagArgs = args[len(c.words):]
 		c.log = mlog.New(strings.Join(c.words, ""), nil)
 		c.fn(&c)
@@ -604,10 +596,10 @@ are printed.
 }
 
 func cmdConfigDescribeStatic(c *cmd) {
-	c.params = ">mox.conf"
-	c.help = `Prints an annotated empty configuration for use as mox.conf.
+	c.params = ">muxx.conf"
+	c.help = `Prints an annotated empty configuration for use as muxx.conf.
 
-The static configuration file cannot be reloaded while mox is running. Mox has
+The static configuration file cannot be reloaded while muxx is running. Muxx has
 to be restarted for changes to the static configuration file to take effect.
 
 This configuration file needs modifications to make it valid. For example, it
@@ -617,12 +609,9 @@ may contain unfinished list items.
 		c.Usage()
 	}
 
-	// The documentation uses the name of a distribution, so describe to a buffer first.
 	var sc config.Static
-	var b strings.Builder
-	err := sconf.Describe(&b, &sc)
+	err := sconf.Describe(os.Stdout, &sc)
 	xcheckf(err, "describing config")
-	fmt.Print(moxvar.Rename(b.String()))
 }
 
 func cmdConfigDescribeDomains(c *cmd) {
@@ -631,8 +620,8 @@ func cmdConfigDescribeDomains(c *cmd) {
 
 The domains configuration file contains the domains and their configuration,
 and accounts and their configuration. This includes the configured email
-addresses. The mox admin web interface, and the mox command line interface, can
-make changes to this file. Mox automatically reloads this file when it changes.
+addresses. The muxx admin web interface, and the muxx command line interface, can
+make changes to this file. Muxx automatically reloads this file when it changes.
 
 Like the static configuration, the example domains.conf printed by this command
 needs modifications to make it valid.
@@ -641,20 +630,17 @@ needs modifications to make it valid.
 		c.Usage()
 	}
 
-	// The documentation uses the name of a distribution, so describe to a buffer first.
 	var dc config.Dynamic
-	var b strings.Builder
-	err := sconf.Describe(&b, &dc)
+	err := sconf.Describe(os.Stdout, &dc)
 	xcheckf(err, "describing config")
-	fmt.Print(moxvar.Rename(b.String()))
 }
 
 func cmdConfigPrintservice(c *cmd) {
-	c.params = ">mox.service"
-	c.help = `Prints a systemd unit service file for mox.
+	c.params = ">muxx.service"
+	c.help = `Prints a systemd unit service file for muxx.
 
 This is the same file as generated using quickstart. If the systemd service file
-has changed with a newer version of mox, use this command to generate an up to
+has changed with a newer version of muxx, use this command to generate an up to
 date version.
 `
 	if len(c.Parse()) != 0 {
@@ -664,11 +650,9 @@ date version.
 	pwd, err := os.Getwd()
 	if err != nil {
 		log.Printf("current working directory: %v", err)
-		pwd = "/home/" + moxvar.ProductName()
+		pwd = "/home/muxx"
 	}
-	// Same as quickstart: for builds as a distribution, the service is named after it.
-	service := strings.ReplaceAll(moxService, "mox", moxvar.ProductName())
-	service = strings.ReplaceAll(service, "/home/"+moxvar.ProductName(), pwd)
+	service := strings.ReplaceAll(muxxService, "/home/muxx", pwd)
 	fmt.Print(service)
 }
 
@@ -709,7 +693,7 @@ func ctlcmdConfigDomainAdd(ctl *ctl, disabled bool, domain dns.Domain, account s
 	ctl.xwrite(account)
 	ctl.xwrite(string(localpart))
 	ctl.xreadok()
-	fmt.Printf(moxvar.Rename("domain added, remember to add dns records, see:\n\nmox config dnsrecords %s\nmox config dnscheck %s\n"), domain.Name(), domain.Name())
+	fmt.Printf("domain added, remember to add dns records, see:\n\nmuxx config dnsrecords %s\nmuxx config dnscheck %s\n", domain.Name(), domain.Name())
 }
 
 func cmdConfigDomainRemove(c *cmd) {
@@ -945,7 +929,7 @@ func ctlcmdConfigAccountAdd(ctl *ctl, account, address string) {
 	ctl.xwrite(account)
 	ctl.xwrite(address)
 	ctl.xreadok()
-	fmt.Printf("account added, set a password with \"%s setaccountpassword %s\"\n", moxvar.ProductName(), account)
+	fmt.Printf("account added, set a password with \"muxx setaccountpassword %s\"\n", account)
 }
 
 func cmdConfigAccountRemove(c *cmd) {
@@ -1207,12 +1191,12 @@ The certificate is written to $stem.$timestamp.certificate.pem.
 The private key and certificate are also written to
 $stem.$timestamp.ed25519privatekey-certificate.pem.
 
-The certificate can be added to an account with "mox config tlspubkey add".
+The certificate can be added to an account with "muxx config tlspubkey add".
 
-The combined file can be used with "mox sendmail".
+The combined file can be used with "muxx sendmail".
 
 The private key is also written to standard error in raw-url-base64-encoded
-form, also for use with "mox sendmail". The fingerprint is written to standard
+form, also for use with "muxx sendmail". The fingerprint is written to standard
 error too, for reference.
 `
 	args := c.Parse()
@@ -1420,23 +1404,23 @@ func cmdConfigEnsureACMEHostprivatekeys(c *cmd) {
 	c.params = ""
 	c.help = `Ensure host private keys exist for TLS listeners with ACME.
 
-In mox.conf, each listener can have TLS configured. Long-lived private key files
+In muxx.conf, each listener can have TLS configured. Long-lived private key files
 can be specified, which will be used when requesting ACME certificates.
 Configuring these private keys makes it feasible to publish DANE TLSA records
 for the corresponding public keys in DNS, protected with DNSSEC, allowing TLS
 certificate verification without depending on a list of Certificate Authorities
-(CAs). Previous versions of mox did not pre-generate private keys for use with
+(CAs). Previous versions of muxx did not pre-generate private keys for use with
 ACME certificates, but would generate private keys on-demand. By explicitly
 configuring private keys, they will not change automatedly with new
 certificates, and the DNS TLSA records stay valid.
 
-This command looks for listeners in mox.conf with TLS with ACME configured. For
+This command looks for listeners in muxx.conf with TLS with ACME configured. For
 each missing host private key (of type rsa-2048 and ecdsa-p256) a key is written
 to config/hostkeys/. If a certificate exists in the ACME "cache", its private
 key is copied. Otherwise a new private key is generated. Snippets for manually
-updating/editing mox.conf are printed.
+updating/editing muxx.conf are printed.
 
-After running this command, and updating mox.conf, run "mox config dnsrecords"
+After running this command, and updating muxx.conf, run "muxx config dnsrecords"
 for a domain and create the TLSA DNS records it suggests to enable DANE.
 `
 	args := c.Parse()
@@ -1605,10 +1589,10 @@ for a domain and create the TLSA DNS records it suggests to enable DANE.
 		}
 	}
 	if didCreate {
-		fmt.Print(moxvar.Rename(`
-After updating mox.conf and restarting, run "mox config dnsrecords" for a
+		fmt.Print(`
+After updating muxx.conf and restarting, run "muxx config dnsrecords" for a
 domain and create the TLSA DNS records it suggests to enable DANE.
-`))
+`)
 	}
 }
 
@@ -1616,7 +1600,7 @@ func cmdLoglevels(c *cmd) {
 	c.params = "[$level [$pkg]]"
 	c.help = `Print the log levels, or set a new default log level, or a level for the given package.
 
-By default, a single log level applies to all logging in mox. But for each
+By default, a single log level applies to all logging in muxx. But for each
 "pkg", an overriding log level can be configured. Examples of packages:
 smtpserver, smtpclient, queue, imapserver, spf, dkim, dmarc, junk, message,
 etc.
@@ -1656,7 +1640,7 @@ func ctlcmdSetLoglevels(ctl *ctl, pkg, level string) {
 }
 
 func cmdStop(c *cmd) {
-	c.help = `Shut mox down, giving connections maximum 3 seconds to stop before closing them.
+	c.help = `Shut muxx down, giving connections maximum 3 seconds to stop before closing them.
 
 While shutting down, new IMAP and SMTP connections will get a status response
 indicating temporary unavailability. Existing connections will get a 3 second
@@ -1679,7 +1663,7 @@ new mail deliveries.
 	} else if err != io.EOF {
 		log.Fatalf("expected eof after graceful shutdown, got error %v", err)
 	}
-	fmt.Println(moxvar.ProductName() + " stopped")
+	fmt.Println("muxx stopped")
 }
 
 func cmdBackup(c *cmd) {
@@ -1691,7 +1675,7 @@ Backup copies the config directory to <destdir>/config, and creates
 and copies other files from the data directory. Empty directories are not
 copied. The backup can then be stored elsewhere for long-term storage, or used
 to fall back to should an upgrade fail. Simply copying files in the data
-directory while mox is running can result in unusable database files.
+directory while muxx is running can result in unusable database files.
 
 Message files never change (they are read-only, though can be removed) and are
 hard-linked so they don't consume additional space. If hardlinking fails, for
@@ -1712,15 +1696,15 @@ Exit code 0 indicates the backup was successful. A clean successful backup does
 not print any output, but may print warnings. Use the -verbose flag for
 details, including timing.
 
-To restore a backup, first shut down mox, move away the old data directory and
-move an earlier backed up directory in its place, run "mox verifydata
-<datadir>", possibly with the "-fix" option, and restart mox. After the
-restore, you may also want to run "mox bumpuidvalidity" for each account for
+To restore a backup, first shut down muxx, move away the old data directory and
+move an earlier backed up directory in its place, run "muxx verifydata
+<datadir>", possibly with the "-fix" option, and restart muxx. After the
+restore, you may also want to run "muxx bumpuidvalidity" for each account for
 which messages in a mailbox changed, to force IMAP clients to synchronize
 mailbox state.
 
 Before upgrading, to check if the upgrade will likely succeed, first make a
-backup, then use the new mox binary to run "mox verifydata <backupdir>/data".
+backup, then use the new muxx binary to run "muxx verifydata <backupdir>/data".
 This can change the backup files (e.g. upgrade database files, move away
 unrecognized message files), so you should make a new backup before actually
 upgrading.
@@ -1756,7 +1740,7 @@ func cmdSetadminpassword(c *cmd) {
 	c.help = `Set a new admin password, for the web interface.
 
 The password is read from stdin. Its bcrypt hash is stored in the file configured
-as AdminPasswordFile in mox.conf.
+as AdminPasswordFile in muxx.conf.
 `
 	if len(c.Parse()) != 0 {
 		c.Usage()
@@ -1869,7 +1853,7 @@ func cmdDKIMGenrsa(c *cmd) {
 	c.help = `Generate a new 2048 bit RSA private key for use with DKIM.
 
 The generated file is in PEM format, and has a comment it is generated for use
-with DKIM, by mox.
+with DKIM, by muxx.
 `
 	if len(c.Parse()) != 0 {
 		c.Usage()
@@ -1933,7 +1917,7 @@ issues.
 
 No MTA-STS or DANE verification is done.
 
-Hint: Use "mox -loglevel trace smtp dial ..." to see the protocol messages
+Hint: Use "muxx -loglevel trace smtp dial ..." to see the protocol messages
 exchanged during connection set up.
 `
 	args := c.Parse()
@@ -2485,10 +2469,10 @@ Lookup always prints whether the response was DNSSEC-protected.
 
 Examples:
 
-mox dns lookup ptr 1.1.1.1
-mox dns lookup mx xmox.nl
-mox dns lookup txt _dmarc.xmox.nl.
-mox dns lookup tlsa _25._tcp.xmox.nl
+muxx dns lookup ptr 1.1.1.1
+muxx dns lookup mx xmox.nl
+muxx dns lookup txt _dmarc.xmox.nl.
+muxx dns lookup tlsa _25._tcp.xmox.nl
 `
 	args := c.Parse()
 
@@ -3320,9 +3304,9 @@ func cmdCid(c *cmd) {
 	c.params = "$cid"
 	c.help = `Turn an ID from a Received header into a cid, for looking up in logs.
 
-A cid is essentially a connection counter initialized when mox starts. Each log
-line contains a cid. Received headers added by mox contain a unique ID that can
-be decrypted to a cid by admin of a mox instance only.
+A cid is essentially a connection counter initialized when muxx starts. Each log
+line contains a cid. Received headers added by muxx contain a unique ID that can
+be decrypted to a cid by admin of a muxx instance only.
 `
 	args := c.Parse()
 	if len(args) != 1 {
@@ -3345,7 +3329,7 @@ be decrypted to a cid by admin of a mox instance only.
 }
 
 func cmdVersion(c *cmd) {
-	c.help = "Prints this mox version."
+	c.help = "Prints this muxx version."
 	if len(c.Parse()) != 0 {
 		c.Usage()
 	}
@@ -3446,7 +3430,7 @@ func cmdBumpUIDValidity(c *cmd) {
 
 This can be useful after manually repairing metadata about the account/mailbox.
 
-Opens account database file directly. Ensure mox does not have the account
+Opens account database file directly. Ensure muxx does not have the account
 open, or is not running.
 `
 	args := c.Parse()
@@ -3498,7 +3482,7 @@ func cmdReassignUIDs(c *cmd) {
 	c.params = "$account [$mailboxid]"
 	c.help = `Reassign UIDs in one mailbox or all mailboxes in an account and bump UID validity, causing IMAP clients to refetch messages.
 
-Opens account database file directly. Ensure mox does not have the account
+Opens account database file directly. Ensure muxx does not have the account
 open, or is not running.
 `
 	args := c.Parse()
@@ -3623,7 +3607,7 @@ Each mailbox has a UIDVALIDITY sequence number, which should always be lower
 than the per-account next UIDVALIDITY to use. If it is not, the account next
 UIDVALIDITY is updated.
 
-Opens account database file directly. Ensure mox does not have the account
+Opens account database file directly. Ensure muxx does not have the account
 open, or is not running.
 `
 	args := c.Parse()
@@ -3690,7 +3674,7 @@ func cmdFixmsgsize(c *cmd) {
 
 Messages with an inconsistent size are also parsed again.
 
-If an inconsistency is found, you should probably also run "mox
+If an inconsistency is found, you should probably also run "muxx
 bumpuidvalidity" on the mailboxes or entire account to force IMAP clients to
 refetch messages.
 `
@@ -3718,7 +3702,7 @@ func cmdReparse(c *cmd) {
 	c.params = "[$account]"
 	c.help = `Parse all messages in the account or all accounts again.
 
-Can be useful after upgrading mox with improved message parsing. Messages are
+Can be useful after upgrading muxx with improved message parsing. Messages are
 parsed in batches, so other access to the mailboxes/messages are not blocked
 while reparsing all messages.
 `
@@ -3860,7 +3844,7 @@ func cmdOpenaccounts(c *cmd) {
 	c.params = "$datadir $account ..."
 	c.help = `Open and close accounts, for triggering data upgrades, for tests.
 
-Opens database files directly, not going through a running mox instance.
+Opens database files directly, not going through a running muxx instance.
 `
 
 	args := c.Parse()

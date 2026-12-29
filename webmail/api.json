@@ -2612,7 +2612,7 @@
 				},
 				{
 					"Name": "ShowHeaders",
-					"Docs": "Additional headers to display in message view. E.g. Delivered-To, User-Agent, X-Mox-Reason.",
+					"Docs": "Additional headers to display in message view. E.g. Delivered-To, User-Agent, X-Muxx-Reason.",
 					"Typewords": [
 						"[]",
 						"string"

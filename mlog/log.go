@@ -30,8 +30,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"slices"
-
-	"github.com/dwlfrth/muxx/moxvar"
 )
 
 var noctx = context.Background()
@@ -39,19 +37,19 @@ var noctx = context.Background()
 var (
 	metricLogInfo = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_logging_level_info_total",
+			Name: "muxx_logging_level_info_total",
 			Help: "Total number of logging events at level info.",
 		},
 	)
 	metricLogWarn = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_logging_level_warn_total",
+			Name: "muxx_logging_level_warn_total",
 			Help: "Total number of logging events at level warn.",
 		},
 	)
 	metricLogError = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_logging_level_error_total",
+			Name: "muxx_logging_level_error_total",
 			Help: "Total number of logging events at level error.",
 		},
 	)
@@ -382,9 +380,6 @@ func (h *handler) Handle(ctx context.Context, r slog.Record) error {
 		r.Message = "..."
 	} else if hideAuth {
 		r.Message = "***"
-	} else if r.Level >= LevelDebug {
-		// Not for trace levels: those log protocol transcripts, which must stay as sent.
-		r.Message = moxvar.Rename(r.Message)
 	}
 	return h.write(l, r)
 }

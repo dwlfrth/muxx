@@ -1,13 +1,13 @@
 /*
 Package config holds the configuration file definitions.
 
-Mox uses two config files:
+Muxx uses two config files:
 
-1. mox.conf, also called the static configuration file.
+1. muxx.conf, also called the static configuration file.
 2. domains.conf, also called the dynamic configuration file.
 
 The static configuration file is never reloaded during the lifetime of a
-running mox instance. After changes to mox.conf, mox must be restarted for the
+running muxx instance. After changes to muxx.conf, muxx must be restarted for the
 changes to take effect.
 
 The dynamic configuration file is reloaded automatically when it changes.
@@ -32,7 +32,7 @@ The config files are in "sconf" format. Properties of sconf files:
 
 See https://pkg.go.dev/github.com/mjl-/sconf for details.
 
-# mox.conf
+# muxx.conf
 
 	# NOTE: This config file is in 'sconf' format. Indent with tabs. Comments must be
 	# on their own line, they don't end a line. Do not escape or quote strings.
@@ -980,7 +980,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# Password (see CheckURL) or if rspamd does not answer at CheckURL, and, while a
 	# Bayes classifier of rspamd has learned fewer messages of a class than its
 	# min_learns, below which rspamd does not use it, how many it has learned (for all
-	# users together if it has per_user). Metrics are named mox_rspamd_*
+	# users together if it has per_user). Metrics are named muxx_rspamd_*
 	# (muxx_rspamd_* in muxx builds). (optional)
 	Rspamd:
 
@@ -993,11 +993,12 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		# untrusted network, use https (served natively by the controller since rspamd
 		# 4.0): it is the only option that protects the messages and the password. On the
 		# same machine or a trusted network, http is fine, with the controller's secure_ip
-		# listing muxx's IP, or a Password. secure_ip encrypts nothing. Requests go through
-		# a proxy if muxx's environment sets one (HTTP_PROXY, HTTPS_PROXY, NO_PROXY),
-		# except to loopback addresses; a proxy sees the password and messages unless the
-		# URL is https. The admin web interface links to this URL for rspamd's own web
-		# interface, so it should be reachable from the browser for the link to work.
+		# listing muxx's IP, or a Password. secure_ip encrypts nothing. Requests go
+		# through a proxy if muxx's environment sets one (HTTP_PROXY, HTTPS_PROXY,
+		# NO_PROXY), except to loopback addresses; a proxy sees the password and messages
+		# unless the URL is https. The admin web interface links to this URL for rspamd's
+		# own web interface, so it should be reachable from the browser for the link to
+		# work.
 		ControllerURL:
 
 		# Base URL of rspamd's normal worker, e.g. http://localhost:11333, for checks
@@ -1005,9 +1006,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 		# treats any request with a Password header as a manual test, not as mail, and
 		# then skips several of its modules, e.g. greylisting (which then never remembers
 		# a message, so the sender is refused until it gives up), rate limits, the neural
-		# network and reputation. Without CheckURL and with a Password, muxx logs a warning
-		# at startup and the admin web interface shows one. The normal worker has no
-		# password: limit who can reach it, e.g. by its bind_socket or a firewall. The
+		# network and reputation. Without CheckURL and with a Password, muxx logs a
+		# warning at startup and the admin web interface shows one. The normal worker has
+		# no password: limit who can reach it, e.g. by its bind_socket or a firewall. The
 		# same rules as for ControllerURL apply. rspamd's proxy worker is not an
 		# alternative by default: it only speaks milter. (optional)
 		CheckURL:
@@ -1861,9 +1862,9 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 
 # Examples
 
-Mox includes configuration files to illustrate common setups. You can see these
-examples with "mox config example", and print a specific example with "mox
-config example <name>". Below are all examples included in mox.
+Muxx includes configuration files to illustrate common setups. You can see these
+examples with "muxx config example", and print a specific example with "muxx
+config example <name>". Below are all examples included in muxx.
 
 # Example webhandlers
 

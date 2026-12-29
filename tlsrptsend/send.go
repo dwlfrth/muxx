@@ -51,13 +51,13 @@ import (
 var (
 	metricReport = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_tlsrptsend_report_queued_total",
+			Name: "muxx_tlsrptsend_report_queued_total",
 			Help: "Total messages with TLS reports queued.",
 		},
 	)
 	metricReportError = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_tlsrptsend_report_error_total",
+			Name: "muxx_tlsrptsend_report_error_total",
 			Help: "Total errors while composing or queueing TLS reports.",
 		},
 	)

@@ -133,7 +133,7 @@ func TestReportMetricLabels(t *testing.T) {
 		tcheckf(t, err, "gather metrics")
 		for _, mf := range mfs {
 			switch mf.GetName() {
-			case "mox_dmarcdb_policy_evaluated_total", "mox_dmarcdb_dkim_result_total", "mox_dmarcdb_spf_result_total":
+			case "muxx_dmarcdb_policy_evaluated_total", "muxx_dmarcdb_dkim_result_total", "muxx_dmarcdb_spf_result_total":
 				n += len(mf.Metric)
 			}
 		}

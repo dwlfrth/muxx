@@ -161,7 +161,7 @@ export interface Outgoing {
 	SMTPCode: number  // Optional, for errors only, e.g. 451, 550. See package smtp for definitions.
 	SMTPEnhancedCode: string  // Optional, for errors only, e.g. 5.1.1.
 	Error: string  // Error message while delivering, or from DSN from remote, if any.
-	Extra?: { [key: string]: string }  // Extra fields set for message during submit, through webapi call or through X-Mox-Extra-* headers during SMTP submission.
+	Extra?: { [key: string]: string }  // Extra fields set for message during submit, through webapi call or through X-Muxx-Extra-* headers during SMTP submission.
 }
 
 // Incoming is the data sent to a webhook for incoming deliveries over SMTP.

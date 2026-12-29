@@ -105,7 +105,7 @@ type SendRequest struct {
 
 	// Metadata to associate with the delivery, through the queue, including webhooks
 	// about delivery events. Metadata can also be set with regular SMTP submission
-	// through message headers "X-Mox-Extra-<key>: <value>". Current behaviour is as
+	// through message headers "X-Muxx-Extra-<key>: <value>". Current behaviour is as
 	// follows, but this may change: 1. Keys are canonicalized, each dash-separated
 	// word changed to start with a capital. 2. Keys cannot be duplicated. 3. These
 	// headers are not removed when delivering.

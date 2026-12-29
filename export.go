@@ -15,8 +15,8 @@ func cmdExportMaildir(c *cmd) {
 	c.params = "[-single] $dstdir $accountpath [$mailbox]"
 	c.help = `Export one or all mailboxes from an account in maildir format.
 
-Export bypasses a running mox instance. It opens the account mailbox/message
-database file directly. This may block if a running mox instance also has the
+Export bypasses a running muxx instance. It opens the account mailbox/message
+database file directly. This may block if a running muxx instance also has the
 database open, e.g. for IMAP connections. To export from a running instance, use
 the accounts web page or webmail.
 `
@@ -32,8 +32,8 @@ func cmdExportMbox(c *cmd) {
 
 Using mbox is not recommended. Maildir is a better format.
 
-Export bypasses a running mox instance. It opens the account mailbox/message
-database file directly. This may block if a running mox instance also has the
+Export bypasses a running muxx instance. It opens the account mailbox/message
+database file directly. This may block if a running muxx instance also has the
 database open, e.g. for IMAP connections. To export from a running instance, use
 the accounts web page or webmail.
 
