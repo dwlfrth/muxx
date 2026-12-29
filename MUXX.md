@@ -24,6 +24,7 @@ release note has the details.
 | Sessions end when credentials change: a password change, two-factor authentication on or off, a disabled login or a switch to single sign-on ends the account's web sessions and closes its connected mail clients (IMAP, SMTP) and webmail event streams, which log in again under the current rules; a removed app password or TLS client certificate closes only the mail clients using it. An admin can end them all, and also remove all app passwords so devices cannot log in again | "End sessions" on the account's admin page | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
 | Admins as accounts: an account with admin rights logs in to the admin pages with its email address, password and second factor, and its rights are checked again on each request. Rights come from the account configuration or from an OpenFGA server. The admin password can be refused, and stays available as emergency login | `Admin` on an account in `domains.conf`; `NoAdminPassword` and `OpenFGA` in `muxx.conf` | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
 | Single sign-on with an OpenID Connect provider (e.g. Keycloak, Authentik) for webmail, the account and the admin pages, with admin rights from provider groups. Per domain, single sign-on can be the accounts' second factor: their account password is then refused everywhere, and IMAP, submission and the web API use app passwords. Elsewhere, an account with two-factor authentication on also gives its code after single sign-on | `OIDC` in `muxx.conf`; `LoginOIDC` on a domain in `domains.conf` | [muxx-202612162355](https://github.com/dwlfrth/muxx/releases/tag/muxx-202612162355) |
+| Unsubscribe button in webmail for newsletters and mailing lists: a one-click request made by the server, an email to send, or the sender's page | Always, for messages with `List-Unsubscribe` and a verified DKIM signature, except junk | [latest](https://github.com/dwlfrth/muxx/releases/latest) |
 
 Every release, since the first,
 [muxx-202611201932](https://github.com/dwlfrth/muxx/releases/tag/muxx-202611201932),
@@ -109,6 +110,28 @@ received message takes. Each limit and why it exists is in
   part over 10 MB is not shown, only offered for download. Bidi override
   characters show as U+FFFD in the pages, and as `_` in downloaded file
   names, so a file name cannot reverse its extension.
+
+- **Webmail, about the sender:** "HTML with external resources" is remembered per
+  From address, but only applied when the From is validated and the message is
+  not junk; otherwise the HTML shows without external resources. A warning
+  shows when the name in From is that of someone the account wrote to, with
+  another address. The message's date shows when it differs more than a day
+  from the time received.
+
+## Outgoing mail
+
+- **Bcc:** a `Bcc` or `Resent-Bcc` header in a message submitted over SMTP is
+  removed, as the webmail and the web API already did: every recipient saw
+  it. `sendmail` removes `Bcc` too.
+- **DKIM** also signs `List-Unsubscribe` and `List-Unsubscribe-Post` when a
+  message has them, which one-click unsubscribe (RFC 8058) requires.
+- **Automatic mail:** bounces have `Auto-Submitted: auto-replied`, and DMARC and
+  TLS reports `auto-generated`, so automatic responders do not answer them.
+- **User-Agent** in messages names muxx (`muxxwebmail` for the webmail), without
+  version.
+- **Webmail:** "Reply all" asks first when the account's address is not in To or
+  Cc, as it reveals a hidden (Bcc) recipient. A reply written while viewing
+  the HTML version notes that the quote is from the text version.
 
 ## Before login
 

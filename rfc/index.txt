@@ -263,10 +263,10 @@ https://www.iana.org/assignments/message-headers/message-headers.xhtml
 5551	-?	-	Lemonade Notifications Architecture
 
 # Mailing list and automated responses
-2369	?	-	The Use of URLs as Meta-Syntax for Core Mail List Commands and their Transport through Message Header Fields
+2369	Partial	-	The Use of URLs as Meta-Syntax for Core Mail List Commands and their Transport through Message Header Fields
 2919	?	-	List-Id: A Structured Field and Namespace for the Identification of Mailing Lists
-3834	?	-	Recommendations for Automatic Responses to Electronic Mail
-8058	?	-	Signaling One-Click Functionality for List Email Headers
+3834	Yes	-	Recommendations for Automatic Responses to Electronic Mail
+8058	Yes	-	Signaling One-Click Functionality for List Email Headers
 
 # Sieve
 3028	Roadmap	Obs	(RFC 5228) Sieve: A Mail Filtering Language
