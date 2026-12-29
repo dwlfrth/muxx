@@ -17,6 +17,7 @@ var browserTestJS string
 
 // TestBrowser tests webmail.ts, in a browser: see browser_test.js.
 func TestBrowser(t *testing.T) {
+	t.Setenv("TZ", "America/Toronto") // For the browser. West of UTC, a missing date is in another year.
 	api, ctx, acc := tstart(t)
 	err := acc.SetPassword(pkglog, "test1234")
 	tcheck(t, err, "set password")

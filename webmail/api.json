@@ -792,7 +792,7 @@
 			"Fields": [
 				{
 					"Name": "ID",
-					"Docs": "",
+					"Docs": "Increasing for each request of a connection: older ones that arrive late are ignored.",
 					"Typewords": [
 						"int64"
 					]

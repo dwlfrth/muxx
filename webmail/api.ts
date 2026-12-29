@@ -3,7 +3,7 @@
 // Request is a request to an SSE connection to send messages, either for a new
 // view, to continue with an existing view, or to a cancel an ongoing request.
 export interface Request {
-	ID: number
+	ID: number  // Increasing for each request of a connection: older ones that arrive late are ignored.
 	SSEID: number  // SSE connection.
 	ViewID: number  // To indicate a request is a continuation (more results) of the previous view. Echoed in events, client checks if it is getting results for the latest request.
 	Cancel: boolean  // If set, this request and its view are canceled. A new view must be started.
