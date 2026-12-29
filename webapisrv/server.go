@@ -805,7 +805,8 @@ func (s server) Send(ctx context.Context, req webapi.SendRequest) (resp webapi.S
 		}
 	}
 	if !haveUserAgent {
-		xc.Header("User-Agent", moxvar.UserAgent())
+		// Without version: recipients need not know which bugs we have.
+		xc.Header("User-Agent", moxvar.ProductName())
 	}
 
 	// Whether we have additional separately alternative/inline/attached file(s).
