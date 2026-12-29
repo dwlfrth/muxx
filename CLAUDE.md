@@ -178,8 +178,8 @@ GitLab release: its commit was tested on `main`, and GitHub builds the image.
 Other tags, e.g. mox's, get no pipeline.
 
 GitLab's `checks` job adds, blocking, on Go 1.27: `go vet` (also for
-linux/386), `ineffassign` v0.1.0, `staticcheck` v0.8.2 with all its checks
-(`-checks all`, so also the form of comments), `govulncheck` v1.10.0,
+linux/386), `ineffassign` v0.2.0, `staticcheck` v0.8.2 with all its checks
+(`-checks all`, so also the form of comments), `govulncheck` v1.11.0,
 and `actionlint` v1.7.12 on all workflows, with Debian's `shellcheck`, which
 also checks the scripts. Those versions are pinned there and bumped by hand; run
 them locally at the same versions with `go run ...@<pin>`.
