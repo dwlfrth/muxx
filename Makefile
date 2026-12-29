@@ -158,7 +158,7 @@ fetch-publicsuffixlist:
 	curl https://publicsuffix.org/list/public_suffix_list.dat >publicsuffix/public_suffix_list.txt
 
 docker:
-	docker build -t mox:dev .
+	docker build -t muxx:dev .
 
 buildall:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm go build
