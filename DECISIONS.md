@@ -560,6 +560,20 @@ evidence corrects an entry, qualify it in place; do not delete it.
     waiting messages are still sent. Finishing it at the next start would need
     a record of removals in progress, for a case that needs a crash in those
     milliseconds; an admin drops the messages by account name.
+- 2026-12-29: a round over all dependencies. Updated: `golang.org/x/crypto`
+  v0.62.0, `go.etcd.io/bbolt` v1.3.13 (the version mox uses), `golang.org/x/mod`
+  and `x/tools`, the public suffix list (2026-12-23), `esbuild` 0.28.2 and
+  `typescript` 7.1.2 (the generated JavaScript did not change), and in CI
+  `ineffassign` v0.2.0 and `govulncheck` v1.11.0. Already current: Go,
+  `staticcheck`, `actionlint`, the actions of the image workflow, `x/net`,
+  `x/sys`, `x/text`. Left for a change of their own:
+  - mjl's libraries (`bstore`, `sconf`, `sherpa`, `sherpadoc`, `sherpaprom`,
+    `sherpats`, `xfmt`) have newer versions than mox itself uses. `bstore` is
+    the storage layer: read its changes and run `test-upgrade.sh` first.
+  - `bbolt` v1.5, a larger step for the engine under every database file.
+  - The Prometheus client (v1.18.0, latest v1.25.0): newer versions can rename
+    metrics of the Go runtime, which dashboards use. Compare `/metrics` first.
+  - The images of the Docker integration test are on Alpine 3.17.
 
 ## Authentication decisions
 
