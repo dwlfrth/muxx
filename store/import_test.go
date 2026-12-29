@@ -3,9 +3,11 @@ package store
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -138,8 +140,9 @@ func TestImportLongLine(t *testing.T) {
 		}
 		return string(buf)
 	}
-	if got := read(); got != msg1+"\r\n" {
-		t.Fatalf("message with long line: got %d bytes, %d CRs, expected %d bytes", len(got), strings.Count(got, "\r"), len(msg1)+2)
+	// Without the empty line before the next message.
+	if got := read(); got != msg1 {
+		t.Fatalf("message with long line: got %d bytes, %d CRs, expected %d bytes", len(got), strings.Count(got, "\r"), len(msg1))
 	}
 	if got := read(); got != "Subject: b\r\n\r\nlast line without newline" {
 		t.Fatalf("second message: got %q", got)
@@ -182,8 +185,13 @@ func TestMboxMaxMessageSize(t *testing.T) {
 	}
 }
 
-// Flags survive an export and import, in both formats.
+// Flags, labels and the time received survive an export and import, in both formats.
 func TestExportImportFlags(t *testing.T) {
+	// Not UTC: the date in an mbox file is.
+	origLocal := time.Local
+	time.Local = time.FixedZone("test", -5*3600)
+	defer func() { time.Local = origLocal }()
+
 	acc := openTestAccount(t)
 	m := deliverTest(t, acc, "Inbox", "Status: O\nSubject: x\n\ntest\nFrom me\n>From you\n")
 	orig := m
@@ -195,20 +203,21 @@ func TestExportImportFlags(t *testing.T) {
 	flags := Flags{Seen: true, Answered: true, Flagged: true, Forwarded: true, Notjunk: true, Deleted: true, Draft: true, Phishing: true, MDNSent: true}
 	m.Flags = flags
 	m.Received = time.Unix(1700000000, 0)
-	m.MailFrom = "sender@x.example"
+	m.MailFrom = `"a b"@x.example`
+	m.Keywords = []string{"a,b", "invoice", "junk"} // "junk" would be imported as flag.
 	acc.WithWLock(func() {
 		err := acc.DB.Update(ctxbg, &m)
 		tcheck(t, err, "update message")
 	})
 
-	check := func(mr MsgSource, expMsg string) {
+	check := func(mr MsgSource, expKeywords []string, expMsg string) {
 		t.Helper()
 		defer mr.Close()
 		nm, f, _, err := mr.Next()
 		tcheck(t, err, "next message")
 		defer CloseRemoveTempFile(pkglog, f, "message")
-		if nm.Flags != flags || len(nm.Keywords) != 0 || !nm.Received.Equal(m.Received) {
-			t.Fatalf("got flags %v, keywords %v, received %v, expected %v, none, %v", nm.Flags, nm.Keywords, nm.Received, flags, m.Received)
+		if nm.Flags != flags || !slices.Equal(nm.Keywords, expKeywords) || !nm.Received.Equal(m.Received) {
+			t.Fatalf("got flags %v, keywords %v, received %v, expected %v, %v, %v", nm.Flags, nm.Keywords, nm.Received, flags, expKeywords, m.Received)
 		}
 		buf, err := os.ReadFile(f.Name())
 		tcheck(t, err, "read message")
@@ -223,22 +232,126 @@ func TestExportImportFlags(t *testing.T) {
 	dir := t.TempDir()
 	err := ExportMessages(ctxbg, pkglog, acc.DB, acc.Dir, DirArchiver{dir}, true, "Inbox", nil, false)
 	tcheck(t, err, "export maildir")
+	errs, err := os.ReadFile(filepath.Join(dir, "errors.txt"))
+	tcheck(t, err, "read errors.txt")
+	if strings.Count(string(errs), "\n") != 1 || !strings.Contains(string(errs), `label "junk"`) {
+		t.Fatalf("got errors %q, expected one for label junk", errs)
+	}
 	mdr, err := NewMaildirReader(pkglog, CreateMessageTemp, filepath.Join(dir, "Inbox"))
 	tcheck(t, err, "maildir reader")
-	check(mdr, "Status: O\nSubject: x\n\ntest\nFrom me\n>From you\n")
+	check(mdr, []string{"a,b", "invoice"}, "Status: O\nSubject: x\n\ntest\nFrom me\n>From you\n")
 
-	// The date in an mbox file has no timezone.
-	m.Received = time.Date(2023, 11, 14, 22, 13, 20, 0, time.UTC)
-	err = acc.DB.Update(ctxbg, &m)
-	tcheck(t, err, "update message")
-	var mbox bytes.Buffer
-	err = ExportMessages(ctxbg, pkglog, acc.DB, acc.Dir, &MboxArchiver{Writer: &mbox}, false, "Inbox", nil, false)
+	dir = t.TempDir()
+	err = ExportMessages(ctxbg, pkglog, acc.DB, acc.Dir, DirArchiver{dir}, false, "Inbox", nil, false)
 	tcheck(t, err, "export mbox")
-	text := strings.Replace(mbox.String(), m.Received.Local().Format(time.ANSIC), m.Received.Format(time.ANSIC), 1)
-	mbr, err := NewMboxReader(pkglog, CreateMessageTemp, "test.mbox", strings.NewReader(text))
+	errs, err = os.ReadFile(filepath.Join(dir, "errors.txt"))
+	tcheck(t, err, "read errors.txt")
+	if strings.Count(string(errs), "\n") != 2 || !strings.Contains(string(errs), `label "a,b"`) {
+		t.Fatalf("got errors %q, expected for labels junk and a,b", errs)
+	}
+	mbox, err := os.ReadFile(filepath.Join(dir, "Inbox.mbox"))
+	tcheck(t, err, "read mbox")
+	mbr, err := NewMboxReader(pkglog, CreateMessageTemp, "test.mbox", bytes.NewReader(mbox))
 	tcheck(t, err, "mbox reader")
-	// With the exported flags, and the empty line that ends each message in an mbox file.
-	check(mbr, "Status: R\nX-Status: AFTD\nX-Keywords: $Forwarded,$NotJunk,$Phishing,$MDNSent\nSubject: x\n\ntest\nFrom me\n>From you\n\n")
+	// Without the headers for flags, which an export replaces, also those of the message.
+	check(mbr, []string{"invoice"}, "Subject: x\n\ntest\nFrom me\n>From you\n")
+}
+
+// Messages stay apart and as they were through an export and import as mbox, also
+// without newline or with empty lines at the end, and a second time.
+func TestMboxRoundTrip(t *testing.T) {
+	acc := openTestAccount(t)
+	msgs := []string{"Subject: a\n\nno newline at end", "Subject: b\n\nbody\n\n\n", "Subject: c\n\n", "Subject: d\n\nFrom x\n"}
+	for _, msg := range msgs {
+		deliverTest(t, acc, "Archive", msg)
+	}
+	msgs[0] += "\n" // Only this changes.
+
+	dir := t.TempDir()
+	err := ExportMessages(ctxbg, pkglog, acc.DB, acc.Dir, DirArchiver{dir}, false, "Archive", nil, false)
+	tcheck(t, err, "export mbox")
+	mbox, err := os.ReadFile(filepath.Join(dir, "Archive.mbox"))
+	tcheck(t, err, "read mbox")
+
+	// Read, and written as an export would again.
+	read := func(mbox []byte) (l []string, again string) {
+		t.Helper()
+		mr, err := NewMboxReader(pkglog, CreateMessageTemp, "test.mbox", bytes.NewReader(mbox))
+		tcheck(t, err, "mbox reader")
+		for {
+			_, f, _, err := mr.Next()
+			if err == io.EOF {
+				return l, again
+			}
+			tcheck(t, err, "next message")
+			buf, err := os.ReadFile(f.Name())
+			tcheck(t, err, "read message")
+			CloseRemoveTempFile(pkglog, f, "message")
+			msg := strings.ReplaceAll(string(buf), "\r\n", "\n")
+			l = append(l, msg)
+			again += "From mox Thu Jan  1 00:00:00 2026\n" + strings.ReplaceAll(msg, "\nFrom ", "\n>From ") + "\n"
+		}
+	}
+	l, again := read(mbox)
+	tcompare(t, l, msgs)
+	l, _ = read([]byte(again))
+	tcompare(t, l, msgs)
+
+	// A long header line with flags, in pieces, and a folded one.
+	long := strings.Repeat("x", 2*maxImportLine)
+	l, _ = read([]byte("From x\nX-Keywords: " + long + "\nSubject: e\nStatus: R\n O\n\nbody\n\nFrom x\nSubject: f\n\n\n"))
+	tcompare(t, l, []string{"Subject: e\n\nbody\n", "Subject: f\n\n"})
+}
+
+// Labels leave room for the flags that need a letter in a maildir.
+func TestMaildirLabelsMax(t *testing.T) {
+	f := newMaildirFlags()
+	for i := range maildirLabelsMax + 1 {
+		if s := f.Label(fmt.Sprintf("label%d", i)); (s == "") != (i == maildirLabelsMax) {
+			t.Fatalf("label %d: got letter %q", i, s)
+		}
+	}
+	for i, flag := range []string{"$Forwarded", "$Junk", "$NotJunk", "$Phishing", "$MDNSent"} {
+		if s := f.Flag(flag); s != string(rune('a'+maildirLabelsMax+i)) {
+			t.Fatalf("flag %s: got letter %q", flag, s)
+		}
+	}
+}
+
+// The letters for flags and labels in the file names of a maildir export are in
+// ASCII order, also when a later message has a label that sorts before an earlier
+// one's.
+func TestMaildirFlagOrder(t *testing.T) {
+	acc := openTestAccount(t)
+	a := deliverTest(t, acc, "Archive", "Subject: a\n\nx\n")
+	b := deliverTest(t, acc, "Archive", "Subject: b\n\nx\n")
+	origA, origB := a, b
+	defer func() {
+		// The changes below don't match the mailbox counts.
+		tcheck(t, acc.DB.Update(ctxbg, &origA), "restore message")
+		tcheck(t, acc.DB.Update(ctxbg, &origB), "restore message")
+	}()
+	a.Keywords = []string{"zebra"}
+	a.Forwarded = true
+	b.Keywords = []string{"apple", "zebra"}
+	b.Flags = Flags{Seen: true, Answered: true, Flagged: true, Draft: true}
+	tcheck(t, acc.DB.Update(ctxbg, &a), "update message")
+	tcheck(t, acc.DB.Update(ctxbg, &b), "update message")
+
+	dir := t.TempDir()
+	err := ExportMessages(ctxbg, pkglog, acc.DB, acc.Dir, DirArchiver{dir}, true, "Archive", nil, false)
+	tcheck(t, err, "export maildir")
+	var flags []string
+	for _, sub := range []string{"new", "cur"} {
+		entries, err := os.ReadDir(filepath.Join(dir, "Archive", sub))
+		tcheck(t, err, "read maildir")
+		for _, e := range entries {
+			_, f, _ := strings.Cut(e.Name(), ":2,")
+			flags = append(flags, f)
+		}
+	}
+	// Letters: a for $Forwarded, b for zebra, c for apple.
+	tcompare(t, flags, []string{"ab", "DFRSbc"})
 }
 
 // A letter without line in dovecot-keywords isn't a keyword.

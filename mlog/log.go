@@ -104,7 +104,7 @@ var (
 	LevelPrint     = slog.LevelError + 8 // Printed regardless of configured log level.
 )
 
-// Levelstrings map log levels to human-readable names.
+// LevelStrings map log levels to human-readable names.
 var LevelStrings = map[slog.Level]string{
 	LevelTracedata: "tracedata",
 	LevelTraceauth: "traceauth",

@@ -7,6 +7,7 @@ import (
 	"crypto/elliptic"
 	cryptorand "crypto/rand"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,7 @@ import (
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
+	"github.com/dwlfrth/muxx/webapi"
 )
 
 var ctxbg = context.Background()
@@ -362,4 +364,67 @@ func TestClientConfigsPort(t *testing.T) {
 	if len(cc.Entries) != 1 || cc.Entries[0].Protocol != "IMAP" || cc.Entries[0].Port != 1143 {
 		t.Fatalf("got %v, expected imap at port 1143", cc.Entries)
 	}
+}
+
+// Removing an account drops what it has in the queue, but not if it is refused.
+func TestAccountRemoveQueue(t *testing.T) {
+	setup(t)
+	defer store.Switchboard()()
+
+	check := func(account string, exp int) {
+		t.Helper()
+		msgs, err := queue.List(ctxbg, queue.Filter{Account: account}, queue.Sort{})
+		tcheck(t, err, "list queue")
+		sups, err := queue.SuppressionList(ctxbg, account)
+		tcheck(t, err, "list suppressions")
+		rules, err := queue.HoldRuleList(ctxbg)
+		tcheck(t, err, "list hold rules")
+		rules = slices.DeleteFunc(rules, func(hr queue.HoldRule) bool { return hr.Account != account })
+		if len(msgs) != exp || len(sups) != exp || len(rules) != exp {
+			t.Fatalf("account %s has %d queued messages, %d suppressions and %d hold rules, expected %d", account, len(msgs), len(sups), len(rules), exp)
+		}
+	}
+
+	const msg = "Subject: test\r\n\r\ntest\r\n"
+	f, err := store.CreateMessageTemp(pkglog, "accountremove")
+	tcheck(t, err, "create message")
+	defer store.CloseRemoveTempFile(pkglog, f, "message")
+	_, err = f.Write([]byte(msg))
+	tcheck(t, err, "write message")
+	rcpt := xaddr(t, "x@remote.example").Path()
+	for _, account := range []string{"mjl", "two"} {
+		qm := queue.MakeMsg(xaddr(t, account+"@mox.example").Path(), rcpt, false, false, int64(len(msg)), "<"+account+"@localhost>", nil, nil, time.Now().Add(time.Hour), "test")
+		tcheck(t, queue.Add(ctxbg, pkglog, account, f, qm), "queue message")
+		// With an IP, which cannot be parsed as an address again.
+		suppressed := smtp.Path{Localpart: "x", IPDomain: dns.IPDomain{IP: net.ParseIP("192.0.2.1")}}
+		tcheck(t, queue.SuppressionAdd(ctxbg, suppressed, &webapi.Suppression{Account: account, Manual: true}), "add suppression")
+		_, err := queue.HoldRuleAdd(ctxbg, pkglog, queue.HoldRule{Account: account})
+		tcheck(t, err, "add hold rule")
+		tcheck(t, queue.DB.Insert(ctxbg, &queue.Hook{Account: account, URL: "http://localhost/", NextAttempt: time.Now().Add(time.Hour)}), "queue webhook")
+	}
+
+	ended := map[string]bool{}
+	for _, account := range []string{"mjl", "two"} {
+		defer store.LiveLoginAdd(account, time.Now(), true, 0, "", "", func() { ended[account] = true })()
+	}
+
+	if err := AccountRemove(ctxbg, "mjl"); !errors.Is(err, mox.ErrConfig) {
+		t.Fatalf("removing postmaster account: got error %v, expected ErrConfig", err)
+	}
+	check("mjl", 1)
+	tcheck(t, AccountRemove(ctxbg, "two"), "remove account")
+	check("two", 0)
+	if ended["mjl"] || !ended["two"] {
+		t.Fatalf("ended logins of accounts %v, expected only two", ended)
+	}
+	retired, err := queue.RetiredList(ctxbg, queue.RetiredFilter{Account: "two"}, queue.RetiredSort{})
+	tcheck(t, err, "list retired messages")
+	hooks, err := queue.HookList(ctxbg, queue.HookFilter{Account: "two"}, queue.HookSort{})
+	tcheck(t, err, "list webhooks")
+	hooksRetired, err := queue.HookRetiredList(ctxbg, queue.HookRetiredFilter{Account: "two"}, queue.HookRetiredSort{})
+	tcheck(t, err, "list retired webhooks")
+	if len(retired) != 0 || len(hooks) != 0 || len(hooksRetired) != 0 {
+		t.Fatalf("removed account still has %d retired messages, %d webhooks and %d retired webhooks", len(retired), len(hooks), len(hooksRetired))
+	}
+	check("mjl", 1)
 }

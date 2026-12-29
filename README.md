@@ -189,7 +189,10 @@ subcommands. You could also use your IMAP email client, add your muxx account,
 and copy or move messages from one account to the other.
 
 Similarly, see the export functionality on the accounts web page and the "muxx
-export maildir" and "muxx export mbox" subcommands to export email.
+export maildir" and "muxx export mbox" subcommands to export email. Labels are
+exported too. The few that cannot be, e.g. more than 21 per mailbox in a maildir,
+are listed in "errors.txt" in the export, or only in the log when downloading a
+single mbox file.
 
 Importing large mailboxes may require a lot of memory (a limitation of the
 current database). Splitting up mailboxes in smaller parts (e.g. 100k messages)

@@ -1574,6 +1574,7 @@
 		}, "click")));
 		return elem;
 	}, "addressList");
+	var haveDate = /* @__PURE__ */ __name((d) => d.getFullYear() > 1, "haveDate");
 	var loadMsgheaderView = /* @__PURE__ */ __name((msgheaderelem, mi, moreHeaders, refineKeyword, allAddrs) => {
 		const msgenv = mi.Envelope;
 		const received = mi.Message.Received;
@@ -1583,9 +1584,9 @@
 		dom._kids(
 			msgheaderelem,
 			// todo: make addresses clickable, start search (keep current mailbox if any)
-			dom.tr(dom.td("From:", msgHeaderFieldStyle), dom.td(style({ width: "100%" }), dom.div(css("msgFromReceivedSpread", { display: "flex", justifyContent: "space-between" }), dom.div(join((msgenv.From || []).map((a) => formatAddressValidated(a, mi.Message, !!msgenv.From && msgenv.From.length === 1)), () => ", ")), dom.div(attr.title("Received: " + received.toString() + ";\nDate header in message: " + (msgenv.Date ? msgenv.Date.toString() : "(missing/invalid)")), receivedlocal.toDateString() + " " + receivedlocal.toTimeString().split(" ")[0])))),
-			// Usually the same as the time received, shown above. A year before 2 is a missing header.
-			!msgenv.Date || msgenv.Date.getFullYear() < 2 || Math.abs(msgenv.Date.getTime() - received.getTime()) <= 24 * 3600 * 1e3 ? [] : dom.tr(dom.td("Date:", msgHeaderFieldStyle), dom.td(msgenv.Date.toDateString() + " " + msgenv.Date.toTimeString().split(" ")[0] + " ", dom.span(css("msgDateDiffers", { backgroundColor: styles.warningBackgroundColor, padding: "0 .15em" }), "Differs from time received", attr.title("The sender chooses the date in the message. The time at the top right is when the message was received.")))),
+			dom.tr(dom.td("From:", msgHeaderFieldStyle), dom.td(style({ width: "100%" }), dom.div(css("msgFromReceivedSpread", { display: "flex", justifyContent: "space-between" }), dom.div(join((msgenv.From || []).map((a) => formatAddressValidated(a, mi.Message, !!msgenv.From && msgenv.From.length === 1)), () => ", ")), dom.div(attr.title("Received: " + received.toString() + ";\nDate header in message: " + (haveDate(msgenv.Date) ? msgenv.Date.toString() : "(missing/invalid)")), receivedlocal.toDateString() + " " + receivedlocal.toTimeString().split(" ")[0])))),
+			// Usually the same as the time received, shown above.
+			!haveDate(msgenv.Date) || Math.abs(msgenv.Date.getTime() - received.getTime()) <= 24 * 3600 * 1e3 ? [] : dom.tr(dom.td("Date:", msgHeaderFieldStyle), dom.td(msgenv.Date.toDateString() + " " + msgenv.Date.toTimeString().split(" ")[0] + " ", dom.span(css("msgDateDiffers", { backgroundColor: styles.warningBackgroundColor, padding: "0 .15em" }), "Differs from time received", attr.title("The sender chooses the date in the message. The time at the top right is when the message was received.")))),
 			(msgenv.ReplyTo || []).length === 0 ? [] : dom.tr(dom.td("Reply-To:", msgHeaderFieldStyle), dom.td(join((msgenv.ReplyTo || []).map((a) => formatAddressElem(a)), () => ", "))),
 			dom.tr(dom.td("To:", msgHeaderFieldStyle), dom.td(addressList(allAddrs, msgenv.To || []))),
 			(msgenv.CC || []).length === 0 ? [] : dom.tr(dom.td("Cc:", msgHeaderFieldStyle), dom.td(addressList(allAddrs, msgenv.CC || []))),
@@ -3233,6 +3234,20 @@
 		}, "click"))));
 	}, "moveAskRuleset");
 	var isSpecialUse = /* @__PURE__ */ __name((mb) => mb.Archive || mb.Draft || mb.Junk || mb.Sent || mb.Trash, "isSpecialUse");
+	var threadCollapseSaving = /* @__PURE__ */ new Map();
+	var threadCollapseLast = Promise.resolve();
+	var saveThreadCollapse = /* @__PURE__ */ __name(async (action, mivs, collapse) => {
+		const saving = { collapse };
+		const threadIDs = mivs.map((miv) => miv.messageitem.Message.ThreadID);
+		threadIDs.forEach((id) => threadCollapseSaving.set(id, saving));
+		try {
+			threadCollapseLast = threadCollapseLast.catch(() => {
+			}).then(() => client.ThreadCollapse(mivs.map((miv) => miv.messageitem.Message.ID), collapse));
+			await withStatus(action, threadCollapseLast);
+		} finally {
+			threadIDs.filter((id) => threadCollapseSaving.get(id) === saving).forEach((id) => threadCollapseSaving.delete(id));
+		}
+	}, "saveThreadCollapse");
 	var newMsgitemView = /* @__PURE__ */ __name((mi, msglistView, otherMailbox, listMailboxes, receivedTime, initialCollapsed) => {
 		let ageTimer = 0;
 		const identityTag = /* @__PURE__ */ __name((s, title) => dom.span(css("msgItemIdentity", { padding: "0 .15em", marginLeft: ".15em", borderRadius: ".15em", fontWeight: "normal", fontSize: ".9em", whiteSpace: "nowrap", backgroundColor: styles.backgroundColorMilder, color: styles.color, border: "1px solid", borderColor: styles.colorMilder }), s, attr.title(title)), "identityTag");
@@ -3473,7 +3488,7 @@
 				settings.threading !== ThreadMode.ThreadOff && !msgitemView.parent && msgitemView.kids.length > 0 ? /* @__PURE__ */ __name(function dblclick(e) {
 					e.stopPropagation();
 					if (settings.threading === ThreadMode.ThreadOn) {
-						withStatus("Saving thread expand/collapse", client.ThreadCollapse([msgitemView.messageitem.Message.ID], !msgitemView.collapsed));
+						saveThreadCollapse("Saving thread expand/collapse", [msgitemView], !msgitemView.collapsed);
 					}
 					if (msgitemView.collapsed) {
 						msglistView.threadExpand(msgitemView);
@@ -3488,13 +3503,13 @@
 				dom.div(msgItemCellStyle, dom._class("msgItemFlags"), dom.div(css("msgItemFlagsSpread", { display: "flex", justifyContent: "space-between" }), dom.div(flagList(msgitemView)), !msgitemView.parent && msgitemView.kids.length > 0 && msgitemView.collapsed ? dom.clickbutton("" + (1 + msgitemView.descendants().length), attr.tabindex("-1"), attr.title("Expand thread."), attr.arialabel("Expand thread."), /* @__PURE__ */ __name(function click(e) {
 					e.stopPropagation();
 					if (settings.threading === ThreadMode.ThreadOn) {
-						withStatus("Saving thread expanded", client.ThreadCollapse([msgitemView.messageitem.Message.ID], false));
+						saveThreadCollapse("Saving thread expanded", [msgitemView], false);
 					}
 					msglistView.threadExpand(msgitemView);
 				}, "click")) : [], !msgitemView.parent && msgitemView.kids.length > 0 && !msgitemView.collapsed ? dom.clickbutton("-", style({ width: "1em" }), attr.tabindex("-1"), attr.title("Collapse thread."), attr.arialabel("Collapse thread."), /* @__PURE__ */ __name(function click(e) {
 					e.stopPropagation();
 					if (settings.threading === ThreadMode.ThreadOn) {
-						withStatus("Saving thread expanded", client.ThreadCollapse([msgitemView.messageitem.Message.ID], true));
+						saveThreadCollapse("Saving thread expanded", [msgitemView], true);
 					}
 					msglistView.threadCollapse(msgitemView);
 					msglistView.viewportEnsureMessages();
@@ -3655,10 +3670,10 @@
 					body += "\n\n" + sig;
 				} else {
 					let onWroteLine = "";
-					if (mi.Envelope.Date && mi.Envelope.From && mi.Envelope.From.length === 1) {
+					if (mi.Envelope.From && mi.Envelope.From.length === 1) {
 						const from = mi.Envelope.From[0];
 						const name = from.Name || formatEmail(from);
-						const dt = mi.Envelope.Date.getFullYear() === 1 ? m.Received : mi.Envelope.Date;
+						const dt = haveDate(mi.Envelope.Date) ? mi.Envelope.Date : m.Received;
 						const datetime = dt.toLocaleDateString(void 0, { weekday: "short", year: "numeric", month: "short", day: "numeric" }) + " at " + dt.toLocaleTimeString();
 						onWroteLine = "On " + datetime + ", " + name + " wrote:\n";
 					}
@@ -4276,7 +4291,7 @@
 			updateState(oldstate);
 			if (settings.threading === ThreadMode.ThreadOn) {
 				const action = collapse ? "Collapsing" : "Expanding";
-				await withStatus(action, client.ThreadCollapse(rootmivs.map((miv) => miv.messageitem.Message.ID), collapse));
+				await saveThreadCollapse(action, rootmivs, collapse);
 			}
 		}, "cmdCollapseExpand");
 		const cmdCollapse = /* @__PURE__ */ __name(async () => cmdCollapseExpand(true), "cmdCollapse");
@@ -5045,7 +5060,10 @@
 					}
 					if (miv) {
 						miv.messageitem.Message.ThreadMuted = muted;
-						miv.messageitem.Message.ThreadCollapsed = collapsed;
+						const saving = threadCollapseSaving.get(miv.messageitem.Message.ThreadID);
+						if (!saving || saving.collapse === collapsed) {
+							miv.messageitem.Message.ThreadCollapsed = collapsed;
+						}
 						const mivthr = miv.threadRoot();
 						if (mivthr.collapsed) {
 							mivthr.render();

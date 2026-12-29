@@ -76,6 +76,16 @@ await test('reply after reply all', async () => {
 	await closeCompose()
 })
 
+await test('reply to message without date', async () => {
+	await open('to several') // Without Date header.
+	equal(all('.msgmeta [title]').some(e => e.title.includes('Date header in message: (missing/invalid)')), true)
+	await click('Reply')
+	await until('compose', () => field('To'))
+	const quote = doc().querySelector('.composePopup textarea').value
+	equal([quote, quote.includes(', ' + new Date().getFullYear() + ' at ')], [quote, true])
+	await closeCompose()
+})
+
 await test('warnings about sender and recipients', async () => {
 	for (const s of ['other case', 'by alias']) {
 		await open(s)
@@ -128,7 +138,9 @@ await test('unsubscribe', async () => {
 })
 
 await test('threads', async () => {
-	const subjects = () => items().map(e => text(e.querySelector('.msgItemSubjectText'))).filter(s => /\bt[0-9]$/.test(s))
+	const subject = e => text(e.querySelector('.msgItemSubjectText'))
+	const inThread = () => items().filter(e => /\bt[0-9]$/.test(subject(e)))
+	const subjects = () => inThread().map(subject)
 	await item('thread')
 	equal(subjects(), ['thread t1', '↳ t2'])
 	await call('reply3')
@@ -153,19 +165,40 @@ await test('threads', async () => {
 	key('C')
 	await until('expanded', () => subjects().length === 3)
 
+	// Expanding stays, also when the change for collapsing just before arrives late: the
+	// request to expand is held until after it.
+	const send = win().XMLHttpRequest.prototype.send
+	let collapsing, release
+	win().XMLHttpRequest.prototype.send = function(...args) {
+		const m = /^{"params":\[\[[0-9]+\],(true|false)\]}$/.exec(args[0]) // Of ThreadCollapse.
+		collapsing = collapsing || m && m[1] === 'true'
+		if (collapsing && m && m[1] === 'false') {
+			release = () => send.apply(this, args)
+		} else {
+			send.apply(this, args)
+		}
+	}
+	key('C')
+	key('C')
+	await until('request to expand', () => release)
+	win().XMLHttpRequest.prototype.send = send
+	await sleep(300)
+	const modes = all('select').find(e => e.getAttribute('aria-label') === 'Thread modes.')
+	enter(modes, 'unread')
+	enter(modes, 'on')
+	equal(subjects().length, 3)
+	release()
+
 	// A thread moved away is no longer shown, until a new message comes in.
 	find('thread t1').click()
 	key('S')
 	await sleep(50)
-	const unread = () => Number(text(all('b.silenttitle')[0])) // Of Inbox.
-	const nunread = unread()
 	key('m')
-	await until('marked read', () => unread() < nunread)
-	const select = all('select').find(e => e.getAttribute('aria-label') === 'Thread modes.')
-	enter(select, 'unread')
+	await until('marked read', () => inThread().every(e => win().getComputedStyle(e).fontWeight < 700))
+	enter(modes, 'unread')
 	// All messages are read, so the thread is collapsed.
 	await until('read thread collapsed', () => subjects().length === 1)
-	enter(select, 'on')
+	enter(modes, 'on')
 	await until('expanded again', () => subjects().length === 3)
 	find('thread t1').click()
 	key('S')

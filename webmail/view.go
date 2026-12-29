@@ -36,6 +36,7 @@ import (
 // Request is a request to an SSE connection to send messages, either for a new
 // view, to continue with an existing view, or to a cancel an ongoing request.
 type Request struct {
+	// Increasing for each request of a connection: older ones that arrive late are ignored.
 	ID int64
 
 	SSEID int64 // SSE connection.
@@ -1116,6 +1117,11 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 			reqctxcancel = nil
 
 		case req := <-sse.Request:
+			// Requests sent shortly after each other can arrive in another order. The client
+			// only waits for the results of its last one.
+			if req.ID < v.Request.ID {
+				continue
+			}
 			if reqctx != nil {
 				cancelDrain()
 			}

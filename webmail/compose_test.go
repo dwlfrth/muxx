@@ -163,6 +163,31 @@ func TestViewChangesRequest(t *testing.T) {
 	tadded(evr, 1)
 }
 
+// TestRequestOrder checks that a request that arrives after a newer one does not
+// replace it: the client ignores its results, and showed an empty list.
+func TestRequestOrder(t *testing.T) {
+	api, ctx, acc := tstart(t)
+	traw(t, acc, "Inbox", "From: <a@other.example>\nSubject: test\n\nhi\n")
+	start, evr := tevents(t, api, ctx, Request{ID: 1, ViewID: 1, Page: Page{Count: 10}})
+	tviewIDs(t, evr)
+	request := func(id int64) {
+		api.Request(ctx, Request{ID: id, SSEID: start.SSEID, ViewID: id, Page: Page{Count: 10}})
+	}
+	check := func(id int64) {
+		t.Helper()
+		var vm EventViewMsgs
+		evr.Get("viewMsgs", &vm)
+		tcompare(t, vm.RequestID, id)
+		tcompare(t, len(vm.MessageItems), 1)
+	}
+	request(3)
+	check(3)
+	request(2)
+	time.Sleep(100 * time.Millisecond) // Results of 2 would be sent now.
+	request(4)
+	check(4)
+}
+
 // TestRequestEnded checks that a request for a stream that ended does not wait
 // without end.
 func TestRequestEnded(t *testing.T) {

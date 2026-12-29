@@ -1528,7 +1528,7 @@
 		},
 		{
 			"Name": "TLSRPTResultsDomain",
-			"Docs": "TLSRPTResultsPolicyDomain returns the TLS results for a domain.",
+			"Docs": "TLSRPTResultsDomain returns the TLS results for a domain.",
 			"Params": [
 				{
 					"Name": "isRcptDom",
@@ -3598,7 +3598,7 @@
 		},
 		{
 			"Name": "TLSRPTDateRange",
-			"Docs": "note: with TLSRPT prefix to prevent clash in sherpadoc types.",
+			"Docs": "TLSRPTDateRange has the TLSRPT prefix to prevent clash in sherpadoc types.",
 			"Fields": [
 				{
 					"Name": "Start",

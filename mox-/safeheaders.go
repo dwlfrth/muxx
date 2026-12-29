@@ -4,7 +4,7 @@ import (
 	"net/http"
 )
 
-// Set some http headers that should prevent potential abuse. Better safe than sorry.
+// SafeHeaders sets some http headers that should prevent potential abuse. Better safe than sorry.
 func SafeHeaders(fn http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()

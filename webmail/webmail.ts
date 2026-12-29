@@ -82,7 +82,7 @@ Enable consistency checking in UI updates:
 */
 
 import {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productHeaders, oidcCSRFTokenTake, loginForm, popupStyled, localStorageGet, localStorageRemove, errmsg} from '../lib'
-import {css, ensureCSS, styles, styleClasses, equalAddress, formatAddress, formatAddressElem, formatAddressShort, formatEmail, loadMsgheaderView, isImage, renderText, formatDomain, join} from './lib'
+import {css, ensureCSS, styles, styleClasses, equalAddress, formatAddress, formatAddressElem, formatAddressShort, formatEmail, haveDate, loadMsgheaderView, isImage, renderText, formatDomain, join} from './lib'
 import * as api from './api'
 import * as icons from './icons'
 
@@ -2420,6 +2420,22 @@ interface MsgitemView {
 	render: () => void
 }
 
+// Collapse or expand of threads being saved, by thread ID: until it is, changes from
+// the server can still be about an earlier one.
+const threadCollapseSaving = new Map<number, {collapse: boolean}>()
+let threadCollapseLast: Promise<void> = Promise.resolve() // Saved one by one, requests can arrive in another order.
+const saveThreadCollapse = async (action: string, mivs: MsgitemView[], collapse: boolean) => {
+	const saving = {collapse}
+	const threadIDs = mivs.map(miv => miv.messageitem.Message.ThreadID)
+	threadIDs.forEach(id => threadCollapseSaving.set(id, saving))
+	try {
+		threadCollapseLast = threadCollapseLast.catch(() => {}).then(() => client.ThreadCollapse(mivs.map(miv => miv.messageitem.Message.ID), collapse))
+		await withStatus(action, threadCollapseLast)
+	} finally {
+		threadIDs.filter(id => threadCollapseSaving.get(id) === saving).forEach(id => threadCollapseSaving.delete(id))
+	}
+}
+
 // Make new MsgitemView, to be added to the list.
 const newMsgitemView = (mi: api.MessageItem, msglistView: MsglistView, otherMailbox: otherMailbox, listMailboxes: listMailboxes, receivedTime: number, initialCollapsed: boolean): MsgitemView => {
 	// note: mi may be replaced.
@@ -2733,7 +2749,7 @@ const newMsgitemView = (mi: api.MessageItem, msglistView: MsglistView, otherMail
 					e.stopPropagation() // Prevent selection.
 					if (settings.threading === api.ThreadMode.ThreadOn) {
 						// No await, we don't wait for the result.
-						withStatus('Saving thread expand/collapse', client.ThreadCollapse([msgitemView.messageitem.Message.ID], !msgitemView.collapsed))
+						saveThreadCollapse('Saving thread expand/collapse', [msgitemView], !msgitemView.collapsed)
 					}
 					if (msgitemView.collapsed) {
 						msglistView.threadExpand(msgitemView)
@@ -2753,7 +2769,7 @@ const newMsgitemView = (mi: api.MessageItem, msglistView: MsglistView, otherMail
 						dom.clickbutton('' + (1+msgitemView.descendants().length), attr.tabindex('-1'), attr.title('Expand thread.'), attr.arialabel('Expand thread.'), function click(e: MouseEvent) {
 							e.stopPropagation() // Prevent selection.
 							if (settings.threading === api.ThreadMode.ThreadOn) {
-								withStatus('Saving thread expanded', client.ThreadCollapse([msgitemView.messageitem.Message.ID], false))
+								saveThreadCollapse('Saving thread expanded', [msgitemView], false)
 							}
 							msglistView.threadExpand(msgitemView)
 						}) : [],
@@ -2761,7 +2777,7 @@ const newMsgitemView = (mi: api.MessageItem, msglistView: MsglistView, otherMail
 						dom.clickbutton('-', style({width: '1em'}), attr.tabindex('-1'), attr.title('Collapse thread.'), attr.arialabel('Collapse thread.'), function click(e: MouseEvent) {
 							e.stopPropagation() // Prevent selection.
 							if (settings.threading === api.ThreadMode.ThreadOn) {
-								withStatus('Saving thread expanded', client.ThreadCollapse([msgitemView.messageitem.Message.ID], true))
+								saveThreadCollapse('Saving thread expanded', [msgitemView], true)
 							}
 							msglistView.threadCollapse(msgitemView)
 							msglistView.viewportEnsureMessages()
@@ -2985,11 +3001,10 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 				body += '\n\n' + sig
 			} else {
 				let onWroteLine = ''
-				if (mi.Envelope.Date && mi.Envelope.From && mi.Envelope.From.length === 1) {
+				if (mi.Envelope.From && mi.Envelope.From.length === 1) {
 					const from = mi.Envelope.From[0]
 					const name = from.Name || formatEmail(from)
-					// If message did not have Date header, we'll get the Go zero value, with year 1. Use time received instead in that case.
-					const dt = mi.Envelope.Date.getFullYear() === 1 ?  m.Received : mi.Envelope.Date
+					const dt = haveDate(mi.Envelope.Date) ? mi.Envelope.Date : m.Received
 					const datetime = dt.toLocaleDateString(undefined, {weekday: "short", year: "numeric", month: "short", day: "numeric"}) + ' at ' + dt.toLocaleTimeString()
 					onWroteLine = 'On ' + datetime + ', ' + name + ' wrote:\n'
 				}
@@ -3913,7 +3928,7 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 		updateState(oldstate)
 		if (settings.threading === api.ThreadMode.ThreadOn) {
 			const action = collapse ? 'Collapsing' : 'Expanding'
-			await withStatus(action, client.ThreadCollapse(rootmivs.map(miv => miv.messageitem.Message.ID), collapse))
+			await saveThreadCollapse(action, rootmivs, collapse)
 		}
 	}
 	const cmdCollapse = async () => cmdCollapseExpand(true)
@@ -4852,7 +4867,10 @@ const newMsglistView = (msgElem: HTMLElement, activeMailbox: () => api.Mailbox |
 				}
 				if (miv) {
 					miv.messageitem.Message.ThreadMuted = muted
-					miv.messageitem.Message.ThreadCollapsed = collapsed
+					const saving = threadCollapseSaving.get(miv.messageitem.Message.ThreadID)
+					if (!saving || saving.collapse === collapsed) {
+						miv.messageitem.Message.ThreadCollapsed = collapsed
+					}
 					const mivthr = miv.threadRoot()
 					if (mivthr.collapsed) {
 						mivthr.render()

@@ -1,9 +1,12 @@
 package mox
 
 import (
+	"context"
 	"crypto"
 	"fmt"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/mjl-/autocert"
 
@@ -22,7 +25,7 @@ func TestAllowACMEHostsExternalMX(t *testing.T) {
 	getPrivateKey := func(host string, keyType autocert.KeyType) (crypto.Signer, error) {
 		return nil, fmt.Errorf("not used")
 	}
-	m, err := autotls.Load(log, "test", t.TempDir(), "mox@localhost", "https://localhost/", "", nil, getPrivateKey, true, shutdown)
+	m, err := autotls.Load(log, "test", t.TempDir(), "mox@localhost", "https://localhost/", 0, "", nil, getPrivateKey, true, shutdown)
 	if err != nil {
 		t.Fatalf("load acme manager: %v", err)
 	}
@@ -54,5 +57,33 @@ func TestAllowACMEHostsExternalMX(t *testing.T) {
 	}
 	if hosts["autoconfig.externalmx.example"] {
 		t.Fatalf("got autoconfig host for external MX domain: %v", hosts)
+	}
+}
+
+// The configured time to renew a certificate before it expires reaches the ACME
+// manager: the option was documented, but not used.
+func TestACMERenewBefore(t *testing.T) {
+	var conf Config
+	conf.Static.LogLevel = "info"
+	conf.Static.DataDir = t.TempDir()
+	conf.Static.ACME = map[string]config.ACME{
+		"test": {DirectoryURL: "https://localhost/", ContactEmail: "mox@localhost", RenewBefore: 240 * time.Hour},
+	}
+	origShutdown := Shutdown
+	var cancel func()
+	Shutdown, cancel = context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		Shutdown = origShutdown
+	}()
+
+	// The config is not complete, only the ACME manager matters here.
+	PrepareStaticConfig(mlog.New("mox", nil), filepath.Join(t.TempDir(), "muxx.conf"), &conf, false, false)
+	m := conf.Static.ACME["test"].Manager
+	if m == nil {
+		t.Fatalf("no acme manager")
+	}
+	if got := m.Manager.RenewBefore; got != 240*time.Hour {
+		t.Fatalf("got RenewBefore %v, expected 240h", got)
 	}
 }

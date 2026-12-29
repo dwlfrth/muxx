@@ -114,9 +114,9 @@ func (ss numSet) xcontainsKnownUID(uid store.UID, searchResult []store.UID, xhig
 // matches, not for each of possibly thousands of ranges with the same messages.
 // If there are no messages in the mailbox, xlastUID must return zero and the
 // returned numSet will include 0.
-func (s numSet) xinterpretStar(xlastUID func() store.UID) numSet {
-	l := make([][2]uint32, len(s.ranges))
-	for i, r := range s.ranges {
+func (ss numSet) xinterpretStar(xlastUID func() store.UID) numSet {
+	l := make([][2]uint32, len(ss.ranges))
+	for i, r := range ss.ranges {
 		first := r.first.number
 		if r.first.star {
 			first = uint32(xlastUID())
@@ -224,12 +224,12 @@ func (ss numSet) String() string {
 }
 
 // whether numSet only has numbers (no star/search), and is strictly increasing.
-func (s *numSet) isBasicIncreasing() bool {
-	if s.searchResult {
+func (ss *numSet) isBasicIncreasing() bool {
+	if ss.searchResult {
 		return false
 	}
 	var last uint32
-	for _, r := range s.ranges {
+	for _, r := range ss.ranges {
 		if r.first.star || r.first.number <= last || r.last != nil && (r.last.star || r.last.number < r.first.number) {
 			return false
 		}
@@ -248,8 +248,8 @@ type numIter struct {
 }
 
 // newIter must only be called on a numSet that is basic (no star/search) and ascending.
-func (s numSet) newIter() *numIter {
-	return &numIter{s: s}
+func (ss numSet) newIter() *numIter {
+	return &numIter{s: ss}
 }
 
 func (i *numIter) Next() (uint32, bool) {

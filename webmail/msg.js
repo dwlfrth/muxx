@@ -831,6 +831,7 @@
 		}, "click")));
 		return elem;
 	}, "addressList");
+	var haveDate = /* @__PURE__ */ __name((d) => d.getFullYear() > 1, "haveDate");
 	var loadMsgheaderView = /* @__PURE__ */ __name((msgheaderelem, mi, moreHeaders, refineKeyword, allAddrs) => {
 		const msgenv = mi.Envelope;
 		const received = mi.Message.Received;
@@ -840,9 +841,9 @@
 		dom._kids(
 			msgheaderelem,
 			// todo: make addresses clickable, start search (keep current mailbox if any)
-			dom.tr(dom.td("From:", msgHeaderFieldStyle), dom.td(style({ width: "100%" }), dom.div(css("msgFromReceivedSpread", { display: "flex", justifyContent: "space-between" }), dom.div(join((msgenv.From || []).map((a) => formatAddressValidated(a, mi.Message, !!msgenv.From && msgenv.From.length === 1)), () => ", ")), dom.div(attr.title("Received: " + received.toString() + ";\nDate header in message: " + (msgenv.Date ? msgenv.Date.toString() : "(missing/invalid)")), receivedlocal.toDateString() + " " + receivedlocal.toTimeString().split(" ")[0])))),
-			// Usually the same as the time received, shown above. A year before 2 is a missing header.
-			!msgenv.Date || msgenv.Date.getFullYear() < 2 || Math.abs(msgenv.Date.getTime() - received.getTime()) <= 24 * 3600 * 1e3 ? [] : dom.tr(dom.td("Date:", msgHeaderFieldStyle), dom.td(msgenv.Date.toDateString() + " " + msgenv.Date.toTimeString().split(" ")[0] + " ", dom.span(css("msgDateDiffers", { backgroundColor: styles.warningBackgroundColor, padding: "0 .15em" }), "Differs from time received", attr.title("The sender chooses the date in the message. The time at the top right is when the message was received.")))),
+			dom.tr(dom.td("From:", msgHeaderFieldStyle), dom.td(style({ width: "100%" }), dom.div(css("msgFromReceivedSpread", { display: "flex", justifyContent: "space-between" }), dom.div(join((msgenv.From || []).map((a) => formatAddressValidated(a, mi.Message, !!msgenv.From && msgenv.From.length === 1)), () => ", ")), dom.div(attr.title("Received: " + received.toString() + ";\nDate header in message: " + (haveDate(msgenv.Date) ? msgenv.Date.toString() : "(missing/invalid)")), receivedlocal.toDateString() + " " + receivedlocal.toTimeString().split(" ")[0])))),
+			// Usually the same as the time received, shown above.
+			!haveDate(msgenv.Date) || Math.abs(msgenv.Date.getTime() - received.getTime()) <= 24 * 3600 * 1e3 ? [] : dom.tr(dom.td("Date:", msgHeaderFieldStyle), dom.td(msgenv.Date.toDateString() + " " + msgenv.Date.toTimeString().split(" ")[0] + " ", dom.span(css("msgDateDiffers", { backgroundColor: styles.warningBackgroundColor, padding: "0 .15em" }), "Differs from time received", attr.title("The sender chooses the date in the message. The time at the top right is when the message was received.")))),
 			(msgenv.ReplyTo || []).length === 0 ? [] : dom.tr(dom.td("Reply-To:", msgHeaderFieldStyle), dom.td(join((msgenv.ReplyTo || []).map((a) => formatAddressElem(a)), () => ", "))),
 			dom.tr(dom.td("To:", msgHeaderFieldStyle), dom.td(addressList(allAddrs, msgenv.To || []))),
 			(msgenv.CC || []).length === 0 ? [] : dom.tr(dom.td("Cc:", msgHeaderFieldStyle), dom.td(addressList(allAddrs, msgenv.CC || []))),

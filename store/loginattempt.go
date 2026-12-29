@@ -337,8 +337,14 @@ func LoginAttemptCleanup(ctx context.Context) error {
 func loginAttemptRemoveAccount(tx *bstore.Tx, accountName string) error {
 	q := bstore.QueryTx[LoginAttempt](tx)
 	q.FilterNonzero(LoginAttempt{AccountName: accountName})
-	_, err := q.Delete()
-	return err
+	if _, err := q.Delete(); err != nil {
+		return err
+	}
+	// Or a new account with this name starts with the old count.
+	if err := tx.Delete(&LoginAttemptState{AccountName: accountName}); err != nil && err != bstore.ErrAbsent {
+		return err
+	}
+	return nil
 }
 
 // LoginAttemptList returns LoginAttempt records for the accountName. If

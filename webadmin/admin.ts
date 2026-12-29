@@ -990,7 +990,7 @@ const account = async (name: string) => {
 		dom.br(),
 		dom.clickbutton('Remove account', async function click(e: MouseEvent) {
 			e.preventDefault()
-			if (!window.confirm('Are you sure you want to remove this account? All account data, including messages will be removed.')) {
+			if (!window.confirm('Are you sure you want to remove this account? All account data, including messages will be removed. Its messages in the queue are dropped.')) {
 				return
 			}
 			await check(e.target! as HTMLButtonElement, client.AccountRemove(name))

@@ -63,7 +63,7 @@ import (
 // These errors signal the connection must be closed.
 var errIO = errors.New("io error")
 
-// If set, regular delivery/submit is sidestepped, email is accepted and
+// Localserve set means regular delivery/submit is sidestepped, email is accepted and
 // delivered to the account named mox.
 var Localserve bool
 

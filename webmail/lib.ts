@@ -445,6 +445,10 @@ const addressList = (allAddrs: boolean, l: api.MessageAddress[]) => {
 	return elem
 }
 
+// haveDate returns whether a message has a valid Date header. Without, we get the Go
+// zero time: the start of year 1 in UTC, still the year before in timezones west of it.
+export const haveDate = (d: Date): boolean => d.getFullYear() > 1
+
 // loadMsgheaderView loads the common message headers into msgheaderelem.
 // if refineKeyword is set, labels are shown and a click causes a call to
 // refineKeyword.
@@ -464,14 +468,14 @@ export const loadMsgheaderView = (msgheaderelem: HTMLTableSectionElement, mi: ap
 				dom.div(css('msgFromReceivedSpread', {display: 'flex', justifyContent: 'space-between'}),
 					dom.div(join((msgenv.From || []).map(a => formatAddressValidated(a, mi.Message, !!msgenv.From && msgenv.From.length === 1)), () => ', ')),
 					dom.div(
-						attr.title('Received: ' + received.toString() + ';\nDate header in message: ' + (msgenv.Date ? msgenv.Date.toString() : '(missing/invalid)')),
+						attr.title('Received: ' + received.toString() + ';\nDate header in message: ' + (haveDate(msgenv.Date) ? msgenv.Date.toString() : '(missing/invalid)')),
 						receivedlocal.toDateString() + ' ' + receivedlocal.toTimeString().split(' ')[0],
 					),
 				)
 			),
 		),
-		// Usually the same as the time received, shown above. A year before 2 is a missing header.
-		!msgenv.Date || msgenv.Date.getFullYear() < 2 || Math.abs(msgenv.Date.getTime() - received.getTime()) <= 24*3600*1000 ? [] : dom.tr(
+		// Usually the same as the time received, shown above.
+		!haveDate(msgenv.Date) || Math.abs(msgenv.Date.getTime() - received.getTime()) <= 24*3600*1000 ? [] : dom.tr(
 			dom.td('Date:', msgHeaderFieldStyle),
 			dom.td(
 				msgenv.Date.toDateString() + ' ' + msgenv.Date.toTimeString().split(' ')[0] + ' ',

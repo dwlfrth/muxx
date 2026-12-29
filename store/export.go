@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,7 +101,7 @@ func (a DirArchiver) Close() error {
 	return nil
 }
 
-// MboxArchive fakes being an archiver to which a single mbox file can be written.
+// MboxArchiver fakes being an archiver to which a single mbox file can be written.
 // It returns an error when a second file is added. It returns its writer for the
 // first file to be written, leaving parameters unused.
 type MboxArchiver struct {
@@ -128,7 +129,7 @@ func (a *MboxArchiver) Close() error {
 // If both are empty, all mailboxes and all messages are exported. mailboxOpt
 // and messageIDsOpt cannot both be non-empty.
 //
-// Some errors are not fatal and result in skipped messages. In that happens, a
+// Some errors are not fatal and result in skipped messages or labels. If that happens, a
 // file "errors.txt" is added to the archive describing the errors. The goal is to
 // let users export (hopefully) most messages even in the face of errors.
 func ExportMessages(ctx context.Context, log mlog.Log, db *bstore.DB, accountDir string, archiver Archiver, maildir bool, mailboxOpt string, messageIDsOpt []int64, recursive bool) error {
@@ -263,12 +264,16 @@ func exportMailbox(log mlog.Log, tx *bstore.Tx, accountDir string, mailboxID int
 
 // For dovecot-keyword-style flags not in standard maildir.
 type maildirFlags struct {
-	Map  map[string]int
-	List []string
+	Map    map[string]int
+	List   []string
+	labels int // Number of labels in List.
 }
 
+// Labels a maildir has room for: 26 letters, less the well-known flags below.
+const maildirLabelsMax = 26 - 5
+
 func newMaildirFlags() *maildirFlags {
-	return &maildirFlags{map[string]int{}, nil}
+	return &maildirFlags{Map: map[string]int{}}
 }
 
 func (f *maildirFlags) Flag(flag string) string {
@@ -283,6 +288,17 @@ func (f *maildirFlags) Flag(flag string) string {
 		f.List = append(f.List, flag)
 	}
 	return string(rune('a' + i))
+}
+
+// Label is like Flag, for a label of the user. It leaves room for the well-known flags.
+func (f *maildirFlags) Label(label string) string {
+	if _, ok := f.Map[label]; !ok {
+		if f.labels >= maildirLabelsMax {
+			return ""
+		}
+		f.labels++
+	}
+	return f.Flag(label)
 }
 
 func (f *maildirFlags) Empty() bool {
@@ -300,6 +316,30 @@ type mailboxExport struct {
 	mboxtmp      *os.File
 	mboxwriter   *bufio.Writer
 	errors       string
+	labelsLost   map[string]bool // Labels that could not be exported, in errors.
+}
+
+// labelLost adds an error for a label that cannot be exported, once.
+func (e *mailboxExport) labelLost(label, reason string) {
+	if !e.labelsLost[label] {
+		e.labelsLost[label] = true
+		e.errors += fmt.Sprintf("label %q in mailbox %q: %s (messages exported without this label)\n", label, e.mailboxName, reason)
+	}
+}
+
+// labels returns the labels of m to export: not those the import reads as a flag,
+// e.g. "junk".
+func (e *mailboxExport) labels(m Message) (l []string) {
+	for _, kw := range m.Keywords {
+		imported := map[string]bool{}
+		ImportKeyword(&Flags{}, imported, kw)
+		if imported[kw] {
+			l = append(l, kw)
+		} else {
+			e.labelLost(kw, "it would be imported as a flag instead of a label")
+		}
+	}
+	return l
 }
 
 func (e *mailboxExport) Cleanup() {
@@ -316,6 +356,7 @@ func newMailboxExport(log mlog.Log, mailboxName, accountDir string, archiver Arc
 		archiver:    archiver,
 		start:       start,
 		maildir:     maildir,
+		labelsLost:  map[string]bool{},
 	}
 	if maildir {
 		// Create the directories that show this is a maildir.
@@ -410,6 +451,19 @@ func (e *mailboxExport) ExportMessage(m Message) error {
 		if m.Flags.MDNSent {
 			name += e.maildirFlags.Flag("$MDNSent")
 		}
+		for _, kw := range e.labels(m) {
+			s := e.maildirFlags.Label(kw)
+			if s == "" {
+				e.labelLost(kw, fmt.Sprintf("a maildir has room for %d labels", maildirLabelsMax))
+			}
+			name += s
+		}
+		// Flags must be in ASCII order, and labels get their letter in the order they
+		// first occur. See https://cr.yp.to/proto/maildir.html.
+		base, letters, _ := strings.Cut(name, ":2,")
+		l := []byte(letters)
+		slices.Sort(l)
+		name = base + ":2," + string(l)
 
 		p = filepath.Join(p, name)
 
@@ -451,11 +505,12 @@ func (e *mailboxExport) ExportMessage(m Message) error {
 	}
 
 	mailfrom := "mox"
-	if m.MailFrom != "" {
+	// With a space, e.g. in a quoted localpart, the date after it could not be found.
+	if m.MailFrom != "" && !strings.ContainsAny(m.MailFrom, " \t") {
 		mailfrom = m.MailFrom
 	}
-	// ../rfc/4155:80
-	if _, err := fmt.Fprintf(e.mboxwriter, "From %s %s\n", mailfrom, m.Received.Format(time.ANSIC)); err != nil {
+	// Date in UTC. ../rfc/4155:80
+	if _, err := fmt.Fprintf(e.mboxwriter, "From %s %s\n", mailfrom, m.Received.UTC().Format(time.ANSIC)); err != nil {
 		return fmt.Errorf("write message line to mbox temp file: %v", err)
 	}
 
@@ -499,6 +554,13 @@ func (e *mailboxExport) ExportMessage(m Message) error {
 	if m.MDNSent {
 		xkeywords = append(xkeywords, "$MDNSent")
 	}
+	for _, kw := range e.labels(m) {
+		if strings.Contains(kw, ",") {
+			e.labelLost(kw, "a label in an mbox file cannot have a comma")
+			continue
+		}
+		xkeywords = append(xkeywords, kw)
+	}
 	if len(xkeywords) > 0 {
 		if _, err := fmt.Fprintf(e.mboxwriter, "X-Keywords: %s\n", strings.Join(xkeywords, ",")); err != nil {
 			return fmt.Errorf("writing x-keywords header: %v", err)
@@ -508,6 +570,7 @@ func (e *mailboxExport) ExportMessage(m Message) error {
 	// ../rfc/4155:365 todo: rewrite messages to be 7-bit. still useful nowadays?
 
 	header := true
+	var midline bool // Whether the last line written lacks a newline.
 	r := bufio.NewReader(mr)
 	for {
 		line, rerr := r.ReadBytes('\n')
@@ -540,13 +603,19 @@ func (e *mailboxExport) ExportMessage(m Message) error {
 			if _, err := e.mboxwriter.Write(line); err != nil {
 				return fmt.Errorf("writing line: %v", err)
 			}
+			midline = !bytes.HasSuffix(line, []byte("\n"))
 		}
 		if rerr == io.EOF {
 			break
 		}
 	}
-	// ../rfc/4155:75
-	if _, err := fmt.Fprint(e.mboxwriter, "\n"); err != nil {
+	// An empty line ends the message, also one without newline at its end: without,
+	// a reader takes the next message as part of this one. ../rfc/4155:75
+	end := "\n"
+	if midline {
+		end = "\n\n"
+	}
+	if _, err := fmt.Fprint(e.mboxwriter, end); err != nil {
 		return fmt.Errorf("writing end of message newline: %v", err)
 	}
 	return nil

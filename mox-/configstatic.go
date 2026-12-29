@@ -286,7 +286,7 @@ func (p *staticPreparer) acme(name string, acme config.ACME) config.ACME {
 	if save {
 		os.MkdirAll(acmeDir, 0770) // If this fails, Load does too.
 	}
-	manager, err := autotls.Load(p.log, name, acmeDir, acme.ContactEmail, acme.DirectoryURL, eabKeyID, eabKey, getPrivateKey, save, Shutdown.Done())
+	manager, err := autotls.Load(p.log, name, acmeDir, acme.ContactEmail, acme.DirectoryURL, acme.RenewBefore, eabKeyID, eabKey, getPrivateKey, save, Shutdown.Done())
 	if err != nil {
 		errorf("loading ACME identity: %s", err)
 	}

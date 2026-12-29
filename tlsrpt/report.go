@@ -59,8 +59,8 @@ func convertSlice[T interface{ Convert() S }, S any](l []T) []S {
 	return r
 }
 
-func (v Report) Convert() ReportJSON {
-	return ReportJSON{v.OrganizationName, v.DateRange.Convert(), v.ContactInfo, v.ReportID, convertSlice[Result, ResultJSON](v.Policies)}
+func (r Report) Convert() ReportJSON {
+	return ReportJSON{r.OrganizationName, r.DateRange.Convert(), r.ContactInfo, r.ReportID, convertSlice[Result, ResultJSON](r.Policies)}
 }
 
 func (v ReportJSON) Convert() Report {
@@ -149,7 +149,7 @@ func MakeResult(policyType PolicyType, domain dns.Domain, fds ...FailureDetails)
 	}
 }
 
-// note: with TLSRPT prefix to prevent clash in sherpadoc types.
+// TLSRPTDateRange has the TLSRPT prefix to prevent clash in sherpadoc types.
 type TLSRPTDateRange struct {
 	Start time.Time
 	End   time.Time
@@ -164,8 +164,8 @@ type TLSRPTDateRangeJSON struct {
 	End   time.Time `json:"end-datetime"`
 }
 
-func (v TLSRPTDateRangeJSON) Convert() TLSRPTDateRange {
-	return TLSRPTDateRange(v)
+func (dr TLSRPTDateRangeJSON) Convert() TLSRPTDateRange {
+	return TLSRPTDateRange(dr)
 }
 
 // UnmarshalJSON is defined on the date range, not the individual time.Time fields
@@ -308,7 +308,7 @@ type FailureDetails struct {
 	FailureReasonCode     string
 }
 
-func (v FailureDetails) Convert() FailureDetailsJSON { return FailureDetailsJSON(v) }
+func (fd FailureDetails) Convert() FailureDetailsJSON { return FailureDetailsJSON(fd) }
 
 type FailureDetailsJSON struct {
 	ResultType            ResultType `json:"result-type"`

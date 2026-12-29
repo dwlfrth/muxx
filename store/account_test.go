@@ -478,6 +478,11 @@ func TestRemove(t *testing.T) {
 	acc, err := OpenAccount(log, "mjl", false)
 	tcheck(t, err, "open account")
 
+	// Its count of failed logins is removed with it.
+	loginAttemptWrite(LoginAttempt{AccountName: "mjl", Result: AuthBadPassword, log: log})
+	err = AuthDB.Get(ctxbg, &LoginAttemptState{AccountName: "mjl"})
+	tcheck(t, err, "get login attempt state")
+
 	// Mark account removed. It will only be removed when we close the account.
 	err = acc.Remove(context.Background())
 	tcheck(t, err, "remove account")
@@ -493,6 +498,9 @@ func TestRemove(t *testing.T) {
 
 	if _, err := os.Stat(p); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf(`got stat err %v for account directory, expected "does not exist"`, err)
+	}
+	if err := AuthDB.Get(ctxbg, &LoginAttemptState{AccountName: "mjl"}); err != bstore.ErrAbsent {
+		t.Fatalf("got err %v for login attempt state of removed account, expected ErrAbsent", err)
 	}
 
 	// Recreate files and directories. We will reinitialize store/ without closing our

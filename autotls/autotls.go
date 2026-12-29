@@ -97,7 +97,7 @@ type Manager struct {
 // If there is no ACME key file yet, a new key is only written to it with saveKey.
 //
 // When shutdown is closed, no new TLS connections can be created.
-func Load(log mlog.Log, name, acmeDir, contactEmail, directoryURL string, eabKeyID string, eabKey []byte, getPrivateKey func(host string, keyType autocert.KeyType) (crypto.Signer, error), saveKey bool, shutdown <-chan struct{}) (*Manager, error) {
+func Load(log mlog.Log, name, acmeDir, contactEmail, directoryURL string, renewBefore time.Duration, eabKeyID string, eabKey []byte, getPrivateKey func(host string, keyType autocert.KeyType) (crypto.Signer, error), saveKey bool, shutdown <-chan struct{}) (*Manager, error) {
 	if directoryURL == "" {
 		return nil, fmt.Errorf("empty ACME directory URL")
 	}
@@ -172,6 +172,7 @@ func Load(log mlog.Log, name, acmeDir, contactEmail, directoryURL string, eabKey
 			UserAgent:    moxvar.UserAgent(),
 		},
 		GetPrivateKey: getPrivateKey,
+		RenewBefore:   renewBefore, // Zero is autocert's default.
 		// HostPolicy set below.
 	}
 	// If external account binding key is provided, use it for registering a new account.

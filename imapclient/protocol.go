@@ -100,7 +100,7 @@ func (c CodeWord) CodeString() string {
 	return string(c)
 }
 
-// CodeOther is an unrecognized response code with parameters.
+// CodeParams is an unrecognized response code with parameters.
 type CodeParams struct {
 	Code string // Always in upper case.
 	Args []string
@@ -155,7 +155,7 @@ func (c CodeUnseen) CodeString() string {
 	return fmt.Sprintf("UNSEEN %d", c)
 }
 
-// "APPENDUID" response code.
+// CodeAppendUID is the "APPENDUID" response code.
 type CodeAppendUID struct {
 	UIDValidity uint32
 	UIDs        NumRange
@@ -165,7 +165,7 @@ func (c CodeAppendUID) CodeString() string {
 	return fmt.Sprintf("APPENDUID %d %s", c.UIDValidity, c.UIDs.String())
 }
 
-// "COPYUID" response code.
+// CodeCopyUID is the "COPYUID" response code.
 type CodeCopyUID struct {
 	DestUIDValidity uint32
 	From            []NumRange
@@ -189,21 +189,21 @@ func (c CodeCopyUID) CodeString() string {
 	return fmt.Sprintf("COPYUID %d %s %s", c.DestUIDValidity, str(c.From), str(c.To))
 }
 
-// For CONDSTORE.
+// CodeModified is for CONDSTORE.
 type CodeModified NumSet
 
 func (c CodeModified) CodeString() string {
 	return fmt.Sprintf("MODIFIED %s", NumSet(c).String())
 }
 
-// For CONDSTORE.
+// CodeHighestModSeq is for CONDSTORE.
 type CodeHighestModSeq int64
 
 func (c CodeHighestModSeq) CodeString() string {
 	return fmt.Sprintf("HIGHESTMODSEQ %d", c)
 }
 
-// "INPROGRESS" response code.
+// CodeInProgress is the "INPROGRESS" response code.
 type CodeInProgress struct {
 	Tag     string // Nil is empty string.
 	Current *uint32
@@ -229,7 +229,7 @@ func (c CodeInProgress) CodeString() string {
 	return fmt.Sprintf("INPROGRESS (%q %s %s)", c.Tag, current, goal)
 }
 
-// "BADEVENT" response code, with the events that are supported, for the NOTIFY
+// CodeBadEvent is the "BADEVENT" response code, with the events that are supported, for the NOTIFY
 // extension.
 type CodeBadEvent []string
 
@@ -237,28 +237,28 @@ func (c CodeBadEvent) CodeString() string {
 	return fmt.Sprintf("BADEVENT (%s)", strings.Join([]string(c), " "))
 }
 
-// "METADATA LONGENTRIES number" response for GETMETADATA command.
+// CodeMetadataLongEntries is the "METADATA LONGENTRIES number" response for GETMETADATA command.
 type CodeMetadataLongEntries uint32
 
 func (c CodeMetadataLongEntries) CodeString() string {
 	return fmt.Sprintf("METADATA LONGENTRIES %d", c)
 }
 
-// "METADATA (MAXSIZE number)" response for SETMETADATA command.
+// CodeMetadataMaxSize is the "METADATA (MAXSIZE number)" response for SETMETADATA command.
 type CodeMetadataMaxSize uint32
 
 func (c CodeMetadataMaxSize) CodeString() string {
 	return fmt.Sprintf("METADATA (MAXSIZE %d)", c)
 }
 
-// "METADATA (TOOMANY)" response for SETMETADATA command.
+// CodeMetadataTooMany is the "METADATA (TOOMANY)" response for SETMETADATA command.
 type CodeMetadataTooMany struct{}
 
 func (c CodeMetadataTooMany) CodeString() string {
 	return "METADATA (TOOMANY)"
 }
 
-// "METADATA (NOPRIVATE)" response for SETMETADATA command.
+// CodeMetadataNoPrivate is the "METADATA (NOPRIVATE)" response for SETMETADATA command.
 type CodeMetadataNoPrivate struct{}
 
 func (c CodeMetadataNoPrivate) CodeString() string {
@@ -359,7 +359,7 @@ type UntaggedStatus struct {
 	Attrs   map[StatusAttr]int64 // Upper case status attributes.
 }
 
-// Unsolicited response, indicating an annotation has changed.
+// UntaggedMetadataKeys is an unsolicited response, indicating an annotation has changed.
 type UntaggedMetadataKeys struct {
 	// ../rfc/5464:716
 
@@ -413,7 +413,7 @@ type UntaggedLsub struct {
 	Mailbox   string
 }
 
-// Fields are optional and zero if absent.
+// UntaggedEsearch is an ESEARCH response. Fields are optional and zero if absent.
 type UntaggedEsearch struct {
 	Tag         string // ../rfc/9051:6546
 	Mailbox     string // For MULTISEARCH. ../rfc/7377:437
@@ -469,7 +469,7 @@ type QuotaResource struct {
 
 type UntaggedID map[string]string
 
-// Extended data in an ESEARCH response.
+// EsearchDataExt is extended data in an ESEARCH response.
 type EsearchDataExt struct {
 	Tag   string
 	Value TaggedExtVal
@@ -578,12 +578,12 @@ type MboxListExtendedItem struct {
 	Val TaggedExtVal
 }
 
-// "FLAGS" fetch response.
+// FetchFlags is the "FLAGS" fetch response.
 type FetchFlags []string
 
 func (f FetchFlags) Attr() string { return "FLAGS" }
 
-// "ENVELOPE" fetch response.
+// FetchEnvelope is the "ENVELOPE" fetch response.
 type FetchEnvelope Envelope
 
 func (f FetchEnvelope) Attr() string { return "ENVELOPE" }
@@ -601,14 +601,14 @@ type Address struct {
 	Name, Adl, Mailbox, Host string
 }
 
-// "INTERNALDATE" fetch response.
+// FetchInternalDate is the "INTERNALDATE" fetch response.
 type FetchInternalDate struct {
 	Date time.Time
 }
 
 func (f FetchInternalDate) Attr() string { return "INTERNALDATE" }
 
-// "SAVEDATE" fetch response.
+// FetchSaveDate is the "SAVEDATE" fetch response.
 type FetchSaveDate struct {
 	// ../rfc/8514:265
 
@@ -617,27 +617,27 @@ type FetchSaveDate struct {
 
 func (f FetchSaveDate) Attr() string { return "SAVEDATE" }
 
-// "RFC822.SIZE" fetch response.
+// FetchRFC822Size is the "RFC822.SIZE" fetch response.
 type FetchRFC822Size int64
 
 func (f FetchRFC822Size) Attr() string { return "RFC822.SIZE" }
 
-// "RFC822" fetch response.
+// FetchRFC822 is the "RFC822" fetch response.
 type FetchRFC822 string
 
 func (f FetchRFC822) Attr() string { return "RFC822" }
 
-// "RFC822.HEADER" fetch response.
+// FetchRFC822Header is the "RFC822.HEADER" fetch response.
 type FetchRFC822Header string
 
 func (f FetchRFC822Header) Attr() string { return "RFC822.HEADER" }
 
-// "RFC82.TEXT" fetch response.
+// FetchRFC822Text is the "RFC822.TEXT" fetch response.
 type FetchRFC822Text string
 
 func (f FetchRFC822Text) Attr() string { return "RFC822.TEXT" }
 
-// "BODYSTRUCTURE" fetch response.
+// FetchBodystructure is the "BODYSTRUCTURE" fetch response.
 type FetchBodystructure struct {
 	// ../rfc/9051:6355
 
@@ -647,7 +647,7 @@ type FetchBodystructure struct {
 
 func (f FetchBodystructure) Attr() string { return f.RespAttr }
 
-// "BODY" fetch response.
+// FetchBody is the "BODY" fetch response.
 type FetchBody struct {
 	// ../rfc/9051:6756 ../rfc/9051:6985
 
@@ -710,7 +710,7 @@ type BodyTypeText struct {
 	Ext                     *BodyExtension1Part
 }
 
-// BodyExtension1Part has the extensible form fields of a BODYSTRUCTURE for
+// BodyExtensionMpart has the extensible form fields of a BODYSTRUCTURE for
 // multiparts.
 //
 // Fields in this struct are optional in IMAP4, and can be NIL or contain a value.
@@ -758,7 +758,7 @@ type BodyExtension struct {
 	More   []BodyExtension
 }
 
-// "BINARY" fetch response.
+// FetchBinary is the "BINARY" fetch response.
 type FetchBinary struct {
 	RespAttr string
 	Parts    []uint32 // Can be nil.
@@ -767,7 +767,7 @@ type FetchBinary struct {
 
 func (f FetchBinary) Attr() string { return f.RespAttr }
 
-// "BINARY.SIZE" fetch response.
+// FetchBinarySize is the "BINARY.SIZE" fetch response.
 type FetchBinarySize struct {
 	RespAttr string
 	Parts    []uint32
@@ -776,17 +776,17 @@ type FetchBinarySize struct {
 
 func (f FetchBinarySize) Attr() string { return f.RespAttr }
 
-// "UID" fetch response.
+// FetchUID is the "UID" fetch response.
 type FetchUID uint32
 
 func (f FetchUID) Attr() string { return "UID" }
 
-// "MODSEQ" fetch response.
+// FetchModSeq is the "MODSEQ" fetch response.
 type FetchModSeq int64
 
 func (f FetchModSeq) Attr() string { return "MODSEQ" }
 
-// "PREVIEW" fetch response.
+// FetchPreview is the "PREVIEW" fetch response.
 type FetchPreview struct {
 	Preview *string
 }

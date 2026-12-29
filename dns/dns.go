@@ -67,7 +67,7 @@ func (d Domain) ASCIIExtra(smtputf8 bool) string {
 	return ""
 }
 
-// Strings returns a human-readable string.
+// String returns a human-readable string.
 // For IDNA names, the string contains both the unicode and ASCII name.
 func (d Domain) String() string {
 	return d.LogString()

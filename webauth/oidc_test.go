@@ -38,9 +38,9 @@ func tcheck(t *testing.T, err error, msg string) {
 	}
 }
 
-// fakeIdP is an OpenID Connect provider issuing an ID token with the claims set
+// fakeIDP is an OpenID Connect provider issuing an ID token with the claims set
 // by the test, for the code it handed out.
-type fakeIdP struct {
+type fakeIDP struct {
 	srv       *httptest.Server
 	claims    map[string]any // Merged into the ID token; "nonce" is filled in.
 	challenge string         // PKCE challenge of the last authorization request.
@@ -49,8 +49,8 @@ type fakeIdP struct {
 	codes     int
 }
 
-func newFakeIdP(t *testing.T) *fakeIdP {
-	idp := &fakeIdP{}
+func newFakeIDP(t *testing.T) *fakeIDP {
+	idp := &fakeIDP{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{
@@ -95,7 +95,7 @@ func TestOIDC(t *testing.T) {
 	BadAuthDelay = 0
 	mox.LimitersInit()
 
-	idp := newFakeIdP(t)
+	idp := newFakeIDP(t)
 	secretPath := filepath.Join(t.TempDir(), "secret")
 	err = os.WriteFile(secretPath, []byte("secret\n"), 0600)
 	tcheck(t, err, "write secret")

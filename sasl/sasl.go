@@ -1,4 +1,4 @@
-// Package SASL implements a client for Simple Authentication and Security Layer, RFC 4422.
+// Package sasl implements a client for Simple Authentication and Security Layer, RFC 4422.
 //
 // Supported authentication mechanisms:
 //

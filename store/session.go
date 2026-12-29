@@ -219,7 +219,7 @@ func sessionsDelayedFlush(log mlog.Log, accountName string) {
 	log.Check(err, "flushing changed sessions for account", slog.String("account", accountName))
 }
 
-// SessionAddTokens adds a prepared or pre-existing LoginSession to the database and
+// SessionAddToken adds a prepared or pre-existing LoginSession to the database and
 // cache. Can be used to restore a session token that was used to reset a password.
 func SessionAddToken(ctx context.Context, log mlog.Log, ls *LoginSession) error {
 	defer sessionsWriteLock(ls.AccountName)()

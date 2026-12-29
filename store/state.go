@@ -509,7 +509,7 @@ type Comm struct {
 	overflow bool
 }
 
-// Register starts a Comm for the account. Unregister must be called.
+// RegisterComm starts a Comm for the account. Unregister must be called.
 func RegisterComm(acc *Account) *Comm {
 	c := &Comm{
 		Pending: make(chan struct{}, 1), // Buffered so Switchboard can just do a non-blocking send.

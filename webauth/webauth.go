@@ -56,7 +56,7 @@ import (
 	"github.com/dwlfrth/muxx/store"
 )
 
-// Delay before responding in case of bad authentication attempt.
+// BadAuthDelay is the delay before responding in case of bad authentication attempt.
 var BadAuthDelay = time.Second
 
 // SessionAuth handles login and session storage, used for both account and

@@ -82,10 +82,10 @@ var jitter = mox.NewPseudoRand()
 var DBTypes = []any{Msg{}, HoldRule{}, MsgRetired{}, webapi.Suppression{}, Hook{}, HookRetired{}} // Types stored in DB.
 var DB *bstore.DB                                                                                 // Exported for making backups.
 
-// Allow requesting delivery starting from up to this interval from time of submission.
+// FutureReleaseIntervalMax allows requesting delivery starting from up to this interval from time of submission.
 const FutureReleaseIntervalMax = 60 * 24 * time.Hour
 
-// Set for mox localserve, to prevent queueing.
+// Localserve is set for mox localserve, to prevent queueing.
 var Localserve bool
 
 // HoldRule is a set of conditions that cause a matching message to be marked as on
