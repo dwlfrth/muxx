@@ -99,8 +99,8 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 			# For letsencrypt, use https://acme-v02.api.letsencrypt.org/directory.
 			DirectoryURL:
 
-			# How long before expiration to renew the certificate. Default is 30 days.
-			# (optional)
+			# How long before expiration to renew the certificate, at most 30 days. Default is
+			# a third of the lifetime of the certificate, at most 30 days. (optional)
 			RenewBefore: 0s
 
 			# Email address to register at ACME provider. The provider can email you when
