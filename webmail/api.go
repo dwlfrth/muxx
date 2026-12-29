@@ -210,10 +210,8 @@ func (Webmail) ParsedMessage(ctx context.Context, msgID int64) (pm ParsedMessage
 		pm, err = parsedMessage(log, &m, &state, true, false, false)
 		xcheckf(ctx, err, "parsing message")
 
-		if len(pm.envelope.From) == 1 {
-			pm.ViewMode, err = fromAddrViewMode(tx, pm.envelope.From[0])
-			xcheckf(ctx, err, "looking up view mode for from address")
-		}
+		err = pm.addSenderInfo(tx)
+		xcheckf(ctx, err, "looking up sender info")
 	})
 	return
 }
@@ -244,6 +242,94 @@ func fromAddrViewMode(tx *bstore.Tx, from MessageAddress) (store.ViewMode, error
 		return store.ModeText, err
 	}
 	return fas.ViewMode, nil
+}
+
+// addSenderInfo sets the fields that depend on how far the sender can be trusted, and
+// on earlier messages.
+func (pm *ParsedMessage) addSenderInfo(tx *bstore.Tx) error {
+	m := store.Message{ID: pm.ID}
+	if err := tx.Get(&m); err != nil {
+		return fmt.Errorf("get message: %v", err)
+	}
+	mb := store.Mailbox{ID: m.MailboxID}
+	if err := tx.Get(&mb); err != nil {
+		return fmt.Errorf("get mailbox: %v", err)
+	}
+	junk := m.Junk || m.IsReject || mb.Junk
+
+	if !junk && len(m.DKIMDomains)+len(m.OrigDKIMDomains) > 0 {
+		pm.Unsubscribe = parseUnsubscribe(pm.Headers)
+	}
+
+	if len(pm.envelope.From) != 1 {
+		return nil
+	}
+	from := pm.envelope.From[0]
+	var err error
+	pm.ViewMode, err = fromAddrViewMode(tx, from)
+	if err != nil {
+		return fmt.Errorf("get view mode: %v", err)
+	}
+	// Anyone can put an address in From, and external resources tell the sender the
+	// message was opened.
+	validated := m.MsgFromValidation == store.ValidationStrict || m.MsgFromValidation == store.ValidationDMARC || m.MsgFromValidation == store.ValidationRelaxed
+	if pm.ViewMode == store.ModeHTMLExt && (junk || !validated) {
+		pm.ViewMode = store.ModeHTML
+	}
+
+	pm.KnownNameAddress, err = knownNameAddress(tx, from)
+	if err != nil {
+		return fmt.Errorf("looking up name of sender: %v", err)
+	}
+	return nil
+}
+
+// knownNameAddress returns the address we last sent to with the name of from, or nil
+// if there is none or if we have sent to the address of from.
+func knownNameAddress(tx *bstore.Tx, from MessageAddress) (*MessageAddress, error) {
+	name := store.RecipientName(from.Name)
+	if name == "" {
+		return nil, nil
+	}
+	known, err := bstore.QueryTx[store.Recipient](tx).FilterNonzero(store.Recipient{Name: name}).SortDesc("Sent").Limit(1).Get()
+	if err == bstore.ErrAbsent {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	q := bstore.QueryTx[store.Recipient](tx)
+	q.FilterNonzero(store.Recipient{Domain: from.Domain.Name()})
+	q.FilterFn(func(r store.Recipient) bool { return strings.EqualFold(r.Localpart, from.User) })
+	if sent, err := q.Exists(); err != nil || sent {
+		return nil, err
+	}
+	d, err := dns.ParseDomain(known.Domain)
+	if err != nil {
+		return nil, fmt.Errorf("parsing domain of recipient: %v", err)
+	}
+	return &MessageAddress{User: known.Localpart, Domain: d}, nil
+}
+
+// Unsubscribe makes the one-click unsubscribe request for a message. If it fails,
+// the user can still open the URL in a browser.
+func (Webmail) Unsubscribe(ctx context.Context, msgID int64) {
+	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
+	acc := reqInfo.Account
+	log := reqInfo.Log
+
+	var m store.Message
+	xdbread(ctx, acc, func(tx *bstore.Tx) {
+		m = xops.MessageID(ctx, tx, msgID)
+	})
+	msgr := acc.MessageReader(m)
+	defer func() {
+		err := msgr.Close()
+		log.Check(err, "closing message reader")
+	}()
+
+	resolver := dns.StrictResolver{Pkg: "webmail", Log: log.Logger}
+	err := unsubscribeOneClick(ctx, log, resolver, unsubscribeClient, msgr)
+	xcheckuserf(ctx, err, "unsubscribing")
 }
 
 // FromAddressSettingsSave saves per-"From"-address settings.

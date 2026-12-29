@@ -470,6 +470,14 @@ export const loadMsgheaderView = (msgheaderelem: HTMLTableSectionElement, mi: ap
 				)
 			),
 		),
+		// Usually the same as the time received, shown above. A year before 2 is a missing header.
+		!msgenv.Date || msgenv.Date.getFullYear() < 2 || Math.abs(msgenv.Date.getTime() - received.getTime()) <= 24*3600*1000 ? [] : dom.tr(
+			dom.td('Date:', msgHeaderFieldStyle),
+			dom.td(
+				msgenv.Date.toDateString() + ' ' + msgenv.Date.toTimeString().split(' ')[0] + ' ',
+				dom.span(css('msgDateDiffers', {backgroundColor: styles.warningBackgroundColor, padding: '0 .15em'}), 'Differs from time received', attr.title('The sender chooses the date in the message. The time at the top right is when the message was received.')),
+			),
+		),
 		(msgenv.ReplyTo || []).length === 0 ? [] : dom.tr(
 			dom.td('Reply-To:', msgHeaderFieldStyle),
 			dom.td(join((msgenv.ReplyTo || []).map(a => formatAddressElem(a)), () => ', ')),

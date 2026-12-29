@@ -792,6 +792,13 @@ type Recipient struct {
 	Domain    string    `bstore:"nonzero,index Domain+Localpart"` // Unicode string.
 	OrgDomain string    `bstore:"nonzero,index"`                  // Unicode string.
 	Sent      time.Time `bstore:"nonzero"`
+	Name      string    `bstore:"index"` // Display name, as returned by RecipientName. Can be empty.
+}
+
+// RecipientName returns a display name in the form in which it is stored in
+// Recipient: in lower case, and with single spaces.
+func RecipientName(name string) string {
+	return strings.ToLower(strings.Join(strings.Fields(name), " "))
 }
 
 // Outgoing is a message submitted for delivery from the queue. Used to enforce
@@ -1005,6 +1012,7 @@ type Upgrade struct {
 	MailboxParentID     bool // Setting ParentID on mailboxes.
 	MailboxCounts       bool // Global flag about whether we have mailbox flags. Instead of previous per-mailbox boolean.
 	MessageParseVersion int  // If different than latest, all messages will be reparsed.
+	RecipientNames      bool // Setting Name on recipients.
 }
 
 const MessageParseVersionLatest = 2
@@ -1017,6 +1025,7 @@ var upgradeInit = Upgrade{
 	MailboxParentID:     true,
 	MailboxCounts:       true,
 	MessageParseVersion: MessageParseVersionLatest,
+	RecipientNames:      true,
 }
 
 // InitialUIDValidity returns a UIDValidity used for initializing an account.
@@ -1251,6 +1260,7 @@ func OpenAccountDB(log mlog.Log, accountDir, accountName string) (a *Account, re
 		{&up.MailboxModSeq, "adding modseq to each mailbox", acc.upgradeMailboxModSeq},
 		{&up.MailboxParentID, "setting parentid on each mailbox", acc.upgradeMailboxParentID},
 		{&up.MailboxCounts, "ensuring all mailboxes have message counts", acc.upgradeMailboxCounts},
+		{&up.RecipientNames, "setting name on each recipient", acc.upgradeRecipientNames},
 	} {
 		if *u.done {
 			continue
@@ -1652,6 +1662,36 @@ func (a *Account) upgradeMailboxCounts(tx *bstore.Tx) error {
 		mb.HaveCounts = true
 		mb.MailboxCounts = mc
 		return tx.Update(&mb)
+	})
+}
+
+// upgradeRecipientNames sets the name of each recipient, from the message sent.
+func (a *Account) upgradeRecipientNames(tx *bstore.Tx) error {
+	return bstore.QueryTx[Recipient](tx).ForEach(func(r Recipient) error {
+		m := Message{ID: r.MessageID}
+		if err := tx.Get(&m); err != nil {
+			return fmt.Errorf("get sent message: %w", err)
+		}
+		// Only for a warning in webmail: no reason to fail opening the account.
+		var part message.Part
+		if m.ParsedBuf == nil || json.Unmarshal(m.ParsedBuf, &part) != nil || part.Envelope == nil {
+			return nil
+		}
+		e := part.Envelope
+		for _, addr := range slices.Concat(e.To, e.CC, e.BCC) {
+			d, err := dns.ParseDomain(addr.Host)
+			if err != nil || d.Name() != r.Domain {
+				continue
+			}
+			if lp, err := smtp.ParseLocalpart(addr.User); err != nil || lp.String() != r.Localpart {
+				continue
+			}
+			r.Name = RecipientName(addr.Name)
+			if r.Name != "" {
+				return tx.Update(&r)
+			}
+		}
+		return nil
 	})
 }
 
@@ -2451,6 +2491,7 @@ func (a *Account) MessageAdd(log mlog.Log, tx *bstore.Tx, mb *Mailbox, m *Messag
 				Domain:    d.Name(),
 				OrgDomain: publicsuffix.Lookup(context.TODO(), log.Logger, d).Name(),
 				Sent:      sent,
+				Name:      RecipientName(addr.Name),
 			}
 			if err := tx.Insert(&mr); err != nil {
 				return fmt.Errorf("inserting sent message recipients: %w", err)

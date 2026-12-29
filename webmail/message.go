@@ -278,15 +278,7 @@ func parseListPostAddress(s string) *MessageAddress {
 		List-Post: NO (posting not allowed on this list)
 		List-Post: <https://groups.google.com/group/golang-dev/post>, <mailto:golang-dev@googlegroups.com>
 	*/
-	s = strings.TrimSpace(s)
-	for s != "" {
-		if !strings.HasPrefix(s, "<") {
-			return nil
-		}
-		addr, ns, found := strings.Cut(s[1:], ">")
-		if !found {
-			return nil
-		}
+	for _, addr := range parseListURLs(s) {
 		if strings.HasPrefix(addr, "mailto:") {
 			u, err := url.Parse(addr)
 			if err != nil {
@@ -298,11 +290,25 @@ func parseListPostAddress(s string) *MessageAddress {
 			}
 			return &MessageAddress{User: addr.Localpart.String(), Domain: addr.Domain}
 		}
+	}
+	return nil
+}
+
+// parseListURLs returns the URLs in a List-* header, in order of preference: each
+// between "<" and ">", separated by commas. ../rfc/2369:107
+func parseListURLs(s string) (l []string) {
+	s = strings.TrimSpace(s)
+	for strings.HasPrefix(s, "<") {
+		u, ns, found := strings.Cut(s[1:], ">")
+		if !found {
+			break
+		}
+		l = append(l, strings.Join(strings.Fields(u), "")) // Whitespace inside is to be ignored.
 		s = strings.TrimSpace(ns)
 		s = strings.TrimPrefix(s, ",")
 		s = strings.TrimSpace(s)
 	}
-	return nil
+	return l
 }
 
 // readText reads a text part to show, cut after max bytes with a note: an error

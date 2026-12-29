@@ -47,12 +47,12 @@ func TestHookInternal(t *testing.T) {
 	}
 
 	for _, s := range []string{"127.0.0.1", "::1", "10.1.2.3", "172.16.0.1", "192.168.1.1", "fd00::1", "169.254.169.254", "fe80::1", "0.0.0.0", "::", "100.64.0.1", "::ffff:127.0.0.1", "224.0.0.1"} {
-		if !hookInternalAddr(netip.MustParseAddr(s)) {
+		if !InternalAddr(netip.MustParseAddr(s)) {
 			t.Errorf("%s not internal, expected internal", s)
 		}
 	}
 	for _, s := range []string{"192.0.2.1", "2001:db8::1", "8.8.8.8", "100.128.0.1"} {
-		if hookInternalAddr(netip.MustParseAddr(s)) {
+		if InternalAddr(netip.MustParseAddr(s)) {
 			t.Errorf("%s internal, expected not internal", s)
 		}
 	}

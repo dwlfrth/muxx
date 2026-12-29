@@ -164,6 +164,19 @@
 			]
 		},
 		{
+			"Name": "Unsubscribe",
+			"Docs": "Unsubscribe makes the one-click unsubscribe request for a message. If it fails,\nthe user can still open the URL in a browser.",
+			"Params": [
+				{
+					"Name": "msgID",
+					"Typewords": [
+						"int64"
+					]
+				}
+			],
+			"Returns": []
+		},
+		{
 			"Name": "FromAddressSettingsSave",
 			"Docs": "FromAddressSettingsSave saves per-\"From\"-address settings.",
 			"Params": [
@@ -2037,6 +2050,22 @@
 					]
 				},
 				{
+					"Name": "Unsubscribe",
+					"Docs": "From List-Unsubscribe. Only for the message being viewed, if it had a verified DKIM signature and is not junk.",
+					"Typewords": [
+						"nullable",
+						"Unsubscribe"
+					]
+				},
+				{
+					"Name": "KnownNameAddress",
+					"Docs": "If the name in the From address is that of someone we sent a message to, and we never sent to the From address: the address we know with that name.",
+					"Typewords": [
+						"nullable",
+						"MessageAddress"
+					]
+				},
+				{
 					"Name": "TextPaths",
 					"Docs": "Paths to text parts.",
 					"Typewords": [
@@ -2051,6 +2080,33 @@
 					"Typewords": [
 						"[]",
 						"int32"
+					]
+				}
+			]
+		},
+		{
+			"Name": "Unsubscribe",
+			"Docs": "Unsubscribe has the ways to unsubscribe from a mailing list or newsletter.",
+			"Fields": [
+				{
+					"Name": "URL",
+					"Docs": "Starts with \"https://\", or empty.",
+					"Typewords": [
+						"string"
+					]
+				},
+				{
+					"Name": "OneClick",
+					"Docs": "Whether URL is for a one-click unsubscribe, through Webmail.Unsubscribe.",
+					"Typewords": [
+						"bool"
+					]
+				},
+				{
+					"Name": "Mailto",
+					"Docs": "Starts with \"mailto:\", or empty.",
+					"Typewords": [
+						"string"
 					]
 				}
 			]

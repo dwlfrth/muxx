@@ -193,6 +193,14 @@ type ParsedMessage struct {
 
 	ListReplyAddress *MessageAddress // From List-Post.
 
+	// From List-Unsubscribe. Only for the message being viewed, if it had a verified
+	// DKIM signature and is not junk.
+	Unsubscribe *Unsubscribe
+
+	// If the name in the From address is that of someone we sent a message to, and we
+	// never sent to the From address: the address we know with that name.
+	KnownNameAddress *MessageAddress
+
 	TextPaths [][]int // Paths to text parts.
 	HTMLPath  []int   // Path to HTML part.
 
@@ -201,6 +209,13 @@ type ParsedMessage struct {
 	attachments []Attachment
 	isSigned    bool
 	isEncrypted bool
+}
+
+// Unsubscribe has the ways to unsubscribe from a mailing list or newsletter.
+type Unsubscribe struct {
+	URL      string // Starts with "https://", or empty.
+	OneClick bool   // Whether URL is for a one-click unsubscribe, through Webmail.Unsubscribe.
+	Mailto   string // Starts with "mailto:", or empty.
 }
 
 // EventStart is the first message sent on an SSE connection, giving the client
@@ -1634,10 +1649,10 @@ func queryMessages(ctx context.Context, log mlog.Log, acc *store.Account, tx *bs
 		} else {
 			have++
 		}
-		if pm != nil && len(pm.envelope.From) == 1 {
-			pm.ViewMode, err = fromAddrViewMode(tx, pm.envelope.From[0])
-			if err != nil {
-				return fmt.Errorf("gathering view mode for id %d: %v", m.ID, err)
+		if pm != nil {
+			// Not necessarily m, but possibly another message in its thread.
+			if err := pm.addSenderInfo(tx); err != nil {
+				return fmt.Errorf("gathering sender info for id %d: %v", pm.ID, err)
 			}
 		}
 		mrc <- msgResp{mil: mil, pm: pm}
