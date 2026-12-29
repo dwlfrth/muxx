@@ -20,7 +20,6 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/queue"
 )
 
@@ -115,7 +114,7 @@ func unsubscribeOneClick(ctx context.Context, log mlog.Log, resolver dns.Resolve
 		return fmt.Errorf("new request: %v", err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("User-Agent", moxvar.ProductName())
+	req.Header.Set("User-Agent", "muxx")
 	resp, err := client.Do(req)
 	if err != nil {
 		// Without the URL, which identifies the user.

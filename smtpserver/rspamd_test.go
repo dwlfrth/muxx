@@ -150,16 +150,16 @@ func TestRspamd(t *testing.T) {
 		return 0
 	}
 	checkTotal := func(result string) float64 {
-		return counter("mox_rspamd_check_total", "result", result)
+		return counter("muxx_rspamd_check_total", "result", result)
 	}
 	checkFailed := func(reason string) float64 {
-		return counter("mox_rspamd_check_failed_total", "reason", reason)
+		return counter("muxx_rspamd_check_failed_total", "reason", reason)
 	}
 	// expCheckTotal checks the counter for result went up by delta since before.
 	expCheckTotal := func(result string, before, delta float64) {
 		t.Helper()
 		if got := checkTotal(result) - before; got != delta {
-			t.Fatalf("mox_rspamd_check_total{result=%q} went up by %v, expected %v", result, got, delta)
+			t.Fatalf("muxx_rspamd_check_total{result=%q} went up by %v, expected %v", result, got, delta)
 		}
 	}
 
@@ -311,14 +311,14 @@ func TestRspamd(t *testing.T) {
 	fake.set(http.StatusOK, verdict("reject", true))
 	expErr(deliver(), true, smtp.C550MailboxUnavail, smtp.SePol7DeliveryUnauth1)
 
-	// Without a usable verdict, mox's own checks decide: these accept the message.
+	// Without a usable verdict, muxx's own checks decide: these accept the message.
 	// Each is also counted with its reason.
 	for _, tc := range []struct {
 		status                int
 		result, check, reason string
 	}{
 		{http.StatusOK, verdict("no action", true), "skipped the message without verdict", rspamd.ReasonNoVerdict},
-		{http.StatusInternalServerError, "", "rspamd: unavailable, mox's own checks decide", rspamd.ReasonHTTP},
+		{http.StatusInternalServerError, "", "rspamd: unavailable, muxx's own checks decide", rspamd.ReasonHTTP},
 		{http.StatusNotFound, "", "rspamd 4.1.1 or later is required", rspamd.ReasonTooOld},
 		{http.StatusOK, verdict("bogus", false), "unknown rspamd action", rspamd.ReasonNoVerdict},
 	} {
@@ -341,11 +341,11 @@ func TestRspamd(t *testing.T) {
 				exp = 1
 			}
 			if got := checkFailed(r) - failed0[r]; got != exp {
-				t.Fatalf("mox_rspamd_check_failed_total{reason=%q} went up by %v, expected %v", r, got, exp)
+				t.Fatalf("muxx_rspamd_check_failed_total{reason=%q} went up by %v, expected %v", r, got, exp)
 			}
 		}
 		expReason("Inbox", tc.check)
-		expReason("Inbox", "mox's own checks decide")
+		expReason("Inbox", "muxx's own checks decide")
 		// Details of errors talking to rspamd, such as its URL, are only in the log.
 		if m := lastMessage("Inbox"); strings.Contains(string(m.MsgPrefix), srv.URL) || strings.Contains(string(m.MsgPrefix), "test error") {
 			t.Fatalf("reason header has rspamd error details:\n%s", m.MsgPrefix)

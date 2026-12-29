@@ -63,7 +63,7 @@ const (
 
 func cmdConfigDescribeSendmail(c *cmd) {
 	c.params = ">/etc/moxsubmit.conf"
-	c.help = `Describe configuration for mox when invoked as sendmail.`
+	c.help = `Describe configuration for muxx when invoked as sendmail.`
 	if len(c.Parse()) != 0 {
 		c.Usage()
 	}
@@ -79,7 +79,7 @@ func cmdSendmail(c *cmd) {
 If invoked as "sendmail", it will act as sendmail for sending messages. Its
 intention is to let processes like cron send emails. Messages are submitted to
 an actual mail server over SMTP. The destination mail server and credentials are
-configured in /etc/moxsubmit.conf, see mox config describe-sendmail. The From
+configured in /etc/moxsubmit.conf, see muxx config describe-sendmail. The From
 message header is rewritten to the configured address. When the addressee
 appears to be a local user, because without @, the message is sent to the
 configured default address.
@@ -96,7 +96,7 @@ not receive the email.
 binary should be setgid that group:
 
 	groupadd moxsubmit
-	install -m 2755 -o root -g moxsubmit mox /usr/sbin/sendmail
+	install -m 2755 -o root -g moxsubmit muxx /usr/sbin/sendmail
 	touch /etc/moxsubmit.conf
 	chown root:moxsubmit /etc/moxsubmit.conf
 	chmod 640 /etc/moxsubmit.conf

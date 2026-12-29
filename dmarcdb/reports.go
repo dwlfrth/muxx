@@ -27,7 +27,7 @@ var (
 var (
 	metricEvaluated = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_dmarcdb_policy_evaluated_total",
+			Name: "muxx_dmarcdb_policy_evaluated_total",
 			Help: "Number of policy evaluations.",
 		},
 		// We only register validated domains for which we have a config.
@@ -35,14 +35,14 @@ var (
 	)
 	metricDKIM = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_dmarcdb_dkim_result_total",
+			Name: "muxx_dmarcdb_dkim_result_total",
 			Help: "Number of DKIM results.",
 		},
 		[]string{"result"},
 	)
 	metricSPF = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_dmarcdb_spf_result_total",
+			Name: "muxx_dmarcdb_spf_result_total",
 			Help: "Number of SPF results.",
 		},
 		[]string{"result"},

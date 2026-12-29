@@ -48,7 +48,6 @@ import (
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxio"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/publicsuffix"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/ratelimit"
@@ -119,7 +118,7 @@ type codes struct {
 var (
 	metricConnection = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_smtpserver_connection_total",
+			Name: "muxx_smtpserver_connection_total",
 			Help: "Incoming SMTP connections.",
 		},
 		[]string{
@@ -128,7 +127,7 @@ var (
 	)
 	metricCommands = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_smtpserver_command_duration_seconds",
+			Name:    "muxx_smtpserver_command_duration_seconds",
 			Help:    "SMTP server command duration and result codes in seconds.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30, 60, 120},
 		},
@@ -141,7 +140,7 @@ var (
 	)
 	metricDelivery = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_smtpserver_delivery_total",
+			Name: "muxx_smtpserver_delivery_total",
 			Help: "SMTP incoming message delivery from external source, not submission. Result values: delivered, reject, unknownuser, accounterror, delivererror. Reason indicates why a message was rejected/accepted.",
 		},
 		[]string{
@@ -152,7 +151,7 @@ var (
 	// Similar between ../webmail/webmail.go:/metricSubmission and ../smtpserver/server.go:/metricSubmission and ../webapisrv/server.go:/metricSubmission
 	metricSubmission = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_smtpserver_submission_total",
+			Name: "muxx_smtpserver_submission_total",
 			Help: "SMTP server incoming submission results, known values (those ending with error are server errors): ok, badmessage, badfrom, badheader, messagelimiterror, recipientlimiterror, localserveerror, queueerror.",
 		},
 		[]string{
@@ -161,7 +160,7 @@ var (
 	)
 	metricServerErrors = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_smtpserver_errors_total",
+			Name: "muxx_smtpserver_errors_total",
 			Help: "SMTP server errors, known values: dkimsign, queuedsn.",
 		},
 		[]string{
@@ -170,13 +169,13 @@ var (
 	)
 	metricDeliveryStarttls = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_smtpserver_delivery_starttls_total",
+			Name: "muxx_smtpserver_delivery_starttls_total",
 			Help: "Total number of STARTTLS handshakes for incoming deliveries.",
 		},
 	)
 	metricDeliveryStarttlsErrors = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_smtpserver_delivery_starttls_errors_total",
+			Name: "muxx_smtpserver_delivery_starttls_errors_total",
 			Help: "Errors with TLS handshake during STARTTLS for incoming deliveries.",
 		},
 		[]string{
@@ -961,7 +960,7 @@ func serve(listenerName string, cid int64, hostname dns.Domain, tlsConfig *tls.C
 	// We include the string ESMTP. https://cr.yp.to/smtp/greeting.html recommends it.
 	// Should not be too relevant nowadays, but does not hurt and default blackbox
 	// exporter SMTP health check expects it.
-	c.xwritelinef("%d %s ESMTP %s", smtp.C220ServiceReady, c.hostname.ASCII, moxvar.ProductName())
+	c.xwritelinef("%d %s ESMTP muxx", smtp.C220ServiceReady, c.hostname.ASCII)
 
 	for {
 		command(c)
@@ -2323,22 +2322,22 @@ func (c *conn) submit(ctx context.Context, recvHdrFor func(string) string, msgWr
 		msgPrefix = append(msgPrefix, "Date: "+time.Now().Format(message.RFC5322Z)+"\r\n"...)
 	}
 
-	// We gather any X-Mox-Extra-* headers into the "extra" data during queueing, which
+	// We gather any X-Muxx-Extra-* headers into the "extra" data during queueing, which
 	// will make it into any webhook we deliver.
-	// todo: remove the X-Mox-Extra-* headers from the message. we don't currently rewrite the message...
+	// todo: remove the X-Muxx-Extra-* headers from the message. we don't currently rewrite the message...
 	// todo: should we not canonicalize keys?
 	var extra map[string]string
 	for k, vl := range header {
-		if !strings.HasPrefix(k, moxvar.HeaderPrefix()+"Extra-") {
+		if !strings.HasPrefix(k, "X-Muxx-Extra-") {
 			continue
 		}
 		if extra == nil {
 			extra = map[string]string{}
 		}
-		xk := k[len(moxvar.HeaderPrefix()+"Extra-"):]
+		xk := k[len("X-Muxx-Extra-"):]
 		// We don't allow duplicate keys.
 		if _, ok := extra[xk]; ok || len(vl) > 1 {
-			xsmtpUserErrorf(smtp.C554TransactionFailed, smtp.SeMsg6Other0, moxvar.Rename("duplicate x-mox-extra- key %q"), xk)
+			xsmtpUserErrorf(smtp.C554TransactionFailed, smtp.SeMsg6Other0, "duplicate x-muxx-extra- key %q", xk)
 		}
 		extra[xk] = vl[len(vl)-1]
 	}
@@ -3112,7 +3111,7 @@ func reasonHeader(reason string, text []string) string {
 		return ""
 	}
 	hw := &message.HeaderWriter{}
-	hw.Add(" ", moxvar.HeaderPrefix()+"Reason:")
+	hw.Add(" ", "X-Muxx-Reason:")
 	hw.Add(" ", reason)
 	for i, s := range text {
 		if i == 0 {

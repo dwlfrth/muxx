@@ -24,6 +24,53 @@ evidence corrects an entry, qualify it in place; do not delete it.
   the auth work, each in its own MR: both touch hundreds of files, and doing
   them first would have meant replaying the uncommitted auth work onto them.
   The module rename was done on 2026-12-17 (see below); the texts remain.
+  *Qualified 2026-12-29:* the texts are done too, see that entry.
+- 2026-12-29: the version shows the commit without the version number before
+  it: `muxx dev (20261221195740-ae3bb69e0589-go1.27.5)`, where it read
+  `(v0.0.18-0.20261221195740-…)`. Go counts that number from the newest `v*`
+  tag, mox's `v0.0.17`, so it said nothing about muxx and looked like a mox
+  version. The time and hash of the commit, `+dirty` and the Go version stay.
+  The stamp no longer depends on mox's tags being in the clone. Nothing reads
+  the old format: the image workflow checks the release name and `+dirty`, and
+  the version in a backup is only compared with the running one.
+- 2026-12-29: muxx's name is written in the texts and names directly. The
+  renaming at runtime is gone (`moxvar.Rename` and its helpers, the helpers in
+  `lib.ts`, the renaming of metrics and page titles), and so is the plain mox
+  build that only tests used: a build must be `muxx-` and a release. Output
+  was compared before and after: help texts, examples and configuration
+  descriptions are the same words. Decided with it:
+  - Texts that still said mox to users, because nothing renamed them, say muxx
+    now: the IMAP greeting, hints that name a command or `mox.conf` (in
+    `verifydata`, the DNS records and the domain checks of the admin pages, the
+    comments in the configuration `localserve` writes), the title of the web
+    API pages, comments in key files muxx generates, and the documentation
+    `gendoc.sh` writes around the help texts.
+  - Two help texts named things wrongly after renaming and name them as they
+    are again: the directory `mox-localserve` and the account `mox` of
+    `localserve`.
+  - Comments in described configuration wrap at other places: lines were
+    wrapped before renaming, so they came out longer than intended.
+  - The name mox stays where it is data or internal: package directories and
+    the `pkg=mox` of its logs; `domains.conf`; `/etc/moxsubmit.conf` and
+    `moxsubmit.failures`; the `moxversion` file in backups; the environment
+    variables `MOX_SOCKETS` and `MOX_FILES` between muxx's own processes; the
+    `x-mox-csrf` header between the web pages and the server; the `api` label
+    of the web API metrics (`moxadmin`, `moxaccount`, `moxwebmail`), which
+    dashboards use; `localserve`'s directory, account and address
+    (`mox@localhost`); names of temporary and exported files (`.mox:2,` in a
+    maildir export, `From mox` in an mbox); the drag and drop type of webmail;
+    links to mox, `mox.example` in examples, and test data.
+  - `quickstart` takes its resolver from a variable (`quickstartResolver`), so
+    `TestQuickstart` can run it: it writes the first configuration of every
+    installation and only the Docker integration test ran it. It still exits
+    the program on an error, which ends a test run.
+  - Left as is: the pages of the webhook queue and of retired webhooks in the
+    admin interface share about 70 lines, spread over the functions. One
+    function for both would need a condition at each of about 15 places and
+    two filter types, for no shorter code.
+  - `mox.service` and `mox.freebsd.rc` are `muxx.service` and
+    `muxx.freebsd.rc` in the source, as they were already written by
+    quickstart.
 - 2026-12-17: the Go module is `github.com/dwlfrth/muxx`, the repository's
   public home, so `go install github.com/dwlfrth/muxx@<commit>` works. Only the
   path changed: package directories (`mox-`, `moxvar`, `moxio`, ...) keep their
@@ -81,7 +128,7 @@ evidence corrects an entry, qualify it in place; do not delete it.
   - The message parser (`message/part.go`) refuses headers over 256 KB
     (`MaxHeaderSize`, Exchange Online's limit), more than 1000 parts, and
     encoded embedded messages over 20 MB decoded. Such a message is stored
-    as a single part, and counted in `mox_store_parse_limit_hit_total`.
+    as a single part, and counted in `muxx_store_parse_limit_hit_total`.
   - SMTP refuses at DATA a message whose header is over 224 KB, for delivery and
     submission alike. That leaves room for the headers muxx adds before
     storing.

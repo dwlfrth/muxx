@@ -27,7 +27,6 @@ import (
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/mlog"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/smtp"
 )
 
@@ -124,13 +123,13 @@ func (p *staticPreparer) logLevels() map[string]slog.Level {
 func (p *staticPreparer) user() {
 	c := p.c
 	if c.User == "" {
-		c.User = moxvar.ProductName()
+		c.User = "muxx"
 	}
 	u, err := user.Lookup(c.User)
 	if err != nil {
 		uid, err := strconv.ParseUint(c.User, 10, 32)
 		if err != nil {
-			p.errorf("parsing unknown user %s as uid: %v (hint: add user %s with \"useradd -d $PWD %s\" or specify a different username on the quickstart command-line)", c.User, err, moxvar.ProductName(), moxvar.ProductName())
+			p.errorf("parsing unknown user %s as uid: %v (hint: add user muxx with \"useradd -d $PWD muxx\" or specify a different username on the quickstart command-line)", c.User, err)
 		} else {
 			// We assume the same gid as uid.
 			c.UID = uint32(uid)

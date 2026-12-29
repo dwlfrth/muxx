@@ -14,7 +14,6 @@ import (
 
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/webhook"
 )
@@ -58,7 +57,7 @@ func printExample(c *cmd, examples []example) {
 	if match == nil {
 		log.Fatalln("not found")
 	}
-	fmt.Print(moxvar.Rename(match()))
+	fmt.Print(match())
 }
 
 var configExamples = []example{
@@ -102,7 +101,7 @@ WebHandlers:
 			# With ListFiles true, if a directory does not contain an index.html, the contents are listed.
 			ListFiles: true
 			ResponseHeaders:
-				X-Mox: hi
+				X-Muxx: hi
 	-
 		LogName: redir
 		Domain: www.mox.example
@@ -156,7 +155,7 @@ WebHandlers:
 	{
 		"transport",
 		func() string {
-			const moxconf = `# Snippet for mox.conf, defining a transport called Example that connects on the
+			const moxconf = `# Snippet for muxx.conf, defining a transport called Example that connects on the
 # SMTP submission with TLS port 465 ("submissions"), authenticating with
 # SCRAM-SHA-256-PLUS (other providers may not support SCRAM-SHA-256-PLUS, but they
 # typically do support the older CRAM-MD5).:

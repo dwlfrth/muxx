@@ -178,8 +178,8 @@ func rspamdAnalyze(ctx context.Context, log mlog.Log, d delivery, mailbox string
 	if err != nil {
 		rspamd.CheckResult(rspamd.ResultFallback)
 		rspamd.CheckFailed(failReason)
-		log.Errorx("rspamd check failed, mox's own checks decide", err)
-		addReasonText("rspamd: %s, mox's own checks decide", reasonErr)
+		log.Errorx("rspamd check failed, muxx's own checks decide", err)
+		addReasonText("rspamd: %s, muxx's own checks decide", reasonErr)
 		return analysis{}, false
 	}
 	// The reason header does not name the earlier recipient: it may be a Bcc.

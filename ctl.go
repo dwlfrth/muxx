@@ -769,7 +769,7 @@ func servectlcmd(ctx context.Context, xctl *ctl, cid int64, shutdown func()) {
 		sup := webapi.Suppression{
 			Account: account,
 			Manual:  true,
-			Reason:  "added through mox cli",
+			Reason:  "added through muxx cli",
 		}
 		err := queue.SuppressionAdd(ctx, addr.Path(), &sup)
 		xctl.xcheck(err, "adding suppression")

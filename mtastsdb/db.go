@@ -32,7 +32,7 @@ import (
 var (
 	metricGet = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_mtastsdb_get_total",
+			Name: "muxx_mtastsdb_get_total",
 			Help: "Number of Get by result.",
 		},
 		[]string{"result"},

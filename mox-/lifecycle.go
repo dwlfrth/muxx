@@ -30,9 +30,9 @@ func RestorePassedFiles() {
 	if s == "" {
 		var linuxhint string
 		if runtime.GOOS == "linux" {
-			linuxhint = " If you updated from v0.0.1, update the mox.service file to start as root (privileges are dropped): ./mox config printservice >mox.service && sudo systemctl daemon-reload && sudo systemctl restart mox."
+			linuxhint = " If you updated from v0.0.1, update the muxx.service file to start as root (privileges are dropped): ./muxx config printservice >muxx.service && sudo systemctl daemon-reload && sudo systemctl restart muxx."
 		}
-		pkglog.Fatal("mox must be started as root, and will drop privileges after binding required sockets (missing environment variable MOX_SOCKETS)." + linuxhint)
+		pkglog.Fatal("muxx must be started as root, and will drop privileges after binding required sockets (missing environment variable MOX_SOCKETS)." + linuxhint)
 	}
 
 	// 0,1,2 are stdin,stdout,stderr, 3 is the first passed fd (first listeners, then files).
@@ -211,7 +211,7 @@ func (c *connections) Register(nc net.Conn, protocol, listener string) {
 	if _, ok := c.gauges[ck]; !ok {
 		c.gauges[ck] = promauto.NewGaugeFunc(
 			prometheus.GaugeOpts{
-				Name: "mox_connections_count",
+				Name: "muxx_connections_count",
 				Help: "Open connections, per protocol/listener.",
 				ConstLabels: prometheus.Labels{
 					"protocol": protocol,

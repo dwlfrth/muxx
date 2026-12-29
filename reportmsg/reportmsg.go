@@ -14,7 +14,6 @@ import (
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxio"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/smtp"
 )
 
@@ -79,7 +78,7 @@ func Compose(mf *os.File, m Message) (c Composed, rerr error) {
 	messageID := fmt.Sprintf("<%s>", mox.MessageIDGen(xc.SMTPUTF8))
 	xc.Header("Message-Id", messageID)
 	xc.Header("Date", time.Now().Format(message.RFC5322Z))
-	xc.Header("User-Agent", moxvar.ProductName())
+	xc.Header("User-Agent", "muxx")
 	xc.Header("Auto-Submitted", "auto-generated") // ../rfc/3834:763
 	xc.Header("MIME-Version", "1.0")
 

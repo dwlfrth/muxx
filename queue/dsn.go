@@ -34,7 +34,7 @@ import (
 var (
 	metricDMARCReportFailure = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_queue_dmarcreport_failure_total",
+			Name: "muxx_queue_dmarcreport_failure_total",
 			Help: "Permanent failures to deliver a DMARC report.",
 		},
 	)

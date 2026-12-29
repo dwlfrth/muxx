@@ -29,7 +29,7 @@ import (
 
 var metricDNSBL = promauto.NewGaugeVec(
 	prometheus.GaugeOpts{
-		Name: "mox_dnsbl_ips_success",
+		Name: "muxx_dnsbl_ips_success",
 		Help: "DNSBL lookups to configured DNSBLs of our IPs.",
 	},
 	[]string{
@@ -140,7 +140,7 @@ func monitorDNSBL(log mlog.Log) {
 
 // also see localserve.go, code is similar or even shared.
 func cmdServe(c *cmd) {
-	c.help = `Start mox, serving SMTP/IMAP/HTTPS.
+	c.help = `Start muxx, serving SMTP/IMAP/HTTPS.
 
 Incoming email is accepted over SMTP. Email can be retrieved by users using
 IMAP. HTTP listeners are started for the admin/account web interfaces, and for
@@ -171,7 +171,7 @@ Only implemented on unix systems, not Windows.
 		runtime.GOMAXPROCS(1)
 
 		moxconf, err := filepath.Abs(mox.ConfigStaticPath)
-		log.Check(err, "finding absolute mox.conf path")
+		log.Check(err, "finding absolute muxx.conf path")
 		domainsconf, err := filepath.Abs(mox.ConfigDynamicPath)
 		log.Check(err, "finding absolute domains.conf path")
 
@@ -346,8 +346,8 @@ func fixperms(log mlog.Log, workdir, configdir, datadir string, moxuid, moxgid u
 	//	$configdir mox:root 0750 + setgid, and recursively (but files 0640)
 	//	$datadir mox:root 0750 + setgid, and recursively (but files 0640)
 	//	$workdir/mox (binary, optional) root:mox 0750
-	//	$workdir/mox.service (systemd service file, optional) root:root 0644
-	//	$workdir/mox.rc (FreeBSD service file, optional) root:root 0555
+	//	$workdir/muxx.service (systemd service file, optional) root:root 0644
+	//	$workdir/muxx.rc (FreeBSD service file, optional) root:root 0555
 
 	const root = 0
 	ensure(workdir, root, moxgid, 0751)
@@ -355,15 +355,15 @@ func fixperms(log mlog.Log, workdir, configdir, datadir string, moxuid, moxgid u
 	fixdata := ensure(datadir, moxuid, 0, fs.ModeSetgid|0750)
 
 	// Binary and systemd service file do not exist (there) when running under docker.
-	binary := filepath.Join(workdir, moxvar.ProductName())
+	binary := filepath.Join(workdir, "muxx")
 	if xexists(binary) {
 		ensure(binary, root, moxgid, 0750)
 	}
-	svc := filepath.Join(workdir, moxvar.ProductName()+".service")
+	svc := filepath.Join(workdir, "muxx.service")
 	if xexists(svc) {
 		ensure(svc, root, root, 0644)
 	}
-	svc = filepath.Join(workdir, moxvar.ProductName()+".rc")
+	svc = filepath.Join(workdir, "muxx.rc")
 	if xexists(svc) {
 		ensure(svc, root, root, 0555)
 	}

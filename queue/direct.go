@@ -41,38 +41,38 @@ var connectionCounter atomic.Int64
 var (
 	metricDestinations = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_queue_destinations_total",
-			Help: "Total destination (e.g. MX) lookups for delivery attempts, including those in mox_smtpclient_destinations_authentic_total.",
+			Name: "muxx_queue_destinations_total",
+			Help: "Total destination (e.g. MX) lookups for delivery attempts, including those in muxx_smtpclient_destinations_authentic_total.",
 		},
 	)
 	metricDestinationsAuthentic = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_queue_destinations_authentic_total",
+			Name: "muxx_queue_destinations_authentic_total",
 			Help: "Destination (e.g. MX) lookups for delivery attempts authenticated with DNSSEC so they are candidates for DANE verification.",
 		},
 	)
 	metricDestinationDANERequired = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_queue_destination_dane_required_total",
+			Name: "muxx_queue_destination_dane_required_total",
 			Help: "Total number of connections to hosts with valid TLSA records making DANE required.",
 		},
 	)
 	metricDestinationDANESTARTTLSUnverified = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_queue_destination_dane_starttlsunverified_total",
+			Name: "muxx_queue_destination_dane_starttlsunverified_total",
 			Help: "Total number of connections with required DANE where all TLSA records were unusable.",
 		},
 	)
 	metricDestinationDANEGatherTLSAErrors = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_queue_destination_dane_gathertlsa_errors_total",
+			Name: "muxx_queue_destination_dane_gathertlsa_errors_total",
 			Help: "Total number of connections where looking up TLSA records resulted in an error.",
 		},
 	)
 	// todo: recognize when "tls-required-no" message header caused a non-verifying certificate to be overridden. requires doing our own certificate validation after having set tls.Config.InsecureSkipVerify due to tls-required-no.
 	metricTLSRequiredNoIgnored = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_queue_tlsrequiredno_ignored_total",
+			Name: "muxx_queue_tlsrequiredno_ignored_total",
 			Help: "Delivery attempts with TLS policy findings ignored due to message with TLS-Required: No header. Does not cover case where TLS certificate cannot be PKIX-verified.",
 		},
 		[]string{
@@ -81,7 +81,7 @@ var (
 	)
 	metricRequireTLSUnsupported = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_queue_requiretls_unsupported_total",
+			Name: "muxx_queue_requiretls_unsupported_total",
 			Help: "Delivery attempts that failed due to message with REQUIRETLS.",
 		},
 		[]string{
@@ -90,7 +90,7 @@ var (
 	)
 	metricPlaintextFallback = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_queue_plaintext_fallback_total",
+			Name: "muxx_queue_plaintext_fallback_total",
 			Help: "Delivery attempts with fallback to plain text delivery.",
 		},
 	)

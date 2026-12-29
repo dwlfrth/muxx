@@ -28,7 +28,7 @@ import (
 
 var metricHTTPClient = promauto.NewHistogramVec(
 	prometheus.HistogramOpts{
-		Name:    "mox_httpclient_request_duration_seconds",
+		Name:    "muxx_httpclient_request_duration_seconds",
 		Help:    "HTTP requests lookups.",
 		Buckets: []float64{0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30},
 	},
@@ -75,20 +75,20 @@ func httpClientObserve(ctx context.Context, elog *slog.Logger, pkg, method strin
 func init() {
 	dane.MetricVerify = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_dane_verify_total",
-			Help: "Total number of DANE verification attempts, including mox_dane_verify_errors_total.",
+			Name: "muxx_dane_verify_total",
+			Help: "Total number of DANE verification attempts, including muxx_dane_verify_errors_total.",
 		},
 	)
 	dane.MetricVerifyErrors = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_dane_verify_errors_total",
+			Name: "muxx_dane_verify_errors_total",
 			Help: "Total number of DANE verification failures, causing connections to fail.",
 		},
 	)
 
 	dkim.MetricSign = counterVec{promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_dkim_sign_total",
+			Name: "muxx_dkim_sign_total",
 			Help: "DKIM messages signings, label key is the type of key, rsa or ed25519.",
 		},
 		[]string{
@@ -98,7 +98,7 @@ func init() {
 	dkim.MetricVerify = histogramVec{
 		promauto.NewHistogramVec(
 			prometheus.HistogramOpts{
-				Name:    "mox_dkim_verify_duration_seconds",
+				Name:    "muxx_dkim_verify_duration_seconds",
 				Help:    "DKIM verify, including lookup, duration and result.",
 				Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20},
 			},
@@ -111,7 +111,7 @@ func init() {
 
 	dmarc.MetricVerify = histogramVec{promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_dmarc_verify_duration_seconds",
+			Name:    "muxx_dmarc_verify_duration_seconds",
 			Help:    "DMARC verify, including lookup, duration and result.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20},
 		},
@@ -124,7 +124,7 @@ func init() {
 	dns.MetricLookup = histogramVec{
 		promauto.NewHistogramVec(
 			prometheus.HistogramOpts{
-				Name:    "mox_dns_lookup_duration_seconds",
+				Name:    "muxx_dns_lookup_duration_seconds",
 				Help:    "DNS lookups.",
 				Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30},
 			},
@@ -138,7 +138,7 @@ func init() {
 
 	dnsbl.MetricLookup = histogramVec{promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_dnsbl_lookup_duration_seconds",
+			Name:    "muxx_dnsbl_lookup_duration_seconds",
 			Help:    "DNSBL lookup",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20},
 		},
@@ -150,7 +150,7 @@ func init() {
 
 	iprev.MetricIPRev = histogramVec{promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_iprev_lookup_total",
+			Name:    "muxx_iprev_lookup_total",
 			Help:    "Number of iprev lookups.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30},
 		},
@@ -159,7 +159,7 @@ func init() {
 
 	mtasts.MetricGet = histogramVec{promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_mtasts_get_duration_seconds",
+			Name:    "muxx_mtasts_get_duration_seconds",
 			Help:    "MTA-STS get of policy, including lookup, duration and result.",
 			Buckets: []float64{0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20},
 		},
@@ -171,7 +171,7 @@ func init() {
 
 	smtpclient.MetricCommands = histogramVec{promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_smtpclient_command_duration_seconds",
+			Name:    "muxx_smtpclient_command_duration_seconds",
 			Help:    "SMTP client command duration and result codes in seconds.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30, 60, 120},
 		},
@@ -183,7 +183,7 @@ func init() {
 	)}
 	smtpclient.MetricTLSRequiredNoIgnored = counterVec{promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_smtpclient_tlsrequiredno_ignored_total",
+			Name: "muxx_smtpclient_tlsrequiredno_ignored_total",
 			Help: "Connection attempts with TLS policy findings ignored due to message with TLS-Required: No header. Does not cover case where TLS certificate cannot be PKIX-verified.",
 		},
 		[]string{
@@ -196,7 +196,7 @@ func init() {
 
 	spf.MetricVerify = histogramVec{promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_spf_verify_duration_seconds",
+			Name:    "muxx_spf_verify_duration_seconds",
 			Help:    "SPF verify, including lookup, duration and result.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20},
 		},
@@ -207,13 +207,13 @@ func init() {
 
 	subjectpass.MetricGenerate = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_subjectpass_generate_total",
+			Name: "muxx_subjectpass_generate_total",
 			Help: "Number of generated subjectpass challenges.",
 		},
 	)
 	subjectpass.MetricVerify = counterVec{promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_subjectpass_verify_total",
+			Name: "muxx_subjectpass_verify_total",
 			Help: "Number of subjectpass verifications.",
 		},
 		[]string{
@@ -223,7 +223,7 @@ func init() {
 
 	tlsrpt.MetricLookup = histogramVec{promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_tlsrpt_lookup_duration_seconds",
+			Name:    "muxx_tlsrpt_lookup_duration_seconds",
 			Help:    "TLSRPT lookups with result.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20, 30},
 		},

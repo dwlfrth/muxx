@@ -45,25 +45,25 @@ import (
 var (
 	metricMissingServerName = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_autotls_missing_servername_total",
+			Name: "muxx_autotls_missing_servername_total",
 			Help: "Number of failed TLS connection attempts with missing SNI where no fallback hostname was configured.",
 		},
 	)
 	metricUnknownServerName = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_autotls_unknown_servername_total",
+			Name: "muxx_autotls_unknown_servername_total",
 			Help: "Number of failed TLS connection attempts with an unrecognized SNI name where no fallback hostname was configured.",
 		},
 	)
 	metricCertRequestErrors = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_autotls_cert_request_errors_total",
+			Name: "muxx_autotls_cert_request_errors_total",
 			Help: "Number of errors trying to retrieve a certificate for a hostname, possibly ACME verification errors.",
 		},
 	)
 	metricCertput = promauto.NewCounter(
 		prometheus.CounterOpts{
-			Name: "mox_autotls_certput_total",
+			Name: "muxx_autotls_certput_total",
 			Help: "Number of certificate store puts.",
 		},
 	)
@@ -127,7 +127,7 @@ func Load(log mlog.Log, name, acmeDir, contactEmail, directoryURL string, renewB
 		block := &pem.Block{
 			Type: "PRIVATE KEY",
 			Headers: map[string]string{
-				"Note": fmt.Sprintf("PEM PKCS8 ECDSA private key generated for ACME provider %s by mox", name),
+				"Note": fmt.Sprintf("PEM PKCS8 ECDSA private key generated for ACME provider %s by muxx", name),
 			},
 			Bytes: der,
 		}

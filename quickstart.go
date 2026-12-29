@@ -37,61 +37,63 @@ import (
 	"github.com/dwlfrth/muxx/dnsbl"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/publicsuffix"
 	"github.com/dwlfrth/muxx/rdap"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
 )
 
-//go:embed mox.service
-var moxService string
+//go:embed muxx.service
+var muxxService string
 
-//go:embed mox.freebsd.rc
-var moxFreebsdRc string
+//go:embed muxx.freebsd.rc
+var muxxFreebsdRc string
+
+// quickstartResolver does the DNS lookups of quickstart. Replaced during tests.
+var quickstartResolver dns.Resolver = dns.StrictResolver{}
 
 func cmdQuickstart(c *cmd) {
 	c.params = "[-skipdial] [-existing-webserver] [-hostname host] $user@domain [$user | $uid]"
-	c.help = `Quickstart generates configuration files and prints instructions to quickly set up a mox instance.
+	c.help = `Quickstart generates configuration files and prints instructions to quickly set up a muxx instance.
 
 Quickstart writes configuration files, prints initial admin and account
 passwords, DNS records you should create. If you run it on Linux it writes a
-systemd service file and prints commands to enable and start mox as service.
+systemd service file and prints commands to enable and start muxx as service.
 
 All output is written to quickstart.log for later reference.
 
-The user or uid is optional, defaults to "mox", and is the user or uid/gid mox
+The user or uid is optional, defaults to "muxx", and is the user or uid/gid muxx
 will run as after initialization.
 
-Quickstart assumes mox will run on the machine you run quickstart on and uses
+Quickstart assumes muxx will run on the machine you run quickstart on and uses
 its host name and public IPs. On many systems the hostname is not a fully
 qualified domain name, but only the first dns "label", e.g. "mail" in case of
 "mail.example.org". If so, quickstart does a reverse DNS lookup to find the
 hostname, and as fallback uses the label plus the domain of the email address
-you specified. Use flag -hostname to explicitly specify the hostname mox will
+you specified. Use flag -hostname to explicitly specify the hostname muxx will
 run on.
 
-Mox is by far easiest to operate if you let it listen on port 443 (HTTPS) and
+Muxx is by far easiest to operate if you let it listen on port 443 (HTTPS) and
 80 (HTTP). TLS will be fully automatic with ACME with Let's Encrypt.
 
-You can run mox along with an existing webserver, but because of MTA-STS and
-autoconfig, you'll need to forward HTTPS traffic for two domains to mox. Run
-"mox quickstart -existing-webserver ..." to generate configuration files and
-instructions for configuring mox along with an existing webserver.
+You can run muxx along with an existing webserver, but because of MTA-STS and
+autoconfig, you'll need to forward HTTPS traffic for two domains to muxx. Run
+"muxx quickstart -existing-webserver ..." to generate configuration files and
+instructions for configuring muxx along with an existing webserver.
 
-But please first consider configuring mox on port 443. It can itself serve
+But please first consider configuring muxx on port 443. It can itself serve
 domains with HTTP/HTTPS, including with automatic TLS with ACME, is easily
 configured through both configuration files and admin web interface, and can act
 as a reverse proxy (and static file server for that matter), so you can forward
 traffic to your existing backend applications. Look for "WebHandlers:" in the
-output of "mox config describe-domains" and see the output of
-"mox config example webhandlers".
+output of "muxx config describe-domains" and see the output of
+"muxx config example webhandlers".
 `
 	var existingWebserver bool
 	var hostname string
 	var skipDial bool
-	c.flag.BoolVar(&existingWebserver, "existing-webserver", false, "use if a webserver is already running, so mox won't listen on port 80 and 443; you'll have to provide tls certificates/keys, and configure the existing webserver as reverse proxy, forwarding requests to mox.")
-	c.flag.StringVar(&hostname, "hostname", "", "hostname mox will run on, by default the hostname of the machine quickstart runs on; if specified, the IPs for the hostname are configured for the public listener")
+	c.flag.BoolVar(&existingWebserver, "existing-webserver", false, "use if a webserver is already running, so muxx won't listen on port 80 and 443; you'll have to provide tls certificates/keys, and configure the existing webserver as reverse proxy, forwarding requests to muxx.")
+	c.flag.StringVar(&hostname, "hostname", "", "hostname muxx will run on, by default the hostname of the machine quickstart runs on; if specified, the IPs for the hostname are configured for the public listener")
 	c.flag.BoolVar(&skipDial, "skipdial", false, "skip check for outgoing smtp (port 25) connectivity or for domain age with rdap")
 	args := c.Parse()
 	if len(args) != 1 && len(args) != 2 {
@@ -190,7 +192,7 @@ logging in with IMAP.
 		}
 	}
 
-	resolver := dns.StrictResolver{}
+	resolver := quickstartResolver
 	// We don't want to spend too much total time on the DNS lookups. Because DNS may
 	// not work during quickstart, and we don't want to loop doing requests and having
 	// to wait for a timeout each time.
@@ -204,7 +206,7 @@ logging in with IMAP.
 		fmt.Println("")
 		fatalf("checking dnssec support in resolver: %v", err)
 	} else if !resolverDNSSECResult.Authentic {
-		fmt.Print(moxvar.Rename(`
+		fmt.Print(`
 
 WARNING: It looks like the DNS resolvers configured on your system do not
 verify DNSSEC, or aren't trusted (by having loopback IPs or through "options
@@ -234,14 +236,14 @@ Troubleshooting hints:
   easier). "dig" also shows to which IP the DNS request was sent.
 - Ensure unbound has DNSSEC root keys available. See unbound config option
   "auto-trust-anchor-file" and the unbound-anchor command. Ensure the file exists.
-- Run "./mox dns lookup ns com." to simulate the DNSSEC check done by mox. The
+- Run "./muxx dns lookup ns com." to simulate the DNSSEC check done by muxx. The
   output should say "with dnssec".
 - The "delv" command can check whether a domain is DNSSEC-signed, but it does
   its own DNSSEC verification instead of relying on the resolver, so you cannot
   use it to check whether unbound is verifying DNSSEC correctly.
 - Increase logging in unbound, see options "verbosity" and "log-queries".
 
-`))
+`)
 	} else {
 		fmt.Println(" OK")
 	}
@@ -484,7 +486,7 @@ again with the -hostname flag.
 			fmt.Printf("\n")
 		}
 		dnswarned = true
-		fmt.Printf(moxvar.Rename(`
+		fmt.Printf(`
 WARNING: Quickstart assumed the hostname of this machine is %s and generates a
 config for that host, but could not retrieve that name from DNS:
 
@@ -496,11 +498,11 @@ This likely means one of two things:
    before continuing.
 2. The hostname mentioned is not the correct host name of this machine. You will
    have to replace the hostname in the suggested DNS records and generated
-   config/mox.conf file. Make sure your hostname resolves to your public IPs, and
+   config/muxx.conf file. Make sure your hostname resolves to your public IPs, and
    your public IPs resolve back (reverse) to your hostname.
 
 
-`), dnshostname, err)
+`, dnshostname, err)
 	} else if !domainDNSSECResult.Authentic {
 		if !dnswarned {
 			fmt.Printf("\n")
@@ -607,15 +609,15 @@ messages over SMTP.
 			}
 		}
 		if !ok {
-			fmt.Print(moxvar.Rename(`
+			fmt.Print(`
 WARNING: Could not verify outgoing smtp connections can be made, outgoing
 delivery may not be working. Many providers block outgoing smtp connections by
 default, requiring an explicit request or a cooldown period before allowing
 outgoing smtp connections. To send through a smarthost, configure a "Transport"
-in mox.conf and use it in "Routes" in domains.conf. See
-"mox config example transport".
+in muxx.conf and use it in "Routes" in domains.conf. See
+"muxx config example transport".
 
-`))
+`)
 		}
 
 		// Check if domain is recently registered.
@@ -680,34 +682,34 @@ listed in more DNS block lists, visit:
 	}
 
 	if defaultPublicListenerIPs {
-		log.Print(moxvar.Rename(`
+		log.Print(`
 WARNING: Could not find your public IP address(es). The "public" listener is
 configured to listen on 0.0.0.0 (IPv4) and :: (IPv6). If you don't change these
 to your actual public IP addresses, you will likely get "address in use" errors
-when starting mox because the "internal" listener binds to a specific IP
+when starting muxx because the "internal" listener binds to a specific IP
 address on the same port(s). If you are behind a NAT, instead configure the
 actual public IPs in the listener's "NATIPs" option.
 
-`))
+`)
 	}
 	if len(publicNATIPs) > 0 {
-		log.Print(moxvar.Rename(`
+		log.Print(`
 NOTE: Quickstart used the IPs of the host name of the mail server, but only
 found private IPs on the machine. This indicates this machine is behind a NAT,
 so the host IPs were configured in the NATIPs field of the public listeners. If
 you are behind a NAT that does not preserve the remote IPs of connections, you
 will likely experience problems accepting email due to IP-based policies. For
 example, SPF is a mechanism that checks if an IP address is allowed to send
-email for a domain, and mox uses IP-based (non)junk classification, and IP-based
+email for a domain, and muxx uses IP-based (non)junk classification, and IP-based
 rate-limiting both for accepting email and blocking bad actors (such as with too
 many authentication failures).
 
-`))
+`)
 	}
 
 	fmt.Printf("\n")
 
-	user := moxvar.ProductName()
+	user := "muxx"
 	if len(args) == 2 {
 		user = args[1]
 	}
@@ -776,7 +778,7 @@ many authentication failures).
 
 		fmt.Println(
 			`Placeholder paths to TLS certificates to be provided by the existing webserver
-have been placed in config/mox.conf and need to be edited.
+have been placed in config/muxx.conf and need to be edited.
 
 No private keys for the public listener have been generated for use with DANE.
 To configure DANE (which requires DNSSEC), set config field HostPrivateKeyFiles
@@ -881,7 +883,7 @@ and check the admin page for the needed DNS records.`)
 	sc.HostTLSRPT.Localpart = "tlsreports"
 	sc.HostTLSRPT.Mailbox = "TLSRPT"
 
-	mox.ConfigStaticPath = filepath.FromSlash("config/" + moxvar.ConfigFileName())
+	mox.ConfigStaticPath = filepath.FromSlash("config/muxx.conf")
 	mox.ConfigDynamicPath = filepath.FromSlash("config/domains.conf")
 
 	mox.Conf.DynamicLastCheck = time.Now() // Prevent error logging by Make calls below.
@@ -911,7 +913,7 @@ and check the admin page for the needed DNS records.`)
 	for _, bl := range public.SMTP.DNSBLs {
 		confstr = strings.ReplaceAll(confstr, "- "+bl+"\n", "#- "+bl+"\n")
 	}
-	xwritefile(filepath.FromSlash("config/"+moxvar.ConfigFileName()), []byte(moxvar.RenameComments(confstr)), 0660)
+	xwritefile(filepath.FromSlash("config/muxx.conf"), []byte(confstr), 0660)
 
 	// Generate domains config, and add a commented out example for delivery to a mailing list.
 	var db bytes.Buffer
@@ -951,11 +953,11 @@ and check the admin page for the needed DNS records.`)
 		ndests.WriteString("#\t\t" + line + "\n")
 	}
 	dconfstr := strings.ReplaceAll(db.String(), odests, ndests.String())
-	xwritefile(filepath.FromSlash("config/domains.conf"), []byte(moxvar.RenameComments(dconfstr)), 0660)
+	xwritefile(filepath.FromSlash("config/domains.conf"), []byte(dconfstr), 0660)
 
 	// Verify config.
 	loadTLSKeyCerts := !existingWebserver
-	mc, errs := mox.ParseConfig(context.Background(), c.log, filepath.FromSlash("config/"+moxvar.ConfigFileName()), true, loadTLSKeyCerts, false)
+	mc, errs := mox.ParseConfig(context.Background(), c.log, filepath.FromSlash("config/muxx.conf"), true, loadTLSKeyCerts, false)
 	if len(errs) > 0 {
 		if len(errs) > 1 {
 			log.Printf("checking generated config, multiple errors:")
@@ -1004,8 +1006,8 @@ autoconfig/autodiscover does not work, use these settings:
 	printClientConfig(domain)
 
 	if existingWebserver {
-		fmt.Printf(moxvar.Rename(`
-Configuration files have been written to config/mox.conf and
+		fmt.Printf(`
+Configuration files have been written to config/muxx.conf and
 config/domains.conf.
 
 Create the DNS records below, by adding them to your zone file or through the
@@ -1017,30 +1019,30 @@ You must configure your existing webserver to forward requests for:
 	https://mta-sts.%s/
 	https://autoconfig.%s/
 
-To mox, at:
+To muxx, at:
 
 	http://127.0.0.1:81
 
 If it makes it easier to get a TLS certificate for %s, you can add a
 reverse proxy for that hostname too.
 
-You must edit mox.conf and configure the paths to the TLS certificates and keys.
-The paths are relative to config/ directory that holds mox.conf! To test if your
+You must edit muxx.conf and configure the paths to the TLS certificates and keys.
+The paths are relative to config/ directory that holds muxx.conf! To test if your
 config is valid, run:
 
-	./mox config test
+	./muxx config test
 
 The DNS records to add:
-`), domain.ASCII, domain.ASCII, dnshostname.ASCII)
+`, domain.ASCII, domain.ASCII, dnshostname.ASCII)
 	} else {
-		fmt.Print(moxvar.Rename(`
-Configuration files have been written to config/mox.conf and
+		fmt.Print(`
+Configuration files have been written to config/muxx.conf and
 config/domains.conf. You should review them. Then create the DNS records below,
 by adding them to your zone file or through the web interface of your DNS
-operator. You can also skip creating the DNS records and start mox immediately.
+operator. You can also skip creating the DNS records and start muxx immediately.
 The admin interface can show these same records, and has a page to check they
 have been configured correctly. The DNS records to add:
-`))
+`)
 	}
 
 	// We do not verify the records exist: If they don't exist, we would only be
@@ -1059,56 +1061,53 @@ or if you are sending email for your domain from other machines/services, you
 should understand the consequences of the DNS records above before
 continuing!
 `)
-	if os.Getenv(moxvar.EnvName("_DOCKER")) == "" {
-		fmt.Print(moxvar.Rename(`
-You can now start mox with "./mox serve", as root.
-`))
+	if os.Getenv("MUXX_DOCKER") == "" {
+		fmt.Print(`
+You can now start muxx with "./muxx serve", as root.
+`)
 	} else {
-		fmt.Print(moxvar.Rename(`
-You can now start the mox container.
-`))
+		fmt.Print(`
+You can now start the muxx container.
+`)
 	}
-	fmt.Print(moxvar.Rename(`
-File ownership and permissions are automatically set correctly by mox when
-starting up. You may want to enable mox as a service.
+	fmt.Print(`
+File ownership and permissions are automatically set correctly by muxx when
+starting up. You may want to enable muxx as a service.
 
-`))
+`)
 
 	// For now, we only give service config instructions for linux when not running in docker.
-	if runtime.GOOS == "linux" && os.Getenv(moxvar.EnvName("_DOCKER")) == "" {
+	if runtime.GOOS == "linux" && os.Getenv("MUXX_DOCKER") == "" {
 		pwd, err := os.Getwd()
 		if err != nil {
 			log.Printf("current working directory: %v", err)
-			pwd = "/home/" + moxvar.ProductName()
+			pwd = "/home/muxx"
 		}
-		// For builds as a distribution, the service is named after it.
-		service := strings.ReplaceAll(moxService, "mox", moxvar.ProductName())
-		service = strings.ReplaceAll(service, "/home/"+moxvar.ProductName(), pwd)
-		xwritefile(moxvar.ProductName()+".service", []byte(service), 0644)
-		fmt.Print(moxvar.Rename(`See mox.service for a systemd service file. To enable and start:
+		service := strings.ReplaceAll(muxxService, "/home/muxx", pwd)
+		xwritefile("muxx.service", []byte(service), 0644)
+		fmt.Print(`See muxx.service for a systemd service file. To enable and start:
 
-	sudo chmod 644 mox.service
-	sudo systemctl enable $PWD/mox.service
-	sudo systemctl start mox.service
-	sudo journalctl -f -u mox.service # See logs
-`))
+	sudo chmod 644 muxx.service
+	sudo systemctl enable $PWD/muxx.service
+	sudo systemctl start muxx.service
+	sudo journalctl -f -u muxx.service # See logs
+`)
 	} else if runtime.GOOS == "freebsd" {
-		rc := strings.ReplaceAll(moxFreebsdRc, "mox", moxvar.ProductName())
-		xwritefile(moxvar.ProductName()+".freebsd.rc", []byte(rc), 0555)
-		fmt.Print(moxvar.Rename(`See mox.freebsd.rc for a FreeBSD rc file. To enable and start, run as root:
+		xwritefile("muxx.freebsd.rc", []byte(muxxFreebsdRc), 0555)
+		fmt.Print(`See muxx.freebsd.rc for a FreeBSD rc file. To enable and start, run as root:
 
 	mkdir -p /usr/local/etc/rc.d/
-	cp -a mox.freebsd.rc /usr/local/etc/rc.d/mox
-	sysrc mox_workdir=$PWD # Only needed if not /home/mox
-	service mox enable
-	service mox start
-	service mox status
-	tail -f /var/log/mox.log # See logs
-`))
+	cp -a muxx.freebsd.rc /usr/local/etc/rc.d/muxx
+	sysrc muxx_workdir=$PWD # Only needed if not /home/muxx
+	service muxx enable
+	service muxx start
+	service muxx status
+	tail -f /var/log/muxx.log # See logs
+`)
 	}
 
-	fmt.Print(moxvar.Rename(`
-After starting mox, the web interfaces are served at:
+	fmt.Print(`
+After starting muxx, the web interfaces are served at:
 
 http://localhost/         - account (email address as username)
 http://localhost/webmail/ - webmail (email address as username)
@@ -1119,16 +1118,16 @@ To access these from your browser, run
 http://localhost:8080/[...].
 
 If you run into problem, have questions/feedback or found a bug, please let us
-know. Mox needs your help!
+know. Muxx needs your help!
 
 Enjoy!
-`))
+`)
 
 	if !existingWebserver {
-		fmt.Print(moxvar.Rename(`
-PS: If you want to run mox along side an existing webserver that uses port 443
-and 80, see "mox help quickstart" with the -existing-webserver option.
-`))
+		fmt.Print(`
+PS: If you want to run muxx along side an existing webserver that uses port 443
+and 80, see "muxx help quickstart" with the -existing-webserver option.
+`)
 	}
 
 	cleanupPaths = nil

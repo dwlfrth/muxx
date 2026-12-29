@@ -23,7 +23,6 @@ import (
 	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
-	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/publicsuffix"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/store"
@@ -65,7 +64,7 @@ type analysis struct {
 	dmarcReport         *dmarcrpt.Feedback // Validated DMARC aggregate report, not yet stored.
 	tlsReport           *tlsrpt.Report     // Validated TLS report, not yet stored.
 	reason              string             // If non-empty, reason for this decision. Values from reputationMethod and reason* below.
-	reasonText          []string           // Additional details for reason, human-readable, added to X-Mox-Reason header.
+	reasonText          []string           // Additional details for reason, human-readable, added to X-Muxx-Reason header.
 	dmarcOverrideReason string             // If set, one of dmarcrpt.PolicyOverride
 	// Additional headers to add during delivery. Used for reasons a message to a
 	// dmarc/tls reporting address isn't processed.
@@ -222,7 +221,7 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 	if d.destination.DMARCReports {
 		var errmsg string
 		if dmarcReport, errmsg = parseDMARCReport(log, d); errmsg != "" {
-			headers += moxvar.HeaderPrefix() + "DMARCReport-Error: " + errmsg + "\r\n"
+			headers += "X-Muxx-DMARCReport-Error: " + errmsg + "\r\n"
 		}
 	}
 
@@ -232,7 +231,7 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 	if d.destination.HostTLSReports || d.destination.DomainTLSReports {
 		var errmsg string
 		if tlsReport, errmsg = parseTLSReport(ctx, log, d); errmsg != "" {
-			headers += moxvar.HeaderPrefix() + "TLSReport-Error: " + errmsg + "\r\n"
+			headers += "X-Muxx-TLSReport-Error: " + errmsg + "\r\n"
 		}
 	}
 

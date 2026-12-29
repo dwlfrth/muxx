@@ -248,7 +248,7 @@ The next delivery attempt is adjusted by the duration parameter. If the -now
 flag is set, the new delivery attempt is set to the duration added to the
 current time, instead of added to the current scheduled time.
 
-Schedule immediate delivery with "mox queue schedule -now 0".
+Schedule immediate delivery with "muxx queue schedule -now 0".
 `
 	var fromNow bool
 	c.flag.BoolVar(&fromNow, "now", false, "schedule for duration relative to current time instead of relative to current next delivery attempt for messages")
@@ -615,7 +615,7 @@ The next delivery attempt is adjusted by the duration parameter. If the -now
 flag is set, the new delivery attempt is set to the duration added to the
 current time, instead of added to the current scheduled time.
 
-Schedule immediate delivery with "mox queue webhook schedule -now 0".
+Schedule immediate delivery with "muxx queue webhook schedule -now 0".
 `
 	var fromNow bool
 	c.flag.BoolVar(&fromNow, "now", false, "schedule for duration relative to current time instead of relative to current next delivery attempt for webhooks")

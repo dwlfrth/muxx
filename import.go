@@ -25,11 +25,11 @@ import (
 
 // todo: add option to trust imported messages, causing us to look at Authentication-Results and Received-SPF headers and add eg verified spf/dkim/dmarc domains to our store, to jumpstart reputation.
 
-const importCommonHelp = `The mbox/maildir archive is accessed and imported by the running mox process, so
+const importCommonHelp = `The mbox/maildir archive is accessed and imported by the running muxx process, so
 it must have access to the archive files. The default suggested systemd service
-file isolates mox from most of the file system, with only the "data/" directory
+file isolates muxx from most of the file system, with only the "data/" directory
 accessible, so you may want to put the mbox/maildir archive files in a
-directory like "data/import/" to make it available to mox.
+directory like "data/import/" to make it available to muxx.
 
 By default, messages will train the junk filter based on their flags and, if
 "automatic junk flags" configuration is set, based on mailbox naming.
@@ -82,7 +82,7 @@ func cmdXImportMaildir(c *cmd) {
 	c.help = `Import a maildir into an account by directly accessing the data directory.
 
 
-See "mox help import maildir" for details.
+See "muxx help import maildir" for details.
 `
 	xcmdXImport(false, c)
 }
@@ -92,7 +92,7 @@ func cmdXImportMbox(c *cmd) {
 	c.params = "$accountdir $mailboxname $mbox"
 	c.help = `Import an mbox into an account by directly accessing the data directory.
 
-See "mox help import mbox" for details.
+See "muxx help import mbox" for details.
 `
 	xcmdXImport(true, c)
 }

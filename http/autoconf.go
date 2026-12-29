@@ -22,14 +22,14 @@ import (
 var (
 	metricAutoconf = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_autoconf_request_total",
+			Name: "muxx_autoconf_request_total",
 			Help: "Number of autoconf requests.",
 		},
 		[]string{"domain"},
 	)
 	metricAutodiscover = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_autodiscover_request_total",
+			Name: "muxx_autodiscover_request_total",
 			Help: "Number of autodiscover requests.",
 		},
 		[]string{"domain"},

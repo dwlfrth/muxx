@@ -1,0 +1,66 @@
+#!/bin/sh
+#
+# Author: Thorsten Mühlfelder
+
+# PROVIDE: muxx
+# REQUIRE: FILESYSTEMS netif
+# KEYWORD: shutdown
+
+# To enable muxx run: service muxx enable
+# Or add the following lines to /etc/rc.conf to enable muxx:
+# muxx_enable="YES"
+
+# Note: muxx defaults to drop privileges to a user called muxx
+
+# Optional settings:
+# muxx_logfile (string):    Full path to the muxx log file (/var/log/muxx)
+# muxx_workdir (string):    Directory where muxx config and data can be found (/home/muxx)
+# muxx_flags (string):      Extra flags passed to muxx
+
+. /etc/rc.subr
+
+name=muxx
+rcvar=muxx_enable
+
+load_rc_config $name
+
+: ${muxx_enable:=NO}
+: ${muxx_logfile:=/var/log/muxx.log}
+: ${muxx_workdir:=/home/muxx}
+: ${muxx_flags:=""}
+
+pidfile=/var/run/muxx.pid
+daemonpidfile=/var/run/daemon_muxx.pid
+procname=/usr/local/bin/muxx
+
+command=/usr/sbin/daemon
+command_args="--child-pidfile ${pidfile} --supervisor-pidfile ${daemonpidfile} --sighup --output-file ${muxx_logfile}"
+
+start_cmd=muxx_start
+start_precmd=muxx_startprecmd
+
+muxx_startprecmd() {
+	if [ ! -d "${muxx_workdir}" ]; then
+		echo "Error: ${muxx_workdir} not found."
+		exit 1
+	fi
+	if [ ! -f "${muxx_workdir}/config/muxx.conf" ]; then
+		echo "Error: muxx.conf not found. First run quickstart:"
+		echo "  cd ${muxx_workdir}"
+		echo "  muxx quickstart postmaster@example.com"
+		exit 1
+	fi
+}
+
+muxx_start() {
+	echo "Starting ${name}."
+	if [ -d ${muxx_workdir} ]; then
+		cd "${muxx_workdir}"
+		${command} ${command_args} ${procname} serve ${muxx_flags}
+	else
+		echo "Error: ${muxx_workdir} not found."
+		exit 1
+	fi
+}
+
+run_rc_command $1

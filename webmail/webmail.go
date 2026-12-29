@@ -85,7 +85,7 @@ var (
 	// Similar between ../webmail/webmail.go:/metricSubmission and ../smtpserver/server.go:/metricSubmission and ../webapisrv/server.go:/metricSubmission
 	metricSubmission = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_webmail_submission_total",
+			Name: "muxx_webmail_submission_total",
 			Help: "Webmail message submission results, known values (those ending with error are server errors): ok, badfrom, messagelimiterror, recipientlimiterror, queueerror, storesenterror, domaindisabled.",
 		},
 		[]string{
@@ -94,7 +94,7 @@ var (
 	)
 	metricServerErrors = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_webmail_errors_total",
+			Name: "muxx_webmail_errors_total",
 			Help: "Webmail server errors, known values: dkimsign, submit.",
 		},
 		[]string{
@@ -103,7 +103,7 @@ var (
 	)
 	metricSSEConnections = promauto.NewGauge(
 		prometheus.GaugeOpts{
-			Name: "mox_webmail_sse_connections",
+			Name: "muxx_webmail_sse_connections",
 			Help: "Number of active webmail SSE connections.",
 		},
 	)

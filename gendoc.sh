@@ -8,17 +8,17 @@ test -x ./muxx
 (
 cat <<EOF
 /*
-Command mox is a modern, secure, full-featured, open source mail server for
+Command muxx is a modern, secure, full-featured, open source mail server for
 low-maintenance self-hosted email.
 
-Mox is started with the "serve" subcommand, but mox also has many other
+Muxx is started with the "serve" subcommand, but muxx also has many other
 subcommands.
 
-Many of those commands talk to a running mox instance, through the ctl file in
+Many of those commands talk to a running muxx instance, through the ctl file in
 the data directory. Specify the configuration file (that holds the path to the
-data directory) through the -config flag or MOXCONF environment variable.
+data directory) through the -config flag or MUXXCONF environment variable.
 
-Commands that don't talk to a running mox instance are often for
+Commands that don't talk to a running muxx instance are often for
 testing/debugging email functionality. For example for parsing an email message,
 or looking up SPF/DKIM/DMARC records.
 
@@ -49,13 +49,13 @@ cat <<EOF
 /*
 Package config holds the configuration file definitions.
 
-Mox uses two config files:
+Muxx uses two config files:
 
-1. mox.conf, also called the static configuration file.
+1. muxx.conf, also called the static configuration file.
 2. domains.conf, also called the dynamic configuration file.
 
 The static configuration file is never reloaded during the lifetime of a
-running mox instance. After changes to mox.conf, mox must be restarted for the
+running muxx instance. After changes to muxx.conf, muxx must be restarted for the
 changes to take effect.
 
 The dynamic configuration file is reloaded automatically when it changes.
@@ -81,7 +81,7 @@ The config files are in "sconf" format. Properties of sconf files:
 See https://pkg.go.dev/github.com/mjl-/sconf for details.
 
 
-# mox.conf
+# muxx.conf
 
 EOF
 ./muxx config describe-static | sed 's/^/	/'
@@ -97,9 +97,9 @@ cat <<EOF
 
 # Examples
 
-Mox includes configuration files to illustrate common setups. You can see these
-examples with "mox config example", and print a specific example with "mox
-config example <name>". Below are all examples included in mox.
+Muxx includes configuration files to illustrate common setups. You can see these
+examples with "muxx config example", and print a specific example with "muxx
+config example <name>". Below are all examples included in muxx.
 
 EOF
 

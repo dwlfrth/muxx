@@ -872,7 +872,7 @@ type Settings struct {
 	// If true, don't show shortcuts in webmail after mouse interaction.
 	NoShowShortcuts bool
 
-	// Additional headers to display in message view. E.g. Delivered-To, User-Agent, X-Mox-Reason.
+	// Additional headers to display in message view. E.g. Delivered-To, User-Agent, X-Muxx-Reason.
 	ShowHeaders []string
 }
 

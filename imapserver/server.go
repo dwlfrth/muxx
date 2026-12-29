@@ -77,7 +77,7 @@ import (
 var (
 	metricIMAPConnection = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "mox_imap_connection_total",
+			Name: "muxx_imap_connection_total",
 			Help: "Incoming IMAP connections.",
 		},
 		[]string{
@@ -86,7 +86,7 @@ var (
 	)
 	metricIMAPCommands = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "mox_imap_command_duration_seconds",
+			Name:    "muxx_imap_command_duration_seconds",
 			Help:    "IMAP command duration and result codes in seconds.",
 			Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.100, 0.5, 1, 5, 10, 20},
 		},
@@ -917,7 +917,7 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 	select {
 	case <-mox.Shutdown.Done():
 		// ../rfc/9051:5381
-		c.xwritelinef("* BYE mox shutting down")
+		c.xwritelinef("* BYE muxx shutting down")
 		return
 	default:
 	}
@@ -951,9 +951,9 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 
 	if c.account != nil && !c.noPreauth {
 		c.state = stateAuthenticated
-		c.xwritelinef("* PREAUTH [CAPABILITY %s] mox imap welcomes %s", c.capabilities(), c.username)
+		c.xwritelinef("* PREAUTH [CAPABILITY %s] muxx imap welcomes %s", c.capabilities(), c.username)
 	} else {
-		c.xwritelinef("* OK [CAPABILITY %s] mox imap", c.capabilities())
+		c.xwritelinef("* OK [CAPABILITY %s] muxx imap", c.capabilities())
 	}
 
 	for {
@@ -2332,9 +2332,9 @@ func (c *conn) cmdID(tag, cmd string, p *parser) {
 	// Response syntax: ../rfc/2971:243
 	// We send our name, and only the version for authenticated users. ../rfc/2971:193
 	if c.state == stateAuthenticated || c.state == stateSelected {
-		c.xbwritelinef(`* ID ("name" "%s" "version" %s)`, moxvar.ProductName(), string0(moxvar.Version).pack(c))
+		c.xbwritelinef(`* ID ("name" "muxx" "version" %s)`, string0(moxvar.Version).pack(c))
 	} else {
-		c.xbwritelinef(`* ID ("name" "%s")`, moxvar.ProductName())
+		c.xbwritelinef(`* ID ("name" "muxx")`)
 	}
 	c.ok(tag, cmd)
 }

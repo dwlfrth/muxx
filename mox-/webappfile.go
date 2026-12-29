@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/dwlfrth/muxx/mlog"
-	"github.com/dwlfrth/muxx/moxvar"
 )
 
 // WebappFile serves a merged HTML and JS webapp as a single compressed, cacheable
@@ -102,9 +101,6 @@ func (a *WebappFile) update() error {
 			return fmt.Errorf("reading custom js: %v", err)
 		}
 	}
-
-	// For builds as a distribution, the page title uses its name.
-	html = moxvar.RenameTitle(html)
 
 	beforeCSS, rest, ok := bytes.Cut(html, []byte(`/* css placeholder */`))
 	if !ok {
