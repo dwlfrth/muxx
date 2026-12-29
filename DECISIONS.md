@@ -527,6 +527,39 @@ evidence corrects an entry, qualify it in place; do not delete it.
     send with a person's name: it informs, and does not affect delivery.
   - Left as is: the domain's SPF record with `~all`, lookalike domains, and names
     of recipients, sent as the user has them.
+- 2026-12-28: an audit of the whole repository. Decided with it:
+  - Removing an account first saves the configuration, which can refuse it (the
+    postmaster account), and only then drops its queued messages. They get no
+    bounce: the account it would be delivered to is gone.
+  - The junk filter also stores words seen for the first time when training one
+    message (`Train`), where `TrainDir` skips them. Skipping them there would make
+    undoing a training wrong: it cannot tell that a word was not counted, and
+    would remove the count of another message. The bloom filter stays, it also
+    decides which words of a long text are read (`knownWords`).
+  - An mbox export writes the time received in UTC, as the import reads it. Files
+    exported before have the server's local time, and are not corrected.
+  - An mbox import leaves out the empty line that ends a message in the file,
+    and the `Status`, `X-Status` and `X-Keywords` header lines, also from files
+    of other programs: they are how an mbox file stores flags, an export writes
+    them again, and with them a message changed with each export and import. A
+    message without a line break at its end gets one when exported, once.
+  - `RenewBefore` of an ACME provider is used now: it was documented, and never
+    passed on (in mox too). The certificate library takes at most 30 days, and
+    without the setting a third of the certificate's lifetime.
+  - `staticcheck` runs with all its checks in CI (`-checks all`), which adds
+    the form of comments on exported names. The 68 it reported are fixed;
+    several named another type or function than the one they are on.
+  - `google.golang.org/protobuf`, which the metrics library needs, is updated
+    to v1.36.12: v1.31.0 has GO-2024-2611. muxx's code did not reach it, so the
+    scan passed; the update is so that it stays that way.
+  - A maildir export writes the letters for flags and labels in ASCII order, as
+    the format asks: labels get their letter in the order they first occur.
+  - Left as is: a server that stops halfway through removing an account leaves
+    what the account has in the queue. The account is gone from the
+    configuration first, the queue is cleared in steps after it, and its
+    waiting messages are still sent. Finishing it at the next start would need
+    a record of removals in progress, for a case that needs a crash in those
+    milliseconds; an admin drops the messages by account name.
 
 ## Authentication decisions
 

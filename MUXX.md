@@ -178,7 +178,19 @@ What a logged-in user can reach was reviewed the same way:
   public keys. Domain names must be possible in DNS: labels of 1 to 63 bytes.
 - **Admin pages:** a report overview stops at 20 MB of reports, with a note. A
   settings change that is refused leaves the running configuration as it was.
-- **Import:** an import lists at most 1000 problems.
+  Removing an account ends its logins and removes what it has in the queue:
+  messages waiting to be sent are dropped without a bounce, and its history of
+  sent messages and webhooks, its suppression list and its hold rules are
+  removed. A removal that is refused, as for the postmaster account, changes
+  nothing.
+- **Import:** an import lists at most 1000 problems. A message from an mbox file
+  is stored without the empty line that ends it in the file, and without the
+  `Status`, `X-Status` and `X-Keywords` lines, which become its flags and
+  labels.
+- **Export:** labels are exported too; those that cannot be are listed in
+  `errors.txt`. An mbox export writes the time received in UTC, as the import
+  reads it, and keeps a message without a line break at its end apart from the
+  next.
 - **`domains.conf`** is written to a temporary file next to it and renamed
   over it, and read back before that. It is written in place, as before,
   when it is a symlink, when its directory is not writable, or when it
@@ -219,7 +231,8 @@ The paths an outgoing message takes were reviewed the same way:
 - `muxx sendmail` with `-t` takes one recipient, as its help says, and refuses
   more; its error messages do not show the configuration.
 - `muxx reassignuids` with a mailbox changes only that mailbox.
-- `muxx backup` may write to a directory inside the data directory.
+- `muxx backup` may write to a directory inside the data directory, and works
+  after a backup was restored.
 - `muxx queue transport` refuses a transport that is not configured.
 - `muxx localserve -initonly` no longer deletes an existing directory when it
   fails.
@@ -228,6 +241,9 @@ The paths an outgoing message takes were reviewed the same way:
 - The `pkg` label of the DNS lookup metrics names the caller, such as `spf` or
   `dkim`; it was
   empty for those.
+- `RenewBefore` of an ACME provider is used: how long before it expires a
+  certificate is renewed, at most 30 days. mox documents the setting and
+  ignores it.
 
 ## Versions
 
