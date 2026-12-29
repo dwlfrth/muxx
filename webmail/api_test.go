@@ -285,7 +285,7 @@ func TestAPI(t *testing.T) {
 
 	api.FromAddressSettingsSave(ctx, store.FromAddressSettings{FromAddress: "mjl@mox.example", ViewMode: store.ModeHTMLExt})
 	pm = api.ParsedMessage(ctx, inboxText.ID)
-	tcompare(t, pm.ViewMode, store.ModeHTMLExt)
+	tcompare(t, pm.ViewMode, store.ModeHTML) // Not ModeHTMLExt: the From is not validated.
 
 	// MailboxDelete
 	api.MailboxDelete(ctx, testbox1.ID)

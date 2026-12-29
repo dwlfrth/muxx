@@ -1156,7 +1156,7 @@ func hookDial(ctx context.Context, network, addr string) (net.Conn, error) {
 			if err != nil {
 				return err
 			}
-			if hookInternalAddr(ap.Addr()) {
+			if InternalAddr(ap.Addr()) {
 				return fmt.Errorf("webhook to internal address %s refused, see WebhookInternalHosts in the configuration", ap.Addr())
 			}
 			return nil
@@ -1167,7 +1167,9 @@ func hookDial(ctx context.Context, network, addr string) (net.Conn, error) {
 
 var sharedAddrSpace = netip.MustParsePrefix("100.64.0.0/10") // RFC 6598, e.g. carrier NAT and Tailscale.
 
-func hookInternalAddr(ip netip.Addr) bool {
+// InternalAddr returns whether ip is not on the internet, e.g. loopback or private.
+// Requests to URLs from users or senders must not go to them.
+func InternalAddr(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() || sharedAddrSpace.Contains(ip)
 }

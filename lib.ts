@@ -1,6 +1,6 @@
 // Javascript is generated from typescript, do not modify generated javascript because changes will be overwritten.
 
-export {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders, oidcCSRFTokenTake, loginForm, popup, popupStyled, localStorageGet, localStorageRemove, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, parseDuration, formatDuration, randomPassword, routePages}
+export {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productHeaders, oidcCSRFTokenTake, loginForm, popup, popupStyled, localStorageGet, localStorageRemove, check, errmsg, prewrap, crumblink, Crumb, pageHeader, pageFooter, domainName, domainString, box, formatQuotaSize, parseDuration, formatDuration, randomPassword, routePages}
 
 type ElemArg = string | String | Element | Function | {_class: string[]} | {_attrs: {[k: string]: string}} | {_styles: {[k: string]: string | number}} | {_props: {[k: string]: any}} | {root: HTMLElement} | ElemArg[]
 
@@ -253,12 +253,6 @@ const productTitled = (title: string, version: string): string =>
 // not for values entered by users.
 const productHeaders = (text: string, version: string): string =>
 	text.split('X-Mox-').join('X-' + productTitle(version) + '-')
-
-// The version without the leading product name, for use after "<product>/".
-const productVersion = (version: string): string => {
-	const name = productName(version)
-	return name === 'mox' ? version : version.substring(name.length + 1)
-}
 
 // oidcCodeStep returns whether the page was opened to complete a login through
 // single sign-on with the account's own two-factor authentication code: the

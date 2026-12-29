@@ -113,6 +113,11 @@ func TestDSN(t *testing.T) {
 	}
 
 	pmsg, part := tparseMessage(t, msgbuf, 3)
+	hdr, err := part.Header()
+	if err != nil {
+		t.Fatalf("header: %v", err)
+	}
+	tcompare(t, hdr.Get("Auto-Submitted"), "auto-replied")
 	tcheckType(t, part, "multipart", "report", "")
 	tcheckType(t, &part.Parts[0], "text", "plain", "7bit")
 	tcheckType(t, &part.Parts[1], "message", "delivery-status", "7bit")

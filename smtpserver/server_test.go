@@ -2956,3 +2956,50 @@ func TestDeliveryUnknownBeforeVerify(t *testing.T) {
 	})
 	tcompare(t, resolver.n.Load(), int64(0))
 }
+
+// TestSubmissionBcc checks that recipients of a submitted message don't see its Bcc
+// header, and that headers to unsubscribe are DKIM-signed.
+func TestSubmissionBcc(t *testing.T) {
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), dns.MockResolver{})
+	defer ts.close()
+
+	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)) // Fake key, don't use for real.
+	dom, _ := mox.Conf.Domain(dns.Domain{ASCII: "mox.example"})
+	sel := config.Selector{HashEffective: "sha256", HeadersEffective: []string{"From", "Subject", "Bcc"}, Key: key, Domain: dns.Domain{ASCII: "testsel"}}
+	dom.DKIM = config.DKIM{Selectors: map[string]config.Selector{"testsel": sel}, Sign: []string{"testsel"}}
+	mox.Conf.Dynamic.Domains["mox.example"] = dom
+	resolver := dns.MockResolver{TXT: map[string][]string{
+		"testsel._domainkey.mox.example.": {"v=DKIM1;k=ed25519;p=" + base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey))},
+	}}
+
+	ts.submission = true
+	ts.user = "mjl@mox.example"
+	ts.pass = password0
+	const start = "From: <mjl@mox.example>\r\nTo: <remote@example.org>\r\n"
+	const end = "Subject: test\r\nDate: Fri, 25 Dec 2026 10:00:00 +0000\r\nMessage-Id: <x@mox.example>\r\nList-Unsubscribe: <https://a.example>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n\r\nBcc: in body\r\n"
+	msg := start + "Bcc: <secret@example.org>,\r\n <secret2@example.org>\r\nbcc : <secret@example.org>\r\nResent-Bcc: <secret@example.org>\r\n" + end
+	ts.run(func(client *smtpclient.Client) {
+		_, err := client.DeliverMultiple(ctxbg, "mjl@mox.example", []string{"remote@example.org", "secret@example.org"}, int64(len(msg)), strings.NewReader(msg), false, false, false)
+		tcheck(t, err, "deliver")
+	})
+
+	msgs, err := queue.List(ctxbg, queue.Filter{}, queue.Sort{})
+	tcheck(t, err, "listing queue")
+	tcompare(t, len(msgs), 2)
+	for _, m := range msgs {
+		f, err := queue.OpenMessage(ctxbg, m.ID)
+		tcheck(t, err, "open message in queue")
+		defer f.Close()
+		buf, err := io.ReadAll(f)
+		tcheck(t, err, "read message")
+		tcompare(t, int64(len(buf)), m.Size)
+		if !strings.HasSuffix(string(buf), start+end) || strings.Contains(string(buf), "secret") {
+			t.Fatalf("got message %q", buf)
+		}
+		results, err := dkim.Verify(ctxbg, pkglog.Logger, resolver, false, dkim.DefaultPolicy, bytes.NewReader(buf), false)
+		tcheck(t, err, "verifying dkim")
+		tcompare(t, len(results), 1)
+		tcompare(t, results[0].Status, dkim.StatusPass)
+		tcompare(t, results[0].Sig.SignedHeaders, []string{"From", "Subject", "Bcc", "List-Unsubscribe", "List-Unsubscribe-Post", "From", "Subject"})
+	}
+}

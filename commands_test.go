@@ -46,6 +46,8 @@ func TestSendmailMessage(t *testing.T) {
 	// Recipient from folded To, and to the default destination.
 	test("To: Name\r\n <x@mox.example>\r\n\r\nbody\r\n", "", from+"To: Name\r\n <x@mox.example>\r\n\r\nbody\r\n", "x@mox.example", "")
 	test("To: root\n\nbody\n", "", from+"To: root\r\n\r\nbody\r\n", "admin@mox.example", "")
+	// Bcc is removed, with its continuation lines.
+	test("Bcc: a@mox.example,\n b@mox.example\nTo: x@mox.example\n\nbody\n", "", from+"To: x@mox.example\r\n\r\nbody\r\n", "x@mox.example", "")
 	// Only a header, without empty line.
 	test("Subject: x", "x@mox.example", from+"Subject: x\r\nTo: <x@mox.example>\r\n\r\n", "x@mox.example", "")
 

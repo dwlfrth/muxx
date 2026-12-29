@@ -505,6 +505,28 @@ evidence corrects an entry, qualify it in place; do not delete it.
     check already skips a list that answers for every address.
   - **Bounces received** are used when an optional field is not understood, e.g.
     the `X-Postfix` diagnostic type; the whole report was ignored.
+- 2026-12-28: a check of muxx against the advice in "Email explained from first
+  principles" (explained-from-first-principles.com/email). The ten differences
+  worth fixing are fixed; what users notice is in `MUXX.md`. Decided with it:
+  - `Bcc` is removed from submitted messages instead of refusing them: mail
+    programs may leave it in, as servers such as Postfix drop it. A signature a
+    client made itself over `Bcc` then fails; muxx's own is added afterwards.
+  - `List-Unsubscribe` and `List-Unsubscribe-Post` are signed as often as they
+    occur, not oversigned like the other headers, and also with a configured
+    list of headers: a mailing list that adds its own must not break a
+    signature of a message without them.
+  - One-click unsubscribe is requested by the server, not the browser, so the
+    sender does not learn the user's IP address. The DKIM signature is verified
+    again at that moment, as which headers it covered is not stored; with an old
+    message whose key is gone, the user is offered the page instead. The sender
+    chooses the URL, so internal addresses are refused when connecting, without
+    the exceptions of `WebhookInternalHosts`, and redirects are not followed.
+  - The warning about a known name compares names of recipients in Sent, now
+    stored with each `Recipient` (set for existing ones when an account is first
+    opened). It also shows for a contact's new address, and for services that
+    send with a person's name: it informs, and does not affect delivery.
+  - Left as is: the domain's SPF record with `~all`, lookalike domains, and names
+    of recipients, sent as the user has them.
 
 ## Authentication decisions
 

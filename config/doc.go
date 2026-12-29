@@ -1161,7 +1161,8 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 							BodyRelaxed: false
 
 						# Headers to sign with DKIM. If empty, a reasonable default set of headers is
-						# selected. (optional)
+						# selected. List-Unsubscribe and List-Unsubscribe-Post are always signed when a
+						# message has them. (optional)
 						Headers:
 							-
 

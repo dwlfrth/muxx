@@ -81,8 +81,8 @@ Enable consistency checking in UI updates:
 - todo: mobile-friendly version. should perhaps be a completely different app, because it is so different.
 */
 
-import {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productVersion, productHeaders, oidcCSRFTokenTake, loginForm, popupStyled, localStorageGet, localStorageRemove, errmsg} from '../lib'
-import {css, ensureCSS, styles, styleClasses, equalAddress, formatAddress, formatAddressShort, formatEmail, loadMsgheaderView, isImage, renderText, formatDomain, join} from './lib'
+import {dom, style, attr, prop, ElemArg, productName, productTitle, productTitled, productHeaders, oidcCSRFTokenTake, loginForm, popupStyled, localStorageGet, localStorageRemove, errmsg} from '../lib'
+import {css, ensureCSS, styles, styleClasses, equalAddress, formatAddress, formatAddressElem, formatAddressShort, formatEmail, loadMsgheaderView, isImage, renderText, formatDomain, join} from './lib'
 import * as api from './api'
 import * as icons from './icons'
 
@@ -1367,6 +1367,7 @@ type ComposeOptions = {
 	// Whether message is to a list, due to List-Id header.
 	isList?: boolean
 	editOffset?: number // For cursor, default at start.
+	bodyNote?: string // Shown below the text, not part of the message.
 	draftMessageID?: number // For composing for existing draft message, to be removed when message is sent.
 	archiveReferenceMailboxID?: number // For "send and archive", the mailbox from which to move messages to the archive mailbox.
 }
@@ -1567,7 +1568,7 @@ const compose = (opts: ComposeOptions, listMailboxes: listMailboxes, setLocation
 
 		const message = {
 			...composeFields(),
-			UserAgent: productName(moxversion)+'webmail/'+productVersion(moxversion),
+			UserAgent: productName(moxversion)+'webmail',
 			Attachments: files,
 			ForwardAttachments: forwardAttachmentPaths.length === 0 ? {MessageID: 0, Paths: []} : {MessageID: opts.attachmentsMessageItem!.Message.ID, Paths: forwardAttachmentPaths},
 			IsForward: opts.isForward || false,
@@ -2055,6 +2056,7 @@ const compose = (opts: ComposeOptions, listMailboxes: listMailboxes, setLocation
 						forwardAttachmentViews.forEach(v => v.checkbox.checked = (e.target! as HTMLInputElement).checked)
 					}), ' (Toggle all)')
 				),
+				!opts.bodyNote ? [] : dom.div(css('composeBodyNote', {backgroundColor: styles.warningBackgroundColor, padding: '0.15em .25em', margin: '.5em 0'}), opts.bodyNote),
 				noAttachmentsWarning=dom.div(style({display: 'none'}), css('composeNoAttachmentsWarning', {backgroundColor: styles.warningBackgroundColor, padding: '0.15em .25em', margin: '.5em 0'}), 'Message mentions attachments, but no files are attached.'),
 				dom.label(style({margin: '1ex 0', display: 'block'}), 'Attachments ', attachments=dom.input(attr.type('file'), attr.multiple(''), function change() { checkAttachments() })),
 				dom.label(
@@ -2914,16 +2916,29 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 	})
 	parsedMessagePromise.catch(() => {}) // Loading reports errors itself, there may be no operation waiting.
 
+	// Address the message was delivered to, if it is at a domain of ours.
+	const rcptDom = accountAddresses.find(a => (a.Domain.Unicode || a.Domain.ASCII) === m.RcptToDomain)?.Domain
+	const rcptTo: api.MessageAddress[] = rcptDom && m.RcptToLocalpart ? [{Name: '', User: m.RcptToLocalpart, Domain: rcptDom}] : []
+
+	// Our own address to send from: the first of ours in To, then Cc, then the address
+	// the message was delivered to (e.g. when we were in Bcc), then From (replying to
+	// a message we sent).
+	const ownAddress = () => envelopeIdentity([...(mi.Envelope.To || []), ...(mi.Envelope.CC || []), ...rcptTo, ...(mi.Envelope.From || [])])
+
 	const react = async (to: api.MessageAddress[], cc: api.MessageAddress[], bcc: api.MessageAddress[], forward: boolean) => {
 		const pm = await parsedMessagePromise
 		let body = ''
 		const sel = window.getSelection()
 		let haveSel = false
+		let bodyNote = ''
 		if (sel && sel.toString()) {
 			body = sel.toString()
 			haveSel = true
 		} else if (pm.Texts && pm.Texts.length > 0) {
 			body = pm.Texts[0]
+			if (urlType === 'html' || urlType === 'htmlexternal') {
+				bodyNote = 'The quoted text is from the text version of the message, which can differ from the HTML version you were viewing.'
+			}
 		}
 		body = body.replace(/\r/g, '').replace(/\n\n\n\n*/g, '\n\n').trim()
 		let editOffset = 0
@@ -2984,12 +2999,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		const subjectPrefix = forward ? 'Fwd:' : 'Re:'
 		let subject = mi.Envelope.Subject || ''
 		subject = (RegExp('^'+subjectPrefix, 'i').test(subject) ? '' : subjectPrefix+' ') + subject
-		// Our own address to send from: the first of ours in To, then Cc, then the address
-		// the message was delivered to (e.g. when we were in Bcc), then From (replying to
-		// a message we sent).
-		const rcptDom = accountAddresses.find(a => (a.Domain.Unicode || a.Domain.ASCII) === m.RcptToDomain)?.Domain
-		const rcptTo: api.MessageAddress[] = rcptDom && m.RcptToLocalpart ? [{Name: '', User: m.RcptToLocalpart, Domain: rcptDom}] : []
-		const own = envelopeIdentity([...(mi.Envelope.To || []), ...(mi.Envelope.CC || []), ...rcptTo, ...(mi.Envelope.From || [])])
+		const own = ownAddress()
 		const opts: ComposeOptions = {
 			from: own ? [own] : undefined,
 			to: to.map(a => formatAddress(a)),
@@ -3002,6 +3012,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 			responseMessageID: m.ID,
 			isList: m.IsMailingList,
 			editOffset: editOffset,
+			bodyNote: bodyNote,
 			// For "send and archive", we only move messages from the current open mailbox
 			// (fallback to mailbox of response message for search results) to the archive
 			// mailbox. We don't want to move messages in other mailboxes, like Sent, Trash, or
@@ -3017,6 +3028,14 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		let to: api.MessageAddress[] = []
 		let cc: api.MessageAddress[] = []
 		let bcc: api.MessageAddress[] = []
+		const visible = [...(mi.Envelope.To || []), ...(mi.Envelope.CC || [])]
+		// The address delivered to can be an alias, also at a domain without address of ours.
+		const deliveredTo = (a: api.MessageAddress) => a.User.toLowerCase() === m.RcptToLocalpart.toLowerCase() && (a.Domain.Unicode || a.Domain.ASCII) === m.RcptToDomain
+		if (all && visible.length > 0 && !m.IsMailingList && !envelopeIdentity([...visible, ...(mi.Envelope.From || [])]) && !visible.some(deliveredTo)) {
+			if (!window.confirm('Your address is not in To or Cc: you may have received this message as a hidden (Bcc) recipient. With "Reply all", the other recipients see that you received it. Continue?')) {
+				return
+			}
+		}
 		if ((mi.Envelope.From || []).length === 1 && envelopeIdentity(mi.Envelope.From || [])) {
 			// Replying to our own message, copy the original cc/bcc.
 			to = [...(mi.Envelope.To || [])]
@@ -3044,6 +3063,33 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		const pm = await parsedMessagePromise
 		if (pm.ListReplyAddress) {
 			await react([pm.ListReplyAddress], [], [], false)
+		}
+	}
+	const cmdUnsubscribe = async () => {
+		const unsub = (await parsedMessagePromise).Unsubscribe
+		if (!unsub) {
+			return
+		}
+		const host = unsub.URL ? new URL(unsub.URL).host : ''
+		if (unsub.OneClick) {
+			if (!window.confirm('Unsubscribe? This sends a request to ' + host + '.')) {
+				return
+			}
+			try {
+				await withStatus('Unsubscribing', client.Unsubscribe(m.ID), undefined, true)
+				window.alert('The request to unsubscribe was accepted.')
+				return
+			} catch (err) {
+				if (!window.confirm('Unsubscribing failed: ' + errmsg(err) + '. Open the page at ' + host + ' in a new tab instead?')) {
+					return
+				}
+			}
+			window.open(unsub.URL, '_blank', 'noopener,noreferrer')
+		} else if (unsub.Mailto) {
+			const own = ownAddress()
+			compose({...parseComposeMailto(unsub.Mailto), from: own ? [own] : undefined}, listMailboxes, setLocationHash)
+		} else if (window.confirm('Unsubscribe? This opens a page at ' + host + ' in a new tab.')) {
+			window.open(unsub.URL, '_blank', 'noopener,noreferrer')
 		}
 	}
 	const cmdReply = async () => { await reply(false) }
@@ -3194,6 +3240,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 	let urlType: string // text, html, htmlexternal; for opening in new tab/print
 
 	let msgbuttonElem: HTMLElement, msgheaderElem: HTMLTableSectionElement, msgattachmentElem: HTMLElement, msgmodeElem: HTMLElement
+	let msgwarningElem: HTMLElement
 	let msgheaderFullElem: HTMLTableElement // Full headers, when enabled.
 
 	const msgmetaElem = dom.div(
@@ -3206,6 +3253,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 				styleClasses.msgHeaders,
 				msgheaderElem=dom.tbody(),
 			),
+			msgwarningElem=dom.div(),
 			msgheaderFullElem=dom.table(),
 			msgattachmentElem=dom.div(),
 			msgmodeElem=dom.div(),
@@ -3235,6 +3283,7 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 				(pm && pm.ListReplyAddress && formatEmail(pm.ListReplyAddress) === fromAddress) ? [] : dom.clickbutton('Reply', attr.title('Compose a reply to the sender of this message.'), clickCmd(cmdReply, shortcuts)), ' ',
 				(mi.Envelope.To || []).length <= 1 && (mi.Envelope.CC || []).length === 0 && (mi.Envelope.BCC || []).length === 0 ? [] :
 					dom.clickbutton('Reply all', attr.title('Compose a reply to all participants of this message.'), clickCmd(cmdReplyAll, shortcuts)), ' ',
+				!pm?.Unsubscribe ? [] : [dom.clickbutton('Unsubscribe', attr.title('Ask the sender to stop sending these messages.'), clickCmd(cmdUnsubscribe, shortcuts)), ' '],
 				dom.clickbutton('Forward', attr.title('Compose a forwarding message, optionally including attachments.'), clickCmd(cmdForward, shortcuts)), ' ',
 				dom.clickbutton('Archive', attr.title('Move to the Archive mailbox.'), clickCmd(msglistView.cmdArchive, shortcuts)), ' ',
 				m.MailboxID === trashMailboxID ?
@@ -3554,6 +3603,14 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 
 		const msgHeaderSeparatorStyle = css('msgHeaderSeparator', {borderTop: '1px solid', borderTopColor: styles.borderColor})
 		const msgModeWarningStyle = css('msgModeWarning', {backgroundColor: styles.warningBackgroundColor, padding: '0 .15em'})
+
+		if (pm.KnownNameAddress && !envelopeIdentity(mi.Envelope.From || [])) {
+			dom._kids(msgwarningElem,
+				dom.div(dom._class('pad'),
+					dom.span(msgModeWarningStyle, 'You know this name with another address, ', formatAddressElem(pm.KnownNameAddress), '. You have not written to the address in From before.'),
+				),
+			)
+		}
 
 		const htmlNote = 'In the HTML viewer, the following potentially dangerous functionality is disabled: submitting forms, starting a download from a link, navigating away from this page by clicking a link. If a link does not work, try explicitly opening it in a new tab.'
 		const haveText = pm.Texts && pm.Texts.length > 0

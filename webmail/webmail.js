@@ -223,10 +223,6 @@
 	}, "productTitle");
 	var productTitled = /* @__PURE__ */ __name((title, version) => title.startsWith("Mox ") ? productTitle(version) + title.substring(3) : title, "productTitled");
 	var productHeaders = /* @__PURE__ */ __name((text, version) => text.split("X-Mox-").join("X-" + productTitle(version) + "-"), "productHeaders");
-	var productVersion = /* @__PURE__ */ __name((version) => {
-		const name = productName(version);
-		return name === "mox" ? version : version.substring(name.length + 1);
-	}, "productVersion");
 	var oidcCodeStep = /* @__PURE__ */ __name((username, password, code) => {
 		if (window.location.hash !== "#oidc2fa") {
 			return false;
@@ -445,7 +441,7 @@
 		Quoting2["Bottom"] = "bottom";
 		Quoting2["Top"] = "top";
 	})(Quoting || (Quoting = {}));
-	var structTypes = { "Address": true, "Attachment": true, "ChangeMailboxAdd": true, "ChangeMailboxCounts": true, "ChangeMailboxKeywords": true, "ChangeMailboxRemove": true, "ChangeMailboxRename": true, "ChangeMailboxSpecialUse": true, "ChangeMsgAdd": true, "ChangeMsgFlags": true, "ChangeMsgRemove": true, "ChangeMsgThread": true, "ComposeMessage": true, "Domain": true, "DomainAddressConfig": true, "Envelope": true, "EventStart": true, "EventViewChanges": true, "EventViewErr": true, "EventViewMsgs": true, "EventViewReset": true, "File": true, "Filter": true, "Flags": true, "ForwardAttachments": true, "FromAddressSettings": true, "Mailbox": true, "Message": true, "MessageAddress": true, "MessageEnvelope": true, "MessageItem": true, "NotFilter": true, "Page": true, "ParsedMessage": true, "Part": true, "Query": true, "RecipientSecurity": true, "Request": true, "Ruleset": true, "Settings": true, "SpecialUse": true, "SubmitMessage": true };
+	var structTypes = { "Address": true, "Attachment": true, "ChangeMailboxAdd": true, "ChangeMailboxCounts": true, "ChangeMailboxKeywords": true, "ChangeMailboxRemove": true, "ChangeMailboxRename": true, "ChangeMailboxSpecialUse": true, "ChangeMsgAdd": true, "ChangeMsgFlags": true, "ChangeMsgRemove": true, "ChangeMsgThread": true, "ComposeMessage": true, "Domain": true, "DomainAddressConfig": true, "Envelope": true, "EventStart": true, "EventViewChanges": true, "EventViewErr": true, "EventViewMsgs": true, "EventViewReset": true, "File": true, "Filter": true, "Flags": true, "ForwardAttachments": true, "FromAddressSettings": true, "Mailbox": true, "Message": true, "MessageAddress": true, "MessageEnvelope": true, "MessageItem": true, "NotFilter": true, "Page": true, "ParsedMessage": true, "Part": true, "Query": true, "RecipientSecurity": true, "Request": true, "Ruleset": true, "Settings": true, "SpecialUse": true, "SubmitMessage": true, "Unsubscribe": true };
 	var stringsTypes = { "AttachmentType": true, "CSRFToken": true, "Localpart": true, "Quoting": true, "SecurityResult": true, "ThreadMode": true, "ViewMode": true };
 	var intsTypes = { "ModSeq": true, "UID": true, "Validation": true };
 	var types = {
@@ -463,7 +459,8 @@
 		"Part": { "Name": "Part", "Docs": "", "Fields": [{ "Name": "BoundaryOffset", "Docs": "", "Typewords": ["int64"] }, { "Name": "HeaderOffset", "Docs": "", "Typewords": ["int64"] }, { "Name": "BodyOffset", "Docs": "", "Typewords": ["int64"] }, { "Name": "EndOffset", "Docs": "", "Typewords": ["int64"] }, { "Name": "RawLineCount", "Docs": "", "Typewords": ["int64"] }, { "Name": "DecodedSize", "Docs": "", "Typewords": ["int64"] }, { "Name": "MediaType", "Docs": "", "Typewords": ["string"] }, { "Name": "MediaSubType", "Docs": "", "Typewords": ["string"] }, { "Name": "ContentTypeParams", "Docs": "", "Typewords": ["{}", "string"] }, { "Name": "ContentID", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "ContentDescription", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "ContentTransferEncoding", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "ContentDisposition", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "ContentMD5", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "ContentLanguage", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "ContentLocation", "Docs": "", "Typewords": ["nullable", "string"] }, { "Name": "Envelope", "Docs": "", "Typewords": ["nullable", "Envelope"] }, { "Name": "Parts", "Docs": "", "Typewords": ["[]", "Part"] }, { "Name": "Message", "Docs": "", "Typewords": ["nullable", "Part"] }] },
 		"Envelope": { "Name": "Envelope", "Docs": "", "Fields": [{ "Name": "Date", "Docs": "", "Typewords": ["timestamp"] }, { "Name": "Subject", "Docs": "", "Typewords": ["string"] }, { "Name": "From", "Docs": "", "Typewords": ["[]", "Address"] }, { "Name": "Sender", "Docs": "", "Typewords": ["[]", "Address"] }, { "Name": "ReplyTo", "Docs": "", "Typewords": ["[]", "Address"] }, { "Name": "To", "Docs": "", "Typewords": ["[]", "Address"] }, { "Name": "CC", "Docs": "", "Typewords": ["[]", "Address"] }, { "Name": "BCC", "Docs": "", "Typewords": ["[]", "Address"] }, { "Name": "InReplyTo", "Docs": "", "Typewords": ["string"] }, { "Name": "MessageID", "Docs": "", "Typewords": ["string"] }] },
 		"Address": { "Name": "Address", "Docs": "", "Fields": [{ "Name": "Name", "Docs": "", "Typewords": ["string"] }, { "Name": "User", "Docs": "", "Typewords": ["string"] }, { "Name": "Host", "Docs": "", "Typewords": ["string"] }] },
-		"ParsedMessage": { "Name": "ParsedMessage", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "Part", "Docs": "", "Typewords": ["Part"] }, { "Name": "Headers", "Docs": "", "Typewords": ["{}", "[]", "string"] }, { "Name": "ViewMode", "Docs": "", "Typewords": ["ViewMode"] }, { "Name": "Texts", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "HasHTML", "Docs": "", "Typewords": ["bool"] }, { "Name": "ListReplyAddress", "Docs": "", "Typewords": ["nullable", "MessageAddress"] }, { "Name": "TextPaths", "Docs": "", "Typewords": ["[]", "[]", "int32"] }, { "Name": "HTMLPath", "Docs": "", "Typewords": ["[]", "int32"] }] },
+		"ParsedMessage": { "Name": "ParsedMessage", "Docs": "", "Fields": [{ "Name": "ID", "Docs": "", "Typewords": ["int64"] }, { "Name": "Part", "Docs": "", "Typewords": ["Part"] }, { "Name": "Headers", "Docs": "", "Typewords": ["{}", "[]", "string"] }, { "Name": "ViewMode", "Docs": "", "Typewords": ["ViewMode"] }, { "Name": "Texts", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "HasHTML", "Docs": "", "Typewords": ["bool"] }, { "Name": "ListReplyAddress", "Docs": "", "Typewords": ["nullable", "MessageAddress"] }, { "Name": "Unsubscribe", "Docs": "", "Typewords": ["nullable", "Unsubscribe"] }, { "Name": "KnownNameAddress", "Docs": "", "Typewords": ["nullable", "MessageAddress"] }, { "Name": "TextPaths", "Docs": "", "Typewords": ["[]", "[]", "int32"] }, { "Name": "HTMLPath", "Docs": "", "Typewords": ["[]", "int32"] }] },
+		"Unsubscribe": { "Name": "Unsubscribe", "Docs": "", "Fields": [{ "Name": "URL", "Docs": "", "Typewords": ["string"] }, { "Name": "OneClick", "Docs": "", "Typewords": ["bool"] }, { "Name": "Mailto", "Docs": "", "Typewords": ["string"] }] },
 		"FromAddressSettings": { "Name": "FromAddressSettings", "Docs": "", "Fields": [{ "Name": "FromAddress", "Docs": "", "Typewords": ["string"] }, { "Name": "ViewMode", "Docs": "", "Typewords": ["ViewMode"] }] },
 		"ComposeMessage": { "Name": "ComposeMessage", "Docs": "", "Fields": [{ "Name": "From", "Docs": "", "Typewords": ["string"] }, { "Name": "To", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Cc", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Bcc", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "ReplyTo", "Docs": "", "Typewords": ["string"] }, { "Name": "Subject", "Docs": "", "Typewords": ["string"] }, { "Name": "TextBody", "Docs": "", "Typewords": ["string"] }, { "Name": "ResponseMessageID", "Docs": "", "Typewords": ["int64"] }, { "Name": "DraftMessageID", "Docs": "", "Typewords": ["int64"] }] },
 		"SubmitMessage": { "Name": "SubmitMessage", "Docs": "", "Fields": [{ "Name": "From", "Docs": "", "Typewords": ["string"] }, { "Name": "To", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Cc", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "Bcc", "Docs": "", "Typewords": ["[]", "string"] }, { "Name": "ReplyTo", "Docs": "", "Typewords": ["string"] }, { "Name": "Subject", "Docs": "", "Typewords": ["string"] }, { "Name": "TextBody", "Docs": "", "Typewords": ["string"] }, { "Name": "Attachments", "Docs": "", "Typewords": ["[]", "File"] }, { "Name": "ForwardAttachments", "Docs": "", "Typewords": ["ForwardAttachments"] }, { "Name": "IsForward", "Docs": "", "Typewords": ["bool"] }, { "Name": "ResponseMessageID", "Docs": "", "Typewords": ["int64"] }, { "Name": "UserAgent", "Docs": "", "Typewords": ["string"] }, { "Name": "RequireTLS", "Docs": "", "Typewords": ["nullable", "bool"] }, { "Name": "FutureRelease", "Docs": "", "Typewords": ["nullable", "timestamp"] }, { "Name": "ArchiveThread", "Docs": "", "Typewords": ["bool"] }, { "Name": "ArchiveReferenceMailboxID", "Docs": "", "Typewords": ["int64"] }, { "Name": "DraftMessageID", "Docs": "", "Typewords": ["int64"] }] },
@@ -518,6 +515,7 @@
 		Envelope: /* @__PURE__ */ __name((v) => parse("Envelope", v), "Envelope"),
 		Address: /* @__PURE__ */ __name((v) => parse("Address", v), "Address"),
 		ParsedMessage: /* @__PURE__ */ __name((v) => parse("ParsedMessage", v), "ParsedMessage"),
+		Unsubscribe: /* @__PURE__ */ __name((v) => parse("Unsubscribe", v), "Unsubscribe"),
 		FromAddressSettings: /* @__PURE__ */ __name((v) => parse("FromAddressSettings", v), "FromAddressSettings"),
 		ComposeMessage: /* @__PURE__ */ __name((v) => parse("ComposeMessage", v), "ComposeMessage"),
 		SubmitMessage: /* @__PURE__ */ __name((v) => parse("SubmitMessage", v), "SubmitMessage"),
@@ -663,6 +661,15 @@
 			const fn = "ParsedMessage";
 			const paramTypes = [["int64"]];
 			const returnTypes = [["ParsedMessage"]];
+			const params = [msgID];
+			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
+		}
+		// Unsubscribe makes the one-click unsubscribe request for a message. If it fails,
+		// the user can still open the URL in a browser.
+		async Unsubscribe(msgID) {
+			const fn = "Unsubscribe";
+			const paramTypes = [["int64"]];
+			const returnTypes = [];
 			const params = [msgID];
 			return await _sherpaCall(this.baseURL, this.authState, { ...this.options }, paramTypes, returnTypes, fn, params);
 		}
@@ -1577,6 +1584,8 @@
 			msgheaderelem,
 			// todo: make addresses clickable, start search (keep current mailbox if any)
 			dom.tr(dom.td("From:", msgHeaderFieldStyle), dom.td(style({ width: "100%" }), dom.div(css("msgFromReceivedSpread", { display: "flex", justifyContent: "space-between" }), dom.div(join((msgenv.From || []).map((a) => formatAddressValidated(a, mi.Message, !!msgenv.From && msgenv.From.length === 1)), () => ", ")), dom.div(attr.title("Received: " + received.toString() + ";\nDate header in message: " + (msgenv.Date ? msgenv.Date.toString() : "(missing/invalid)")), receivedlocal.toDateString() + " " + receivedlocal.toTimeString().split(" ")[0])))),
+			// Usually the same as the time received, shown above. A year before 2 is a missing header.
+			!msgenv.Date || msgenv.Date.getFullYear() < 2 || Math.abs(msgenv.Date.getTime() - received.getTime()) <= 24 * 3600 * 1e3 ? [] : dom.tr(dom.td("Date:", msgHeaderFieldStyle), dom.td(msgenv.Date.toDateString() + " " + msgenv.Date.toTimeString().split(" ")[0] + " ", dom.span(css("msgDateDiffers", { backgroundColor: styles.warningBackgroundColor, padding: "0 .15em" }), "Differs from time received", attr.title("The sender chooses the date in the message. The time at the top right is when the message was received.")))),
 			(msgenv.ReplyTo || []).length === 0 ? [] : dom.tr(dom.td("Reply-To:", msgHeaderFieldStyle), dom.td(join((msgenv.ReplyTo || []).map((a) => formatAddressElem(a)), () => ", "))),
 			dom.tr(dom.td("To:", msgHeaderFieldStyle), dom.td(addressList(allAddrs, msgenv.To || []))),
 			(msgenv.CC || []).length === 0 ? [] : dom.tr(dom.td("Cc:", msgHeaderFieldStyle), dom.td(addressList(allAddrs, msgenv.CC || []))),
@@ -2669,7 +2678,7 @@
 			const forwardAttachmentPaths = forwardAttachmentViews.filter((v) => v.checkbox.checked).map((v) => v.path);
 			const message = {
 				...composeFields(),
-				UserAgent: productName(moxversion) + "webmail/" + productVersion(moxversion),
+				UserAgent: productName(moxversion) + "webmail",
 				Attachments: files,
 				ForwardAttachments: forwardAttachmentPaths.length === 0 ? { MessageID: 0, Paths: [] } : { MessageID: opts.attachmentsMessageItem.Message.ID, Paths: forwardAttachmentPaths },
 				IsForward: opts.isForward || false,
@@ -3048,7 +3057,7 @@
 			return v;
 		}), dom.label(styleClasses.textMild, dom.input(attr.type("checkbox"), /* @__PURE__ */ __name(function change(e) {
 			forwardAttachmentViews.forEach((v) => v.checkbox.checked = e.target.checked);
-		}, "change")), " (Toggle all)")), noAttachmentsWarning = dom.div(style({ display: "none" }), css("composeNoAttachmentsWarning", { backgroundColor: styles.warningBackgroundColor, padding: "0.15em .25em", margin: ".5em 0" }), "Message mentions attachments, but no files are attached."), dom.label(style({ margin: "1ex 0", display: "block" }), "Attachments ", attachments = dom.input(attr.type("file"), attr.multiple(""), /* @__PURE__ */ __name(function change() {
+		}, "change")), " (Toggle all)")), !opts.bodyNote ? [] : dom.div(css("composeBodyNote", { backgroundColor: styles.warningBackgroundColor, padding: "0.15em .25em", margin: ".5em 0" }), opts.bodyNote), noAttachmentsWarning = dom.div(style({ display: "none" }), css("composeNoAttachmentsWarning", { backgroundColor: styles.warningBackgroundColor, padding: "0.15em .25em", margin: ".5em 0" }), "Message mentions attachments, but no files are attached."), dom.label(style({ margin: "1ex 0", display: "block" }), "Attachments ", attachments = dom.input(attr.type("file"), attr.multiple(""), /* @__PURE__ */ __name(function change() {
 			checkAttachments();
 		}, "change"))), dom.label(style({ margin: "1ex 0", display: "block" }), attr.title("How to use TLS for message delivery over SMTP:\n\nDefault: Delivery attempts follow the policies published by the recipient domain: Verification with MTA-STS and/or DANE, or optional opportunistic unverified STARTTLS if the domain does not specify a policy.\n\nWith RequireTLS: For sensitive messages, you may want to require verified TLS. The recipient destination domain SMTP server must support the REQUIRETLS SMTP extension for delivery to succeed. It is automatically chosen when the destination domain mail servers of all recipients are known to support it.\n\nFallback to insecure: If delivery fails due to MTA-STS and/or DANE policies specified by the recipient domain, and the content is not sensitive, you may choose to ignore the recipient domain TLS policies so delivery can succeed."), "TLS ", requiretls = dom.select(dom.option(attr.value(""), "Default"), dom.option(attr.value("yes"), "With RequireTLS"), dom.option(attr.value("no"), "Fallback to insecure"))), dom.div(scheduleLink = dom.a(attr.href(""), "Schedule", /* @__PURE__ */ __name(function click(e) {
 			e.preventDefault();
@@ -3583,16 +3592,23 @@
 		});
 		parsedMessagePromise.catch(() => {
 		});
+		const rcptDom = accountAddresses.find((a) => (a.Domain.Unicode || a.Domain.ASCII) === m.RcptToDomain)?.Domain;
+		const rcptTo = rcptDom && m.RcptToLocalpart ? [{ Name: "", User: m.RcptToLocalpart, Domain: rcptDom }] : [];
+		const ownAddress = /* @__PURE__ */ __name(() => envelopeIdentity([...mi.Envelope.To || [], ...mi.Envelope.CC || [], ...rcptTo, ...mi.Envelope.From || []]), "ownAddress");
 		const react = /* @__PURE__ */ __name(async (to, cc, bcc, forward2) => {
 			const pm = await parsedMessagePromise;
 			let body = "";
 			const sel = window.getSelection();
 			let haveSel = false;
+			let bodyNote = "";
 			if (sel && sel.toString()) {
 				body = sel.toString();
 				haveSel = true;
 			} else if (pm.Texts && pm.Texts.length > 0) {
 				body = pm.Texts[0];
+				if (urlType === "html" || urlType === "htmlexternal") {
+					bodyNote = "The quoted text is from the text version of the message, which can differ from the HTML version you were viewing.";
+				}
 			}
 			body = body.replace(/\r/g, "").replace(/\n\n\n\n*/g, "\n\n").trim();
 			let editOffset = 0;
@@ -3652,9 +3668,7 @@
 			const subjectPrefix = forward2 ? "Fwd:" : "Re:";
 			let subject = mi.Envelope.Subject || "";
 			subject = (RegExp("^" + subjectPrefix, "i").test(subject) ? "" : subjectPrefix + " ") + subject;
-			const rcptDom = accountAddresses.find((a) => (a.Domain.Unicode || a.Domain.ASCII) === m.RcptToDomain)?.Domain;
-			const rcptTo = rcptDom && m.RcptToLocalpart ? [{ Name: "", User: m.RcptToLocalpart, Domain: rcptDom }] : [];
-			const own = envelopeIdentity([...mi.Envelope.To || [], ...mi.Envelope.CC || [], ...rcptTo, ...mi.Envelope.From || []]);
+			const own = ownAddress();
 			const opts = {
 				from: own ? [own] : void 0,
 				to: to.map((a) => formatAddress(a)),
@@ -3667,6 +3681,7 @@
 				responseMessageID: m.ID,
 				isList: m.IsMailingList,
 				editOffset,
+				bodyNote,
 				// For "send and archive", we only move messages from the current open mailbox
 				// (fallback to mailbox of response message for search results) to the archive
 				// mailbox. We don't want to move messages in other mailboxes, like Sent, Trash, or
@@ -3680,6 +3695,13 @@
 			let to = [];
 			let cc = [];
 			let bcc = [];
+			const visible = [...mi.Envelope.To || [], ...mi.Envelope.CC || []];
+			const deliveredTo = /* @__PURE__ */ __name((a) => a.User.toLowerCase() === m.RcptToLocalpart.toLowerCase() && (a.Domain.Unicode || a.Domain.ASCII) === m.RcptToDomain, "deliveredTo");
+			if (all && visible.length > 0 && !m.IsMailingList && !envelopeIdentity([...visible, ...mi.Envelope.From || []]) && !visible.some(deliveredTo)) {
+				if (!window.confirm('Your address is not in To or Cc: you may have received this message as a hidden (Bcc) recipient. With "Reply all", the other recipients see that you received it. Continue?')) {
+					return;
+				}
+			}
 			if ((mi.Envelope.From || []).length === 1 && envelopeIdentity(mi.Envelope.From || [])) {
 				to = [...mi.Envelope.To || []];
 			} else {
@@ -3709,6 +3731,33 @@
 				await react([pm.ListReplyAddress], [], [], false);
 			}
 		}, "cmdReplyList");
+		const cmdUnsubscribe = /* @__PURE__ */ __name(async () => {
+			const unsub = (await parsedMessagePromise).Unsubscribe;
+			if (!unsub) {
+				return;
+			}
+			const host = unsub.URL ? new URL(unsub.URL).host : "";
+			if (unsub.OneClick) {
+				if (!window.confirm("Unsubscribe? This sends a request to " + host + ".")) {
+					return;
+				}
+				try {
+					await withStatus("Unsubscribing", client.Unsubscribe(m.ID), void 0, true);
+					window.alert("The request to unsubscribe was accepted.");
+					return;
+				} catch (err) {
+					if (!window.confirm("Unsubscribing failed: " + errmsg(err) + ". Open the page at " + host + " in a new tab instead?")) {
+						return;
+					}
+				}
+				window.open(unsub.URL, "_blank", "noopener,noreferrer");
+			} else if (unsub.Mailto) {
+				const own = ownAddress();
+				compose({ ...parseComposeMailto(unsub.Mailto), from: own ? [own] : void 0 }, listMailboxes, setLocationHash);
+			} else if (window.confirm("Unsubscribe? This opens a page at " + host + " in a new tab.")) {
+				window.open(unsub.URL, "_blank", "noopener,noreferrer");
+			}
+		}, "cmdUnsubscribe");
 		const cmdReply = /* @__PURE__ */ __name(async () => {
 			await reply2(false);
 		}, "cmdReply");
@@ -3851,13 +3900,14 @@
 		};
 		let urlType;
 		let msgbuttonElem, msgheaderElem, msgattachmentElem, msgmodeElem;
+		let msgwarningElem;
 		let msgheaderFullElem;
 		const msgmetaElem = dom.div(
 			css("msgmeta", { backgroundColor: styles.backgroundColorMild, borderBottom: "5px solid", borderBottomColor: ["white", "black"], maxHeight: "90%", overflowY: "auto" }),
 			attr.role("region"),
 			attr.arialabel("Buttons and headers for message"),
 			msgbuttonElem = dom.div(),
-			dom.div(attr.arialive("assertive"), dom.table(styleClasses.msgHeaders, msgheaderElem = dom.tbody()), msgheaderFullElem = dom.table(), msgattachmentElem = dom.div(), msgmodeElem = dom.div()),
+			dom.div(attr.arialive("assertive"), dom.table(styleClasses.msgHeaders, msgheaderElem = dom.tbody()), msgwarningElem = dom.div(), msgheaderFullElem = dom.table(), msgattachmentElem = dom.div(), msgmodeElem = dom.div()),
 			// Explicit separator that separates headers from body, to
 			// prevent HTML messages from faking UI elements.
 			dom.div(css("headerBodySeparator", { height: "2px", backgroundColor: styles.borderColor }))
@@ -3867,7 +3917,7 @@
 		const trashMailboxID = listMailboxes().find((mb) => mb.Trash)?.ID;
 		const draftMailboxID = listMailboxes().find((mb) => mb.Draft)?.ID;
 		const loadButtons = /* @__PURE__ */ __name((pm) => {
-			dom._kids(msgbuttonElem, dom.div(dom._class("pad"), m.MailboxID === draftMailboxID ? dom.clickbutton("Edit", attr.title("Continue editing this draft message."), clickCmd(cmdComposeDraft, shortcuts)) : [], " ", !pm || !pm.ListReplyAddress ? [] : dom.clickbutton("Reply to list", attr.title("Compose a reply to this mailing list."), clickCmd(cmdReplyList, shortcuts)), " ", pm && pm.ListReplyAddress && formatEmail(pm.ListReplyAddress) === fromAddress ? [] : dom.clickbutton("Reply", attr.title("Compose a reply to the sender of this message."), clickCmd(cmdReply, shortcuts)), " ", (mi.Envelope.To || []).length <= 1 && (mi.Envelope.CC || []).length === 0 && (mi.Envelope.BCC || []).length === 0 ? [] : dom.clickbutton("Reply all", attr.title("Compose a reply to all participants of this message."), clickCmd(cmdReplyAll, shortcuts)), " ", dom.clickbutton("Forward", attr.title("Compose a forwarding message, optionally including attachments."), clickCmd(cmdForward, shortcuts)), " ", dom.clickbutton("Archive", attr.title("Move to the Archive mailbox."), clickCmd(msglistView.cmdArchive, shortcuts)), " ", m.MailboxID === trashMailboxID ? dom.clickbutton("Delete", attr.title("Permanently delete message."), clickCmd(msglistView.cmdDelete, shortcuts)) : dom.clickbutton("Trash", attr.title("Move to the Trash mailbox."), clickCmd(msglistView.cmdTrash, shortcuts)), " ", dom.clickbutton("Junk", attr.title("Move to Junk mailbox, marking as junk and causing this message to be used in spam classification of new incoming messages."), clickCmd(msglistView.cmdJunk, shortcuts)), " ", dom.clickbutton("Move to...", /* @__PURE__ */ __name(function click(e) {
+			dom._kids(msgbuttonElem, dom.div(dom._class("pad"), m.MailboxID === draftMailboxID ? dom.clickbutton("Edit", attr.title("Continue editing this draft message."), clickCmd(cmdComposeDraft, shortcuts)) : [], " ", !pm || !pm.ListReplyAddress ? [] : dom.clickbutton("Reply to list", attr.title("Compose a reply to this mailing list."), clickCmd(cmdReplyList, shortcuts)), " ", pm && pm.ListReplyAddress && formatEmail(pm.ListReplyAddress) === fromAddress ? [] : dom.clickbutton("Reply", attr.title("Compose a reply to the sender of this message."), clickCmd(cmdReply, shortcuts)), " ", (mi.Envelope.To || []).length <= 1 && (mi.Envelope.CC || []).length === 0 && (mi.Envelope.BCC || []).length === 0 ? [] : dom.clickbutton("Reply all", attr.title("Compose a reply to all participants of this message."), clickCmd(cmdReplyAll, shortcuts)), " ", !pm?.Unsubscribe ? [] : [dom.clickbutton("Unsubscribe", attr.title("Ask the sender to stop sending these messages."), clickCmd(cmdUnsubscribe, shortcuts)), " "], dom.clickbutton("Forward", attr.title("Compose a forwarding message, optionally including attachments."), clickCmd(cmdForward, shortcuts)), " ", dom.clickbutton("Archive", attr.title("Move to the Archive mailbox."), clickCmd(msglistView.cmdArchive, shortcuts)), " ", m.MailboxID === trashMailboxID ? dom.clickbutton("Delete", attr.title("Permanently delete message."), clickCmd(msglistView.cmdDelete, shortcuts)) : dom.clickbutton("Trash", attr.title("Move to the Trash mailbox."), clickCmd(msglistView.cmdTrash, shortcuts)), " ", dom.clickbutton("Junk", attr.title("Move to Junk mailbox, marking as junk and causing this message to be used in spam classification of new incoming messages."), clickCmd(msglistView.cmdJunk, shortcuts)), " ", dom.clickbutton("Move to...", /* @__PURE__ */ __name(function click(e) {
 				movePopover(e, listMailboxes(), [m]);
 			}, "click")), " ", dom.clickbutton("Labels...", attr.title("Add/remove labels."), /* @__PURE__ */ __name(function click(e) {
 				labelsPopover(e, [m], possibleLabels);
@@ -4042,6 +4092,9 @@
 			loadHeaderDetails(pm);
 			const msgHeaderSeparatorStyle = css("msgHeaderSeparator", { borderTop: "1px solid", borderTopColor: styles.borderColor });
 			const msgModeWarningStyle = css("msgModeWarning", { backgroundColor: styles.warningBackgroundColor, padding: "0 .15em" });
+			if (pm.KnownNameAddress && !envelopeIdentity(mi.Envelope.From || [])) {
+				dom._kids(msgwarningElem, dom.div(dom._class("pad"), dom.span(msgModeWarningStyle, "You know this name with another address, ", formatAddressElem(pm.KnownNameAddress), ". You have not written to the address in From before.")));
+			}
 			const htmlNote = "In the HTML viewer, the following potentially dangerous functionality is disabled: submitting forms, starting a download from a link, navigating away from this page by clicking a link. If a link does not work, try explicitly opening it in a new tab.";
 			const haveText = pm.Texts && pm.Texts.length > 0;
 			if (!haveText && !pm.HasHTML) {

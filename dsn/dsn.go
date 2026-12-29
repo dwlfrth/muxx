@@ -190,6 +190,7 @@ func (m *Message) Compose(smtputf8 bool) ([]byte, error) {
 		header("References", m.References)
 	}
 	header("Date", time.Now().Format(message.RFC5322Z))
+	header("Auto-Submitted", "auto-replied") // ../rfc/3834:793
 	header("MIME-Version", "1.0")
 	mp := multipart.NewWriter(msgw)
 	header("Content-Type", fmt.Sprintf(`multipart/report; report-type="delivery-status"; boundary="%s"`, mp.Boundary()))

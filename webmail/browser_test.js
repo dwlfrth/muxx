@@ -76,6 +76,57 @@ await test('reply after reply all', async () => {
 	await closeCompose()
 })
 
+await test('warnings about sender and recipients', async () => {
+	for (const s of ['other case', 'by alias']) {
+		await open(s)
+		await click('Reply all')
+		await until('compose', () => field('To'))
+		equal([s, confirmed], [s, []])
+		await closeCompose()
+	}
+
+	await open('to several')
+	equal(all('.msgmeta').some(e => text(e).includes('You know this name') || text(e).includes('Differs from')), false)
+	await click('Reply all')
+	await until('compose', () => field('To'))
+	equal(confirmed, [])
+	await closeCompose()
+
+	await open('hidden copy')
+	const meta = text(all('.msgmeta')[0])
+	equal([meta.includes('with another address, <known@other.example>'), meta.includes('Jan 02 2015')], [true, true])
+	const note = () => text(doc().querySelector('.composePopup')).includes('which can differ from the HTML version')
+	await click('Reply')
+	await until('compose', () => field('To'))
+	equal(note(), false)
+	await closeCompose()
+	await click('HTML')
+	await click('Reply all')
+	await until('compose', () => field('To'))
+	equal([note(), doc().querySelector('.composePopup textarea').value.includes('> in text')], [true, true])
+	equal(confirmed.length, 1)
+	equal(confirmed[0].includes('hidden (Bcc) recipient'), true)
+	await closeCompose()
+})
+
+await test('unsubscribe', async () => {
+	await open('newsletter by mail')
+	await click('Unsubscribe')
+	await until('compose', () => field('To'))
+	equal([values('To'), values('Subject')], [['stop@other.example'], ['stop']])
+	await closeCompose()
+
+	// Not really signed: refused by the server, then offered as page.
+	await open('newsletter by request')
+	let opened = ''
+	win().open = url => { opened = url }
+	await click('Unsubscribe')
+	await until('opened page', () => opened)
+	equal(opened, 'https://list.example/u')
+	equal(confirmed.map(s => s.includes('list.example')), [true, true])
+	equal(confirmed[1].includes('no valid dkim signature'), true)
+})
+
 await test('threads', async () => {
 	const subjects = () => items().map(e => text(e.querySelector('.msgItemSubjectText'))).filter(s => /\bt[0-9]$/.test(s))
 	await item('thread')

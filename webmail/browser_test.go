@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/dwlfrth/muxx/browsertest"
+	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/webauth"
 )
 
@@ -55,6 +56,27 @@ x
 	// Finding links took time quadratic in the size: 45 s for this text.
 	line := strings.Repeat("http://%", 100)
 	traw(t, acc, "Inbox", other+"Subject: many links\nContent-Transfer-Encoding: quoted-printable\n\n"+strings.Repeat(strings.ReplaceAll(line, "%", "%=\n"), 900)+"end\n")
+
+	traw(t, acc, "Sent", "From: <mjl@mox.example>\nTo: Known Name <known@other.example>\nSubject: to known\n\nhi\n")
+	traw(t, acc, "Inbox", "From: Known Name <new@evil.example>\nTo: <b@other.example>\nCc: <c@other.example>\nDate: Fri, 02 Jan 2015 10:00:00 +0000\nSubject: hidden copy\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=x\n\n--x\n\nin text\n--x\nContent-Type: text/html\n\nin html\n--x--\n")
+
+	// Delivered to an address in To, in another case, and to an alias at another domain.
+	for _, a := range [][3]string{{"other case", "MJL", "mox.example"}, {"by alias", "team", "alias.example"}} {
+		m := traw(t, acc, "Inbox", "From: <a@other.example>\nTo: <"+a[1]+"@"+a[2]+">\nCc: <c@other.example>\nSubject: "+a[0]+"\n\nhi\n")
+		m.RcptToLocalpart = smtp.Localpart(strings.ToLower(a[1]))
+		m.RcptToDomain = a[2]
+		err := acc.DB.Update(ctxbg, &m)
+		tcheck(t, err, "update message")
+	}
+
+	unsubscribe := func(subject, urls, post string) {
+		m := traw(t, acc, "Inbox", other+"Subject: "+subject+"\nList-Unsubscribe: "+urls+"\n"+post+"\nhi\n")
+		m.DKIMDomains = []string{"other.example"}
+		err := acc.DB.Update(ctxbg, &m)
+		tcheck(t, err, "update message")
+	}
+	unsubscribe("newsletter by mail", "<mailto:stop@other.example?subject=stop>", "")
+	unsubscribe("newsletter by request", "<https://list.example/u>", "List-Unsubscribe-Post: List-Unsubscribe=One-Click\n")
 
 	reply := func(id, refs string) func() {
 		return func() {

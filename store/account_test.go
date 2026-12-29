@@ -713,3 +713,29 @@ func TestMailboxCreateSpecialUse(t *testing.T) {
 	})
 	tcheck(t, err, "transaction")
 }
+
+// TestRecipientNames checks that recipients of sent messages are stored with their
+// name, and that the upgrade sets it for older ones.
+func TestRecipientNames(t *testing.T) {
+	acc := openTestAccount(t)
+	deliverTest(t, acc, "Sent", "From: <mjl@mox.example>\nTo: \"Alice  EXAMPLE\" <alice@remote.example>, <bob@remote.example>\n\ntest\n")
+	check := func() {
+		t.Helper()
+		l, err := bstore.QueryDB[Recipient](ctxbg, acc.DB).SortAsc("Localpart").List()
+		tcheck(t, err, "list recipients")
+		tcompare(t, len(l), 2)
+		tcompare(t, []string{l[0].Name, l[1].Name}, []string{"alice example", ""})
+	}
+	check()
+	err := acc.DB.Write(ctxbg, func(tx *bstore.Tx) error {
+		if err := bstore.QueryTx[Recipient](tx).ForEach(func(r Recipient) error {
+			r.Name = ""
+			return tx.Update(&r)
+		}); err != nil {
+			return err
+		}
+		return acc.upgradeRecipientNames(tx)
+	})
+	tcheck(t, err, "upgrade")
+	check()
+}
