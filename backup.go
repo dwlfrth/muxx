@@ -634,8 +634,8 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 		}
 
 		switch p {
-		case "auth.db", "dmarcrpt.db", "dmarceval.db", "mtasts.db", "tlsrpt.db", "tlsrptresult.db", "receivedid.key", "ctl":
-			// Already handled.
+		case "auth.db", "dmarcrpt.db", "dmarceval.db", "mtasts.db", "tlsrpt.db", "tlsrptresult.db", "receivedid.key", "ctl", "moxversion":
+			// Already handled. A restored backup has the moxversion of that backup.
 			return nil
 		case "lastknownversion": // Optional file, not yet handled.
 		default:

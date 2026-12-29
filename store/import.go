@@ -184,6 +184,22 @@ func (mr *MboxReader) Next() (*Message, *os.File, string, error) {
 	var flags Flags
 	keywords := map[string]bool{}
 	var size int64
+	write := func(line []byte) error {
+		if mr.MaxMessageSize <= 0 || size+int64(len(line)) <= mr.MaxMessageSize {
+			if _, err := bf.Write(line); err != nil {
+				return fmt.Errorf("writing message to file: %v", err)
+			}
+		}
+		size += int64(len(line))
+		return nil
+	}
+	// An empty line is held until the next line: the one before the next message, or at
+	// the end of the file, ends the message in the file and is not part of it, unless
+	// it ends the message's header. ../rfc/4155:75
+	var held, heldHeaderEnd bool
+	// Lines of a header that holds flags are not part of the message either: an export
+	// adds them.
+	var skipping bool
 	for {
 		line, err := readImportLine(mr.r)
 		if err != nil && err != io.EOF {
@@ -199,34 +215,47 @@ func (mr *MboxReader) Next() (*Message, *os.File, string, error) {
 			// We store data with crlf, adjust any imported messages with bare newlines. ../rfc/4155:354
 			line = importCRLF(line)
 
-			if start && mr.header {
-				mboxHeaderFlags(line, &flags, keywords)
-			}
-			if start && bytes.Equal(line, []byte("\r\n")) {
-				mr.header = false
-			}
-
 			// Next mail message starts at bare From word. ../rfc/4155:71
 			if start && mr.prevempty && bytes.HasPrefix(line, from) {
 				mr.fromLine = strings.TrimSpace(string(line))
 				mr.header = true
 				break
 			}
+			if held {
+				held = false
+				if err := write([]byte("\r\n")); err != nil {
+					return nil, nil, mr.Position(), err
+				}
+			}
+
+			// Also the next lines of a folded header, and the next pieces of a long line.
+			if start {
+				skipping = mr.header && (mboxHeaderFlags(line, &flags, keywords) || skipping && (line[0] == ' ' || line[0] == '\t'))
+			}
+			empty := start && bytes.Equal(line, []byte("\r\n"))
+			if empty {
+				held, heldHeaderEnd = true, mr.header
+				mr.header = false
+			}
 			// ../rfc/4155:119
 			if start && bytes.HasPrefix(line, []byte(">")) && bytes.HasPrefix(bytes.TrimLeft(line, ">"), []byte("From ")) {
 				line = line[1:]
 			}
-			if mr.MaxMessageSize <= 0 || size+int64(len(line)) <= mr.MaxMessageSize {
-				if _, err := bf.Write(line); err != nil {
-					return nil, nil, mr.Position(), fmt.Errorf("writing message to file: %v", err)
+			if !skipping && !empty {
+				if err := write(line); err != nil {
+					return nil, nil, mr.Position(), err
 				}
 			}
-			size += int64(len(line))
-			mr.prevempty = start && bytes.Equal(line, []byte("\r\n"))
+			mr.prevempty = empty
 		}
 		if err == io.EOF {
 			mr.eof = true
 			break
+		}
+	}
+	if held && heldHeaderEnd {
+		if err := write([]byte("\r\n")); err != nil {
+			return nil, nil, mr.Position(), err
 		}
 	}
 	if err := bf.Flush(); err != nil {
@@ -261,11 +290,13 @@ func mboxReceived(fromLine string) time.Time {
 }
 
 // mboxHeaderFlags sets the flags and keywords that programs writing mbox files
-// store in message headers.
+// store in message headers, and returns whether line is such a header.
 // See https://doc.dovecot.org/admin_manual/mailbox_formats/mbox/
-func mboxHeaderFlags(line []byte, flags *Flags, keywords map[string]bool) {
+func mboxHeaderFlags(line []byte, flags *Flags, keywords map[string]bool) bool {
 	k, v, _ := strings.Cut(string(line), ":")
 	switch k {
+	default:
+		return false
 	case "Status":
 		flags.Seen = flags.Seen || strings.Contains(v, "R")
 	case "X-Status":
@@ -278,6 +309,7 @@ func mboxHeaderFlags(line []byte, flags *Flags, keywords map[string]bool) {
 			ImportKeyword(flags, keywords, strings.ToLower(strings.TrimSpace(word)))
 		}
 	}
+	return true
 }
 
 // ImportKeyword sets the flag for a lower-case word from a mailbox file, or adds it

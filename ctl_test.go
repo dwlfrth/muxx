@@ -24,6 +24,7 @@ import (
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/imapclient"
 	"github.com/dwlfrth/muxx/mox-"
+	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/mtastsdb"
 	"github.com/dwlfrth/muxx/queue"
 	"github.com/dwlfrth/muxx/smtp"
@@ -615,8 +616,17 @@ func TestCtl(t *testing.T) {
 		os.RemoveAll("testdata/ctl/data/tmp/backup")
 		err := os.WriteFile("testdata/ctl/data/receivedid.key", make([]byte, 16), 0600)
 		tcheck(t, err, "writing receivedid.key")
+		// As after restoring a backup.
+		err = os.WriteFile("testdata/ctl/data/moxversion", []byte("old"), 0600)
+		tcheck(t, err, "writing moxversion")
 		ctlcmdBackup(xctl, filepath.FromSlash("testdata/ctl/data/tmp/backup"), false)
 	})
+
+	buf, err := os.ReadFile("testdata/ctl/data/tmp/backup/data/moxversion")
+	tcheck(t, err, "reading moxversion of backup")
+	if string(buf) != moxvar.Version {
+		t.Fatalf("backup has moxversion %q, expected %q", buf, moxvar.Version)
+	}
 
 	// A backup inside the data directory must not include itself.
 	testctl(func(xctl *ctl) {
