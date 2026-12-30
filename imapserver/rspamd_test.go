@@ -19,6 +19,11 @@ func TestRspamdTraining(t *testing.T) {
 	learned := make(chan string, 20)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
+		// The messages are uploaded, without Delivered-To, and addressed to another
+		// address: the user is the account's own, not one rspamd takes from To.
+		if s := r.Header.Get("Deliver-To"); s != `""@mox.example` {
+			t.Errorf("deliver-to %q, expected the account's first address", s)
+		}
 		learned <- r.URL.Path
 		w.Write([]byte(`{"success":true}`))
 	}))

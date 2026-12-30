@@ -787,7 +787,8 @@ func TestRspamdTrainingWeb(t *testing.T) {
 		return m.ID
 	}
 	id1, id2 := insert(), insert()
-	// Imported message without Delivered-To: no user sent.
+	// Imported message without Delivered-To: trained with an address of the account,
+	// below, not without user, for which rspamd takes one from the To header.
 	m3 := store.Message{Size: int64(len(deliverMessage))}
 	tinsertmsg(t, ts.acc, "Inbox", &m3, deliverMessage)
 	expect()
@@ -864,7 +865,7 @@ func TestRspamdTrainingWeb(t *testing.T) {
 	acc.JunkMailbox, acc.NeutralMailbox, acc.NotJunkMailbox = nil, nil, nil
 	mox.Conf.Dynamic.Accounts[ts.acc.Name] = acc
 	ts.xops.MessageFlagsAdd(ctxbg, pkglog, ts.acc, []int64{m3.ID}, []string{"$Junk"})
-	expect(learn{"/learnspam", ""})
+	expect(learn{"/learnspam", `""@mox.example`}) // The account's first address, sorted.
 	expTrained(m3.ID, true)
 	// Adding $NotJunk with $Junk still set: neither trains. Clearing $Junk: both ham.
 	ts.xops.MessageFlagsAdd(ctxbg, pkglog, ts.acc, []int64{m3.ID}, []string{"$NotJunk"})
@@ -873,7 +874,7 @@ func TestRspamdTrainingWeb(t *testing.T) {
 		t.Fatalf("message with $Junk and $NotJunk trained in junk filter %v, %v", m.TrainedJunk, err)
 	}
 	ts.xops.MessageFlagsClear(ctxbg, pkglog, ts.acc, []int64{m3.ID}, []string{"$Junk"})
-	expect(learn{"/learnham", ""})
+	expect(learn{"/learnham", `""@mox.example`})
 	expTrained(m3.ID, false)
 	ts.xops.MessageFlagsClear(ctxbg, pkglog, ts.acc, []int64{m3.ID}, []string{"$NotJunk", "$Junk"})
 	expect()
