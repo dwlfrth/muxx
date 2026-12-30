@@ -75,10 +75,16 @@ func (l *Limiter) checkAdd(add bool, ip net.IP, tm time.Time, n int64) bool {
 	// Finally record.
 	for _, pl := range l.WindowLimits {
 		for j := range 3 {
-			pl.Counts[struct {
+			k := struct {
 				Index    uint8
 				IPMasked [16]byte
-			}{uint8(j), l.ipmasked[j]}] += n
+			}{uint8(j), l.ipmasked[j]}
+			pl.Counts[k] += n
+			// A window for open connections never ends: without this, each address
+			// that ever connected stayed in the map.
+			if pl.Counts[k] == 0 {
+				delete(pl.Counts, k)
+			}
 		}
 	}
 	return true
