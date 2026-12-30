@@ -18,11 +18,12 @@ import (
 
 var errSuppressed = errors.New("address is on suppression list")
 
+// baseAddress is the address a suppression is stored and looked up by: lowercase,
+// without a "+" suffix. Not cut at "-" and without removing dots, as before: a
+// failure for jean-pierre.dupont@ also refused mail to jean@ and jean-luc.martin@.
 func baseAddress(a smtp.Path) smtp.Path {
 	s := string(a.Localpart)
 	s, _, _ = strings.Cut(s, "+")
-	s, _, _ = strings.Cut(s, "-")
-	s = strings.ReplaceAll(s, ".", "")
 	s = strings.ToLower(s)
 	return smtp.Path{Localpart: smtp.Localpart(s), IPDomain: a.IPDomain}
 }

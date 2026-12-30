@@ -25,7 +25,7 @@ func TestSuppression(t *testing.T) {
 	addr2, err := smtp.ParseAddress("mjl2@mox.example")
 	tcheck(t, err, "parse address")
 	path2 := addr2.Path()
-	addr2b, err := smtp.ParseAddress("M.j.l2+catchall@Mox.example")
+	addr2b, err := smtp.ParseAddress("Mjl2+catchall@Mox.example")
 	tcheck(t, err, "parse address")
 	path2b := addr2b.Path()
 

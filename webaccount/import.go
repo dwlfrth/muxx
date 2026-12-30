@@ -17,7 +17,6 @@ import (
 	"path"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -534,11 +533,7 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 		}
 		ximportcheckf(err, "copying message")
 
-		var received time.Time
-		t := strings.SplitN(path.Base(filename), ".", 2)
-		if v, err := strconv.ParseInt(t[0], 10, 64); err == nil {
-			received = time.Unix(v, 0)
-		}
+		received, _ := store.MaildirReceived(path.Base(filename))
 
 		var keepFlags strings.Builder
 		flags, letters := store.ParseMaildirFlags(path.Base(filename))

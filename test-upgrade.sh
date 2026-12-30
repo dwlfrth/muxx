@@ -59,6 +59,27 @@ for tag in $tagsrev; do
 	rm -r $tag/data
 done
 
+# The same for muxx's own releases (tags muxx-*), newest first: their data has what
+# mox's never had, e.g. app passwords, and is what a server has before an upgrade.
+# Built from this clone, with the release's own vendored dependencies.
+muxxtags=$(git tag --sort -creatordate --list 'muxx-*')
+if test "$muxxtags" = ""; then
+	echo "no muxx release tags (muxx-*) in this clone, fetch them from origin" >&2
+	exit 1
+fi
+for tag in $muxxtags; do
+	echo "Testing upgrade from $tag to current."
+	mkdir $tag $tag/src
+	git -C ../.. archive $tag | tar -x -C $tag/src
+	(cd $tag/src && CGO_ENABLED=0 go build -o ../muxx .)
+	rm -r $tag/src
+	./$tag/muxx gentestdata $tag/data
+	../../muxx verifydata $tag/data
+	../../muxx openaccounts $tag/data test0 test1 test2
+	echo
+	rm -r $tag/data $tag/muxx
+done
+
 # Do upgrade from v0.0.5 with big import straight to current. Will create
 # multiple new indices so may be heavier during upgrade.
 echo "Testing upgrade from v0.0.5 + big import straight to current."

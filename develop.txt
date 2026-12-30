@@ -60,7 +60,7 @@ find the tests of a feature:
 - The first configuration of an installation: root package TestQuickstart, with a
   test resolver and without the connectivity checks
 - Delivery between real servers, with TLS and Postfix: make test-integration
-- Data of older releases: test-upgrade.sh
+- Data of older releases, mox's and muxx's: test-upgrade.sh
 
 Without a test of their own: the thin functions that read a command's parameters
 (cmd* in the root package) and real DNS lookups (dns.StrictResolver).

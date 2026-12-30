@@ -3829,7 +3829,8 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 		if msize != size {
 			c.xbrokenf("read %d bytes for message, expected %d (%w)", msize, size, errIO)
 		}
-		totalSize += msize
+		// As stored, with a CR added for each bare LF, as the quota counts it.
+		totalSize += a.mw.Size
 
 		line := c.xreadline(false)
 		p = newParser(line, c)

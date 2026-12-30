@@ -188,8 +188,9 @@ type Suppression struct {
 	// Suppression applies to this account only.
 	Account string `bstore:"nonzero,unique Account+BaseAddress"`
 
-	// Unicode. Address with fictional simplified localpart: lowercase, dots removed
-	// (gmail), first token before any "-" or "+" (typical catchall separator).
+	// Unicode. Address with simplified localpart: lowercase, without a suffix
+	// starting with "+". Suppressions added before 2026-12-30 were also cut at "-"
+	// and have dots removed.
 	BaseAddress string `bstore:"nonzero"`
 
 	// Unicode. Address that caused this suppression.

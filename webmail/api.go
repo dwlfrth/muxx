@@ -1125,6 +1125,11 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 				// mailbox.
 				if m.ArchiveThread {
 					mbArchive := xspecialUse(ctx, tx, "Archive", true)
+					// A reply reopened from Drafts has no reference mailbox, and zero would be no
+					// filter: the whole thread, also in Sent and Trash.
+					if m.ArchiveReferenceMailboxID == 0 {
+						m.ArchiveReferenceMailboxID = rm.MailboxID
+					}
 
 					var msgIDs []int64
 					q := bstore.QueryTx[store.Message](tx)

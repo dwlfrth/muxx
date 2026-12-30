@@ -197,10 +197,12 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 	clientcancel()
 
 	var msgr io.ReadCloser
+	var resetReader func() // Before each transaction.
 	var size int64
 	var req8bit, reqsmtputf8 bool
 	if len(m0.DSNUTF8) > 0 && client.SupportsSMTPUTF8() {
-		msgr = io.NopCloser(bytes.NewReader(m0.DSNUTF8))
+		resetReader = func() { msgr = io.NopCloser(bytes.NewReader(m0.DSNUTF8)) }
+		resetReader()
 		reqsmtputf8 = true
 		size = int64(len(m0.DSNUTF8))
 	} else {
@@ -216,7 +218,8 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			failMsgs(qlog, msgs, m0.DialedIPs, backoff, dsn.NameIP{}, submiterr)
 			return
 		}
-		msgr = store.FileMsgReader(m0.MsgPrefix, f)
+		fmr := store.FileMsgReader(m0.MsgPrefix, f)
+		msgr, resetReader = fmr, fmr.Reset
 		defer func() {
 			if msgr != nil {
 				err := msgr.Close()
@@ -229,13 +232,62 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 	// must allow a large message over a slow link.
 	deliverctx, delivercancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer delivercancel()
-	rcpts := make([]string, len(msgs))
-	for i, m := range msgs {
-		rcpts[i] = m.Recipient().String()
+	// As for direct delivery: more transactions if the relay takes fewer recipients
+	// in one, which it says with LIMITS RCPTMAX, or with 452 or 552 for a recipient
+	// after the first. Those waited for the next attempt, each time with a longer
+	// wait.
+	rcptErrs := make([]smtpclient.Response, len(msgs))
+	todo := make([]int, len(msgs)) // Indices in msgs.
+	for i := range msgs {
+		todo[i] = i
 	}
-	rcptErrs, submiterr := client.DeliverMultiple(deliverctx, m0.Sender().String(), rcpts, size, msgr, req8bit, reqsmtputf8, requireTLS)
-	if submiterr != nil {
-		qlog.Infox("smtp transaction for delivery failed", submiterr)
+	for len(todo) > 0 {
+		n := len(todo)
+		if client.ExtLimitRcptMax > 0 && client.ExtLimitRcptMax < n {
+			n = client.ExtLimitRcptMax
+		}
+		rcpts := make([]string, n)
+		for i, mi := range todo[:n] {
+			rcpts[i] = msgs[mi].Recipient().String()
+		}
+		resetReader()
+		var resps []smtpclient.Response
+		resps, submiterr = client.DeliverMultiple(deliverctx, m0.Sender().String(), rcpts, size, msgr, req8bit, reqsmtputf8, requireTLS)
+		if submiterr != nil {
+			qlog.Infox("smtp transaction for delivery failed", submiterr)
+		}
+		if submiterr != nil && !errors.Is(submiterr, smtpclient.ErrNoRecipients) || len(resps) != n {
+			if n == len(msgs) {
+				// The only transaction: as before, one error for all.
+				rcptErrs = resps
+				break
+			}
+			// Recipients of earlier transactions keep their result.
+			resp := smtpclient.Response{Err: submiterr}
+			if cerr, ok := submiterr.(smtpclient.Error); ok {
+				resp = smtpclient.Response(cerr)
+			} else if submiterr == nil {
+				resp.Err = errors.New("no response for recipient")
+			}
+			for _, mi := range todo {
+				rcptErrs[mi] = resp
+			}
+			submiterr = nil
+			break
+		}
+		// Only after a recipient was accepted: a relay that refuses them all would
+		// get each again, in a transaction per recipient.
+		retry := submiterr == nil
+		submiterr = nil
+		var ntodo []int
+		for i, mi := range todo[:n] {
+			if retry && i > 0 && (resps[i].Code == smtp.C452StorageFull || resps[i].Code == smtp.C552MailboxFull) {
+				ntodo = append(ntodo, mi)
+			} else {
+				rcptErrs[mi] = resps[i]
+			}
+		}
+		todo = append(ntodo, todo[n:]...)
 	}
 
 	// Must close before processing, because that may try to remove the message file,

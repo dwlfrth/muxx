@@ -2883,6 +2883,12 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		xmox += a0.headers
 
 		for i := range la {
+			// An alias member that refuses a message another accepts keeps it with its own
+			// reason, in its mailbox for rejects.
+			xmox := xmox
+			if !la[i].accept {
+				xmox = reasonHeader(la[i].reason, la[i].reasonText) + la[i].headers
+			}
 			// ../rfc/5321:3204
 			// Received-SPF header goes before Received. ../rfc/7208:2038
 			la[i].d.m.MsgPrefix = []byte(
@@ -3312,7 +3318,9 @@ func (c *conn) addDMARCEvaluation(ctx context.Context, log mlog.Log, rcptTo smtp
 // refused anyway.
 func storeReject(log mlog.Log, a analysis, dataFile *os.File) {
 	conf, _ := a.d.acc.Conf()
-	if conf.RejectsMailbox == "" {
+	// Without a mailbox the message was refused before one was chosen, e.g. for the
+	// delivery rate: not kept.
+	if conf.RejectsMailbox == "" || a.mailbox == "" && a.mailboxDestined == "" {
 		return
 	}
 	present, _, messagehash, err := rejectPresent(log, a.d.acc, conf.RejectsMailbox, a.d.m, dataFile)

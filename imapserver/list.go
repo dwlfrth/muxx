@@ -3,6 +3,7 @@ package imapserver
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -102,8 +103,10 @@ func (c *conn) cmdList(tag, cmd string, p *parser) {
 				p.xspace()
 				p.xtake("(")
 				for {
-					s := p.xmetadataKey()
-					retMetadata = append(retMetadata, s)
+					// Once: each key's value is kept in memory for each mailbox.
+					if s := p.xmetadataKey(); !slices.Contains(retMetadata, s) {
+						retMetadata = append(retMetadata, s)
+					}
 					if !p.space() {
 						break
 					}

@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"math"
 	"net"
 	"testing"
 	"time"
@@ -69,4 +70,20 @@ func TestLimiter(t *testing.T) {
 	check(false, net.ParseIP("10.0.0.255"), min3, 1) // ipmasked2 also full
 	check(true, net.ParseIP("10.0.1.1"), min3, 1)    // ipmasked3 still ok
 	check(false, net.ParseIP("10.0.1.255"), min3, 1) // ipmasked3 also full
+}
+
+// A count back at zero, as for a closed connection, leaves nothing behind.
+func TestLimiterRelease(t *testing.T) {
+	l := &Limiter{WindowLimits: []WindowLimit{{Window: time.Duration(math.MaxInt64), Limits: [...]int64{1, 2, 3}}}}
+	now := time.Now()
+	for i := range 10 {
+		ip := net.IPv4(10, 0, byte(i), 1)
+		if !l.Add(ip, now, 1) || l.Add(ip, now, 1) {
+			t.Fatalf("limit of 1 not applied for %s", ip)
+		}
+		l.Add(ip, now, -1)
+	}
+	if n := len(l.WindowLimits[0].Counts); n != 0 {
+		t.Fatalf("%d counts left after all were released", n)
+	}
 }

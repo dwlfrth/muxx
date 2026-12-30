@@ -51,4 +51,9 @@ func TestQuota1(t *testing.T) {
 
 	tclimit.transactf("ok", "status inbox (DELETED-STORAGE)")
 	tclimit.xuntagged(imapclient.UntaggedStatus{Mailbox: "Inbox", Attrs: map[imapclient.StatusAttr]int64{imapclient.StatusDeletedStorage: 0}})
+
+	// The quota counts a message as stored: a bare LF of 1 byte becomes 2.
+	tclimit.transactf("no", "append inbox {1+}\r\n\n")
+	tclimit.xcodeWord("OVERQUOTA")
+	tclimit.transactf("ok", "append inbox {1+}\r\nx")
 }

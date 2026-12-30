@@ -9,6 +9,7 @@ import (
 	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/dns"
+	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/smtpclient"
 	"github.com/dwlfrth/muxx/store"
@@ -390,6 +391,26 @@ test email
 	deliver()
 	ts.checkCount("Inbox", 1)
 	count2(2)
+
+	// With a mailbox for rejects, the first member keeps it there, with its own reason.
+	conf := mox.Conf.Dynamic.Accounts[ts.acc.Name]
+	conf.RejectsMailbox = "Rejects"
+	mox.Conf.Dynamic.Accounts[ts.acc.Name] = conf
+	msg = strings.Replace(msg, "test email", "another", 1)
+	deliver()
+	ts.checkCount("Inbox", 1)
+	ts.checkCount("Rejects", 1)
+	count2(3)
+	reason := func(acc *store.Account) string {
+		t.Helper()
+		m, err := bstore.QueryDB[store.Message](ctxbg, acc.DB).SortDesc("ID").Limit(1).Get()
+		tcheck(t, err, "get newest message")
+		s, _, _ := strings.Cut(string(m.MsgPrefix), ";")
+		return s
+	}
+	if r, r2 := reason(ts.acc), reason(acc2); r == r2 || !strings.HasPrefix(r, "X-Muxx-Reason: ") {
+		t.Fatalf("refusing member has reason %q, accepting member %q", r, r2)
+	}
 }
 
 // A domain with only aliases, no account addresses, receives email for its aliases.

@@ -405,12 +405,12 @@ func TestServer(t *testing.T) {
 	tcompare(t, len(supListRes.Suppressions), 0)
 
 	// SuppressionAdd
-	supAddReq := webapi.SuppressionAddRequest{EmailAddress: "Remote.Last-catchall@xn--74h.localhost", Manual: true, Reason: "tests"}
+	supAddReq := webapi.SuppressionAddRequest{EmailAddress: "Remote.Last+catchall@xn--74h.localhost", Manual: true, Reason: "tests"}
 	_, err = client.SuppressionAdd(ctxbg, supAddReq)
 	tcheckf(t, err, "add address to suppression list")
 	_, err = client.SuppressionAdd(ctxbg, supAddReq)
 	terrcode(t, err, "error") // Already present.
-	supAddReq2 := webapi.SuppressionAddRequest{EmailAddress: "remotelast@☺.localhost", Manual: false, Reason: "tests"}
+	supAddReq2 := webapi.SuppressionAddRequest{EmailAddress: "remote.last@☺.localhost", Manual: false, Reason: "tests"}
 	_, err = client.SuppressionAdd(ctxbg, supAddReq2)
 	terrcode(t, err, "error") // Already present, same base address.
 	supAddReq3 := webapi.SuppressionAddRequest{EmailAddress: "not an address"}
@@ -426,8 +426,8 @@ func TestServer(t *testing.T) {
 			ID:              1,
 			Created:         now,
 			Account:         "mjl",
-			BaseAddress:     "remotelast@☺.localhost",
-			OriginalAddress: "Remote.Last-catchall@☺.localhost",
+			BaseAddress:     "remote.last@☺.localhost",
+			OriginalAddress: "Remote.Last+catchall@☺.localhost",
 			Manual:          true,
 			Reason:          "tests",
 		},
@@ -437,10 +437,13 @@ func TestServer(t *testing.T) {
 	supPresRes, err := client.SuppressionPresent(ctxbg, webapi.SuppressionPresentRequest{EmailAddress: "not@localhost"})
 	tcheckf(t, err, "address present")
 	tcompare(t, supPresRes.Present, false)
-	supPresRes, err = client.SuppressionPresent(ctxbg, webapi.SuppressionPresentRequest{EmailAddress: "remotelast@xn--74h.localhost"})
-	tcheckf(t, err, "address present")
-	tcompare(t, supPresRes.Present, true)
-	supPresRes, err = client.SuppressionPresent(ctxbg, webapi.SuppressionPresentRequest{EmailAddress: "Remote.Last-catchall@☺.localhost"})
+	// Another address: not without the dot, and not cut at "-".
+	for _, addr := range []string{"remotelast@xn--74h.localhost", "remote@xn--74h.localhost", "remote.last-other@xn--74h.localhost"} {
+		supPresRes, err = client.SuppressionPresent(ctxbg, webapi.SuppressionPresentRequest{EmailAddress: addr})
+		tcheckf(t, err, "address present")
+		tcompare(t, supPresRes.Present, false)
+	}
+	supPresRes, err = client.SuppressionPresent(ctxbg, webapi.SuppressionPresentRequest{EmailAddress: "Remote.Last+other@☺.localhost"})
 	tcheckf(t, err, "address present")
 	tcompare(t, supPresRes.Present, true)
 	supPresRes, err = client.SuppressionPresent(ctxbg, webapi.SuppressionPresentRequest{EmailAddress: "not an address"})

@@ -411,6 +411,80 @@ func TestSubmitClose(t *testing.T) {
 	tcompare(t, conn.closed.Load(), true)
 }
 
+// A relay that takes fewer recipients per transaction than the message has gets
+// the others in the next transaction, as with direct delivery: they waited for
+// the next attempt.
+func TestSubmitRcptLimit(t *testing.T) {
+	_, cleanup := setup(t)
+	defer cleanup()
+
+	var refuseAll bool
+	var mails atomic.Int32 // Transactions.
+
+	smtpclient.DialHook = func(ctx context.Context, dialer smtpclient.Dialer, timeout time.Duration, addr string, laddr net.Addr) (net.Conn, error) {
+		server, client := net.Pipe()
+		go func() {
+			defer server.Close()
+			br := bufio.NewReader(server)
+			reply := func(s string) { fmt.Fprintf(server, "%s\r\n", s) }
+			reply("220 mail.other.example")
+			nrcpt := 0
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				switch cmd := strings.ToLower(line); {
+				case strings.HasPrefix(cmd, "ehlo"):
+					reply("250-mail.other.example\r\n250 ENHANCEDSTATUSCODES")
+				case strings.HasPrefix(cmd, "mail"):
+					nrcpt = 0
+					mails.Add(1)
+					reply("250 2.0.0 ok")
+				case strings.HasPrefix(cmd, "rcpt") && (nrcpt > 0 || refuseAll):
+					reply("452 4.5.3 too many recipients")
+				case strings.HasPrefix(cmd, "rcpt"):
+					nrcpt++
+					reply("250 2.0.0 ok")
+				case strings.HasPrefix(cmd, "data"):
+					reply("354 continue")
+					io.Copy(io.Discard, smtp.NewDataReader(br))
+					reply("250 2.0.0 ok")
+				default:
+					reply("250 2.0.0 ok")
+				}
+			}
+		}()
+		return client, nil
+	}
+	defer func() { smtpclient.DialHook = nil }()
+
+	l := tadd(t, "bogus", "a@other.example", "b@other.example", "c@other.example")
+	var msgs []*Msg
+	for i := range l {
+		l[i].Attempts = 1
+		l[i].LastAttempt = &l[i].Queued
+		msgs = append(msgs, &l[i])
+	}
+	host := dns.Domain{ASCII: "mail.other.example"}
+	deliverSubmit(pkglog, deliverResolver, &net.Dialer{}, msgs, time.Minute, "relay", &config.TransportSMTP{Host: host.ASCII, DNSHost: host, NoSTARTTLS: true}, false, 25)
+	for _, m := range l {
+		tcompare(t, tretired(t, m.ID).Success, true)
+	}
+	tcompare(t, mails.Load(), int32(3))
+
+	// A relay that refuses every recipient gets one transaction, not one for each.
+	refuseAll = true
+	mails.Store(0)
+	l = tadd(t, "bogus", "a@other.example", "b@other.example", "c@other.example")
+	msgs = nil
+	for i := range l {
+		msgs = append(msgs, &l[i])
+	}
+	deliverSubmit(pkglog, deliverResolver, &net.Dialer{}, msgs, time.Minute, "relay", &config.TransportSMTP{Host: host.ASCII, DNSHost: host, NoSTARTTLS: true}, false, 25)
+	tcompare(t, mails.Load(), int32(1))
+}
+
 // At most maxConcurrentDeliveries at a time, including those already busy.
 func TestLaunchLimit(t *testing.T) {
 	_, cleanup := setup(t)
@@ -481,6 +555,38 @@ func TestFilterAll(t *testing.T) {
 	sender, err := retired[0].Sender()
 	tcheck(t, err, "sender")
 	tcompare(t, sender, tpath(t, "mjl@mox.example"))
+}
+
+// The DSN for an outgoing report that failed is filed as read, in a mailbox of its
+// own: a TLS report's was unread in the Inbox.
+func TestDSNReport(t *testing.T) {
+	acc, cleanup := setup(t)
+	defer cleanup()
+
+	for i, name := range []string{"postmaster/dmarc", "postmaster/tlsrpt"} {
+		m := tadd(t, "mjl", "a@other.example")[0]
+		m.IsDMARCReport = name == "postmaster/dmarc"
+		m.IsTLSReport = !m.IsDMARCReport
+		m.Attempts, m.MaxAttempts = 5, 5
+		m.LastAttempt = &m.Queued
+		failMsgs(pkglog, []*Msg{&m}, nil, 0, dsn.NameIP{}, smtpclient.Error{Code: 451, Secode: "3.0", Err: errors.New("later")})
+
+		var msgs []store.Message
+		for range 300 {
+			var err error
+			msgs, err = bstore.QueryDB[store.Message](ctxbg, acc.DB).FilterEqual("Expunged", false).List()
+			tcheck(t, err, "list messages")
+			if len(msgs) > i {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		tcompare(t, len(msgs), i+1)
+		mb := store.Mailbox{ID: msgs[i].MailboxID}
+		err := acc.DB.Get(ctxbg, &mb)
+		tcheck(t, err, "get mailbox")
+		tcompare(t, []any{mb.Name, msgs[i].Seen}, []any{name, true})
+	}
 }
 
 // Only failures of messages of the account itself count for its suppression list.

@@ -240,7 +240,7 @@ func testListExtended(t *testing.T, uidonly bool) {
 
 	// Return metadata.
 	tc.transactf("ok", `setmetadata inbox (/private/comment "y")`)
-	tc.transactf("ok", `list () "" ("inbox") return (metadata (/private/comment /shared/comment))`)
+	tc.transactf("ok", `list () "" ("inbox") return (metadata (/private/comment /shared/comment /private/comment))`) // A repeated key once.
 	tc.xuntagged(
 		ulist("Inbox"),
 		imapclient.UntaggedMetadataAnnotations{

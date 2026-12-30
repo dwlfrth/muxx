@@ -980,8 +980,7 @@ See https://pkg.go.dev/github.com/mjl-/sconf for details.
 	# Password (see CheckURL) or if rspamd does not answer at CheckURL, and, while a
 	# Bayes classifier of rspamd has learned fewer messages of a class than its
 	# min_learns, below which rspamd does not use it, how many it has learned (for all
-	# users together if it has per_user). Metrics are named muxx_rspamd_*
-	# (muxx_rspamd_* in muxx builds). (optional)
+	# users together if it has per_user). Metrics are named muxx_rspamd_*. (optional)
 	Rspamd:
 
 		# Base URL of the rspamd controller, e.g. http://localhost:11334, for training
