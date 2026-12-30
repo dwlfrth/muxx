@@ -612,7 +612,13 @@ func TestWebmail(t *testing.T) {
 	// HTTP message: parsedmessage.js
 	testHTTP("GET", pathInboxMinimal+"/parsedmessage.js", httpHeaders{}, http.StatusForbidden, nil, nil)
 	testHTTP("GET", pathInboxMinimal+"/parsedmessage.js", httpHeaders{hdrSessionBad}, http.StatusForbidden, nil, nil)
-	testHTTPAuthREST("GET", pathInboxMinimal+"/parsedmessage.js", http.StatusOK, httpHeaders{ctJS}, nil)
+	testHTTPAuthREST("GET", pathInboxMinimal+"/parsedmessage.js", http.StatusOK, httpHeaders{ctJS, {"Cross-Origin-Resource-Policy", "same-origin"}}, nil)
+	// Only for our own pages: a page at another subdomain is the same site, for
+	// which the cookie is sent, and could include the script and read the message.
+	testHTTP("GET", pathInboxMinimal+"/parsedmessage.js", httpHeaders{hdrSessionOK, {"Sec-Fetch-Site", "same-origin"}}, http.StatusOK, nil, nil)
+	testHTTP("GET", pathInboxMinimal+"/parsedmessage.js", httpHeaders{hdrSessionOK, {"Sec-Fetch-Site", "none"}}, http.StatusOK, nil, nil)
+	testHTTP("GET", pathInboxMinimal+"/parsedmessage.js", httpHeaders{hdrSessionOK, {"Sec-Fetch-Site", "same-site"}}, http.StatusForbidden, nil, nil)
+	testHTTP("GET", pathInboxMinimal+"/parsedmessage.js", httpHeaders{hdrSessionOK, {"Sec-Fetch-Site", "cross-site"}}, http.StatusForbidden, nil, nil)
 
 	mox.LimitersInit()
 	// HTTP message: text,html,htmlexternal and msgtext,msghtml,msghtmlexternal
