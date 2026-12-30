@@ -284,8 +284,8 @@ Error during the last delivery attempt:
 
 func deliverDSNDelay(log mlog.Log, m Msg, remoteMTA dsn.NameIP, secodeOpt, errmsg string, smtpLines []string, retryUntil time.Time) {
 	// Should not happen, but doesn't hurt to prevent sending delayed delivery
-	// notifications for DMARC reports. We don't want to waste postmaster attention.
-	if m.IsDMARCReport {
+	// notifications for DMARC and TLS reports. We don't want to waste postmaster attention.
+	if m.IsDMARCReport || m.IsTLSReport {
 		return
 	}
 
@@ -399,7 +399,7 @@ func deliverDSN(log mlog.Log, m Msg, remoteMTA dsn.NameIP, secodeOpt, errmsg str
 
 	mailbox := "Inbox"
 	senderAccount := m.SenderAccount
-	if m.IsDMARCReport {
+	if m.IsDMARCReport || m.IsTLSReport {
 		// senderAccount should already by postmaster, but doesn't hurt to ensure it.
 		senderAccount = mox.Conf.Static.Postmaster.Account
 	}
@@ -423,14 +423,18 @@ func deliverDSN(log mlog.Log, m Msg, remoteMTA dsn.NameIP, secodeOpt, errmsg str
 		DSN:       true,
 	}
 
-	// If this is a DMARC report, deliver it as seen message to a submailbox of the
-	// postmaster mailbox. We mark it as seen so it doesn't waste postmaster attention,
-	// but we deliver them so they can be checked in case of problems.
+	// If this is a DMARC or TLS report, deliver it as seen message to a submailbox of
+	// the postmaster mailbox. We mark it as seen so it doesn't waste postmaster
+	// attention, but we deliver them so they can be checked in case of problems.
 	if m.IsDMARCReport {
 		mailbox = fmt.Sprintf("%s/dmarc", mox.Conf.Static.Postmaster.Mailbox)
 		msg.Seen = true
 		metricDMARCReportFailure.Inc()
 		log.Info("delivering dsn for failure to deliver outgoing dmarc report")
+	} else if m.IsTLSReport {
+		mailbox = fmt.Sprintf("%s/tlsrpt", mox.Conf.Static.Postmaster.Mailbox)
+		msg.Seen = true
+		log.Info("delivering dsn for failure to deliver outgoing tls report")
 	}
 
 	accountWork(log, acc.Name, func() {

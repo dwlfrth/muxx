@@ -792,7 +792,7 @@ func (c *Client) hello(ctx context.Context, tlsMode TLSMode, ehloHostname dns.Do
 			c.cmds[0] = "helo"
 			c.cmdStart = time.Now()
 			c.xwritelinef("HELO %s", ehloHostname.ASCII)
-			code, _, _, firstLine, _, _ = c.xreadecode(false)
+			code, _, _, firstLine, moreLines, _ = c.xreadecode(false)
 			if code/100 != 2 {
 				c.xerrorf(code/100 == 5, code, "", firstLine, moreLines, "%w: expected 250 to HELO, got %d", ErrStatus, code)
 			}
@@ -853,7 +853,7 @@ func (c *Client) hello(ctx context.Context, tlsMode TLSMode, ehloHostname dns.Do
 		c.cmds[0] = "starttls"
 		c.cmdStart = time.Now()
 		c.xwritelinef("STARTTLS")
-		code, secode, firstLine, _ := c.xread()
+		code, secode, firstLine, moreLines := c.xread()
 		// ../rfc/3207:107
 		if code != smtp.C220ServiceReady {
 			c.tlsResultAddFailureDetails(0, 1, c.tlsrptFailureDetails(tlsrpt.ResultSTARTTLSNotSupported, fmt.Sprintf("smtp-starttls-reply-code-%d", code)))
@@ -972,7 +972,7 @@ func parseLimits(b []byte) (map[string]string, int, int, int) {
 		limits[k] = string(value)
 		// For individual value syntax errors, we skip that value, leaving the default 0.
 		// ../rfc/9422:254
-		switch string(name) {
+		switch k {
 		case "MAILMAX":
 			if v, err := strconv.Atoi(string(value)); err == nil && v > 0 && len(value) <= 6 {
 				mailMax = v

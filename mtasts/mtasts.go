@@ -282,10 +282,13 @@ func FetchPolicy(ctx context.Context, elog *slog.Logger, domain dns.Domain) (pol
 		return nil, "", ErrNoPolicy
 	}
 	if err != nil {
+		// Counted too, as timeout, canceled or error. Not a domain without the host,
+		// above: most have no policy.
+		HTTPClientObserve(ctx, log.Logger, "mtasts", req.Method, 0, err, start)
 		// We pass along underlying TLS certificate errors.
 		return nil, "", fmt.Errorf("%w: http get: %w", ErrPolicyFetch, err)
 	}
-	HTTPClientObserve(ctx, log.Logger, "mtasts", req.Method, resp.StatusCode, err, start)
+	HTTPClientObserve(ctx, log.Logger, "mtasts", req.Method, resp.StatusCode, nil, start)
 	defer func() {
 		err := resp.Body.Close()
 		log.Check(err, "close body response")

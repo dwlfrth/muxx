@@ -136,7 +136,7 @@ export interface Suppression {
 	ID: number
 	Created: Date
 	Account: string  // Suppression applies to this account only.
-	BaseAddress: string  // Unicode. Address with fictional simplified localpart: lowercase, dots removed (gmail), first token before any "-" or "+" (typical catchall separator).
+	BaseAddress: string  // Unicode. Address with simplified localpart: lowercase, without a suffix starting with "+". Suppressions added before 2026-12-30 were also cut at "-" and have dots removed.
 	OriginalAddress: string  // Unicode. Address that caused this suppression.
 	Manual: boolean
 	Reason: string

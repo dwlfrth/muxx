@@ -964,6 +964,7 @@ func TestLimits(t *testing.T) {
 	}
 	check(" unknown=a=b -_1oK=xY", map[string]string{"UNKNOWN": "a=b", "-_1OK": "xY"}, 0, 0, 0)
 	check(" MAILMAX=123 OTHER=ignored RCPTDOMAINMAX=1 RCPTMAX=321", map[string]string{"MAILMAX": "123", "OTHER": "ignored", "RCPTDOMAINMAX": "1", "RCPTMAX": "321"}, 123, 321, 1)
+	check(" mailmax=5 RcptMax=6", map[string]string{"MAILMAX": "5", "RCPTMAX": "6"}, 5, 6, 0)
 	check(" MAILMAX=invalid", map[string]string{"MAILMAX": "invalid"}, 0, 0, 0)
 	check(" invalid syntax", nil, 0, 0, 0)
 	check(" DUP=1 DUP=2", nil, 0, 0, 0)

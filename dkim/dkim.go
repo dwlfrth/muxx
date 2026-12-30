@@ -275,7 +275,7 @@ func Sign(ctx context.Context, elog *slog.Logger, localpart smtp.Localpart, doma
 				return "", fmt.Errorf("signing data: %v", err)
 			}
 		default:
-			return "", fmt.Errorf("unsupported private key type: %s", err)
+			return "", fmt.Errorf("unsupported private key type: %T", key)
 		}
 
 		sigh, err = sig.Header()
