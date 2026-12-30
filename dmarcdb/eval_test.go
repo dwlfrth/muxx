@@ -408,3 +408,59 @@ func TestNextWholeHour(t *testing.T) {
 	now := time.Date(2026, 12, 29, 5, 50, 0, 0, time.FixedZone("", 5*3600+30*60)) // 00:20 UTC.
 	tcompare(t, nextWholeHour(now).UTC(), time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC))
 }
+
+// A stop right after a report is queued still removes its evaluations: the run
+// after the start would send the report again.
+func TestSendReportsShutdown(t *testing.T) {
+	os.RemoveAll("../testdata/dmarcdb/data")
+	mox.Context = ctxbg
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/dmarcdb/mox.conf")
+	mox.MustLoadConfig(true, false)
+	os.Remove(mox.DataDirPath("dmarceval.db"))
+	err := Init()
+	tcheckf(t, err, "init")
+	defer Close()
+
+	resolver := dns.MockResolver{
+		TXT: map[string][]string{"_dmarc.sender.example.": {"v=DMARC1; rua=mailto:dmarcrpt@sender.example; ri=3600"}},
+	}
+	end := nextWholeHour(time.Now())
+	eval := Evaluation{
+		PolicyDomain:    "sender.example",
+		Evaluated:       end.Add(-time.Hour / 2),
+		IntervalHours:   1,
+		PolicyPublished: dmarcrpt.PolicyPublished{Domain: "sender.example", ADKIM: dmarcrpt.AlignmentRelaxed, ASPF: dmarcrpt.AlignmentRelaxed, Policy: dmarcrpt.DispositionReject, SubdomainPolicy: dmarcrpt.DispositionReject, Percentage: 100},
+		SourceIP:        "10.1.2.3",
+		Disposition:     dmarcrpt.DispositionNone,
+		AlignedDKIMPass: true,
+		AlignedSPFPass:  true,
+		EnvelopeTo:      "mox.example",
+		EnvelopeFrom:    "sender.example",
+		HeaderFrom:      "sender.example",
+	}
+	err = EvalDB.Insert(ctxbg, &eval)
+	tcheckf(t, err, "insert evaluation")
+
+	origQueueAdd, origSleep := queueAdd, sleepBetween
+	defer func() { queueAdd, sleepBetween = origQueueAdd, origSleep }()
+	sleepBetween = func(ctx context.Context, between time.Duration) (ctxDone bool) { return ctx.Err() != nil }
+
+	ctx, cancel := context.WithCancel(ctxbg)
+	nqueued := 0
+	queueAdd = func(ctx context.Context, log mlog.Log, senderAccount string, msgFile *os.File, qml ...queue.Msg) error {
+		if err := ctx.Err(); err != nil {
+			return err // As queue.Add.
+		}
+		nqueued++
+		cancel()
+		return nil
+	}
+	log := mlog.New("dmarcdb", nil)
+	err = sendReports(ctx, log, resolver, EvalDB, end, []int{1})
+	tcheckf(t, err, "send reports with stop")
+	tcompare(t, nqueued, 1)
+
+	err = sendReports(ctxbg, log, resolver, EvalDB, end, []int{1})
+	tcheckf(t, err, "send reports after start")
+	tcompare(t, nqueued, 1)
+}

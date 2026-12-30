@@ -1020,7 +1020,9 @@ func init() {
 }
 
 func hookDeliver(log mlog.Log, h Hook) {
-	ctx := mox.Shutdown
+	// Not mox.Shutdown: a call cut when a stop begins may have arrived, and is then
+	// made twice.
+	ctx := mox.Context
 
 	qlog := log.WithCid(mox.Cid())
 	qlog.Debug("attempting to deliver webhook", h.attrs()...)
@@ -1066,6 +1068,18 @@ func hookDeliver(log mlog.Log, h Hook) {
 	defer cancel()
 	t0 := time.Now()
 	code, response, err := HookPost(hctx, qlog, h.ID, h.Attempts, h.URL, h.Authorization, h.Payload)
+	if err != nil && code == 0 && mox.Shutdown.Err() != nil {
+		// Cut by the stop, without a response: not an attempt, it is made again after
+		// the start.
+		qlog.Infox("webhook delivery cut by shutdown, not counting attempt", err)
+		h.Attempts--
+		h.NextAttempt = time.Now()
+		h.Results = h.Results[:len(h.Results)-1]
+		if xerr := DB.Update(context.Background(), &h); xerr != bstore.ErrAbsent {
+			qlog.Check(xerr, "undoing webhook delivery attempt cut by shutdown")
+		}
+		return
+	}
 	result.Duration = time.Since(t0)
 	result.Success = err == nil
 	result.Code = code

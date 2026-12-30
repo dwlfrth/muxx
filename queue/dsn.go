@@ -62,7 +62,8 @@ func cutSMTPLines(lines []string) []string {
 // failMsgs processes a failure to deliver msgs, and kicks the queues. If this was
 // the last attempt, e.g. because the error is permanent, the messages are retired
 // and a DSN is delivered to the sender account. Otherwise the result is stored for
-// the next attempt, with a DSN about the delay after a few attempts.
+// the next attempt, with a DSN about the delay after a few attempts. A failure
+// from a stop of the server is not an attempt, and is undone.
 //
 // DSNs are delivered before the database transaction, not inside it: delivering
 // waits for the account, e.g. for an import, and the transaction would keep all
@@ -85,6 +86,17 @@ func failMsgs(qlog mlog.Log, msgs []*Msg, dialedIPs map[string][]net.IP, backoff
 		slog.Int("code", cerr.Code),
 		slog.String("secode", cerr.Secode),
 	)
+
+	// A failure without an answer from the remote while stopping is from the stop,
+	// e.g. a cancelled lookup or a closed connection: not an attempt.
+	if mox.Shutdown.Err() != nil && !cerr.Permanent && cerr.Line == "" {
+		qlog.Infox("delivery attempt cut by shutdown, not counting attempt", err, slog.Int64("msgid", m0.ID), slog.Int("nmsgs", len(msgs)))
+		xerr := DB.Write(context.Background(), func(tx *bstore.Tx) error {
+			return undoAttempt(tx, msgs)
+		})
+		qlog.Check(xerr, "undoing delivery attempt cut by shutdown", slog.Int64("msgid", m0.ID))
+		return
+	}
 
 	final := cerr.Permanent || m0.MaxAttempts == 0 && m0.Attempts >= 9 || m0.MaxAttempts > 0 && m0.Attempts >= m0.MaxAttempts
 	for _, m := range msgs {
@@ -122,6 +134,30 @@ func failMsgs(qlog mlog.Log, msgs []*Msg, dialedIPs map[string][]net.IP, backoff
 	kick()
 }
 
+// undoAttempt takes back what prepareDelivery registered for msgs, making them due
+// again.
+func undoAttempt(tx *bstore.Tx, msgs []*Msg) error {
+	ids := make([]int64, len(msgs))
+	for i, m := range msgs {
+		ids[i] = m.ID
+	}
+	umsgs, err := bstore.QueryTx[Msg](tx).FilterIDs(ids).List()
+	if err != nil {
+		return fmt.Errorf("retrieving messages: %w", err)
+	}
+	for _, m := range umsgs {
+		m.Attempts--
+		m.NextAttempt = time.Now()
+		if n := len(m.Results); n > 0 && m.Results[n-1].Error == resultErrorDelivering {
+			m.Results = m.Results[:n-1]
+		}
+		if err := tx.Update(&m); err != nil {
+			return fmt.Errorf("updating message: %w", err)
+		}
+	}
+	return nil
+}
+
 // retireFailed retires msgs after the last delivery attempt, possibly adding the
 // recipients to the suppression list.
 func retireFailed(qlog mlog.Log, tx *bstore.Tx, msgs []*Msg, dialedIPs map[string][]net.IP, cerr smtpclient.Error, errmsg string) ([]Msg, error) {
@@ -139,8 +175,9 @@ func retireFailed(qlog mlog.Log, tx *bstore.Tx, msgs []*Msg, dialedIPs map[strin
 		rmsgs[i] = rm
 
 		// If this was an smtp error from remote, we'll pass the failure to the
-		// suppression list.
-		if cerr.Code == 0 {
+		// suppression list. Not one made here, without a line of a response, e.g. for
+		// REQUIRETLS or a Fail transport.
+		if cerr.Code == 0 || cerr.Line == "" {
 			continue
 		}
 		scl = append(scl, suppressionCheck{

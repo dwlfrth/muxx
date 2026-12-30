@@ -627,7 +627,10 @@ func deliverHost(actx context.Context, log mlog.Log, resolver dns.Resolver, dial
 
 	// todo future: get closer to timeouts specified in rfc? ../rfc/5321:3610
 	log = log.With(slog.Any("remoteip", remoteIP))
-	ctx, cancel = context.WithTimeout(actx, 30*time.Minute)
+	// Not from actx, which ends when a stop begins: a transaction gets the time a
+	// stop gives registered connections. With the deadline of the whole attempt.
+	deadline, _ := actx.Deadline()
+	ctx, cancel = context.WithDeadline(mox.Context, deadline)
 	defer cancel()
 	mox.Connections.Register(conn, "smtpclient", "queue")
 
