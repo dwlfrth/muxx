@@ -18,6 +18,27 @@ import (
 	"github.com/dwlfrth/muxx/store"
 )
 
+// TestSendmailFlags checks that a flag's value as a separate word is not taken as
+// the recipient, as cron passes "-f root".
+func TestSendmailFlags(t *testing.T) {
+	for _, x := range []struct {
+		args  string
+		tflag bool
+		rest  string
+	}{
+		{"-FCronDaemon -i -odi -oem -oi -t -f root", true, ""},
+		{"-i -FCronDaemon -B8BITMIME -oem user@mox.example", false, "user@mox.example"},
+		{"-f root -- -x@mox.example", false, "-x@mox.example"},
+		{"-t", true, ""},
+		{"-f", false, ""},
+	} {
+		tflag, rest := sendmailFlags(strings.Fields(x.args))
+		if tflag != x.tflag || strings.Join(rest, " ") != x.rest {
+			t.Fatalf("%q: got %v %q, expected %v %q", x.args, tflag, rest, x.tflag, x.rest)
+		}
+	}
+}
+
 func TestSendmailMessage(t *testing.T) {
 	orig := submitconf
 	defer func() { submitconf = orig }()

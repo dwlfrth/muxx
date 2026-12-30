@@ -112,30 +112,7 @@ binary should be setgid that group:
 	// anacron: https://salsa.debian.org/debian/anacron/-/blob/c939c8c80fc9419c11a5e6be5cbe84f03ad332fd/runjob.c#L183
 	// cron: https://github.com/vixie/cron/blob/fea7a6c5421f88f034be8eef66a84d8b65b5fbe0/config.h#L41
 
-	var from string
-	var tflag bool // If set, we need to take the recipient(s) from the message headers. We only do one recipient, in To.
-	o := 0
-	for i, s := range args {
-		if s == "--" {
-			o = i + 1
-			break
-		}
-		if !strings.HasPrefix(s, "-") {
-			o = i
-			break
-		}
-		s = s[1:]
-		if strings.HasPrefix(s, "F") {
-			from = s[1:]
-			log.Printf("ignoring -F %q", from) // todo
-		} else if s == "t" {
-			tflag = true
-		}
-		o = i + 1
-		// Ignore options otherwise.
-		// todo: we may want to parse more flags. some invocations may not be about sending a message. for now, we'll assume sendmail is only invoked to send a message.
-	}
-	args = args[o:]
+	tflag, args := sendmailFlags(args)
 
 	// todo: perhaps allow configuration of config file through environment variable? have to keep in mind that mox with setgid moxsubmit would be reading the file.
 	const confPath = "/etc/moxsubmit.conf"
@@ -368,6 +345,27 @@ func sendmailRecipient(s string) (string, error) {
 // from the To header. The recipient is returned.
 //
 // todo: should we also wrap lines that are too long? perhaps only if this is just text, no multipart?
+// sendmailFlags returns whether -t is set, for taking the recipient from the
+// message headers (only one, in To), and the arguments after the flags, which are
+// ignored otherwise.
+func sendmailFlags(args []string) (tflag bool, rest []string) {
+	// todo: we may want to parse more flags. some invocations may not be about sending a message. for now, we'll assume sendmail is only invoked to send a message.
+	for i := 0; i < len(args); i++ {
+		switch s := args[i]; {
+		case s == "--":
+			return tflag, args[i+1:]
+		case !strings.HasPrefix(s, "-"):
+			return tflag, args[i:]
+		case s == "-t":
+			tflag = true
+		case len(s) == 2 && strings.Contains("BCFfhLNOpRrVX", s[1:]):
+			// These take a value, here as the next word, e.g. "-f root": not a recipient.
+			i++
+		}
+	}
+	return tflag, nil
+}
+
 func sendmailMessage(input io.Reader, recipient string) (string, string, error) {
 	r := bufio.NewReader(input)
 	readLine := func() (string, error) {

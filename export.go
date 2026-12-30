@@ -62,7 +62,8 @@ func xcmdExport(mbox, single bool, args []string, c *cmd) {
 	}
 
 	dbpath := filepath.Join(accountDir, "index.db")
-	opts := bstore.Options{Timeout: 5 * time.Second, Perm: 0660, RegisterLogger: c.log.Logger}
+	// MustExist: a wrong directory would get a new, empty database, and an empty export.
+	opts := bstore.Options{Timeout: 5 * time.Second, MustExist: true, Perm: 0660, RegisterLogger: c.log.Logger}
 	db, err := bstore.Open(context.Background(), dbpath, &opts, store.DBTypes...)
 	xcheckf(err, "open database %q", dbpath)
 	defer func() {
