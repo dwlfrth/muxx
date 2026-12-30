@@ -1989,9 +1989,10 @@ func (c *conn) cmdData(p *parser) {
 		xsmtpServerErrorf(errCodes(smtp.C451LocalErr, smtp.SeSys3Other0, err), "creating temporary file for message: %s", err)
 	}
 	defer store.CloseRemoveTempFile(c.log, dataFile, "smtpserver delivered message")
-	msgWriter := message.NewWriter(dataFile)
+	// The limit is on the message as stored, after the writer's CRLF for each bare LF.
+	msgWriter := message.NewWriter(&limitWriter{maxSize: c.maxMessageSize, w: dataFile})
 	dr := smtp.NewDataReader(c.xbr)
-	n, err := io.Copy(&limitWriter{maxSize: c.maxMessageSize, w: msgWriter}, dr)
+	n, err := io.Copy(msgWriter, dr)
 	c.xtrace(mlog.LevelTrace) // Restore.
 	if err != nil {
 		// What we read and drop is message data too, keep it out of the protocol trace.
@@ -2685,10 +2686,12 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 	// to prevent delivering a message to an address both for alias and explicit
 	// addressee. Relies on c.recipients being sorted as above.
 	regularRecipient := func(addr smtp.Path) bool {
+		// Also in another spelling: other case, or with a catchall suffix.
+		_, _, canonical, _, err := mox.LookupAddress(addr.Localpart, addr.IPDomain.Domain, false, false, false)
 		for _, rcpt := range c.recipients {
 			if rcpt.Account == nil {
 				break
-			} else if rcpt.Addr.Equal(addr) {
+			} else if rcpt.Addr.Equal(addr) || err == nil && rcpt.Account.CanonicalAddress == canonical {
 				return true
 			}
 		}
@@ -2992,6 +2995,12 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 			// is sending the message to an alias they are member of. Only a validated From
 			// is the sender: a forged one would keep the message from that member.
 			if rcpt.Alias != nil && (regularRecipient(a.d.deliverTo) || auth.msgFromValidated && a.d.deliverTo.Equal(msgFrom.Path())) {
+				continue
+			}
+			// Another member accepted the message, this one's own checks refused it. Its
+			// mailbox is the one for rejects, or empty, which failed the whole delivery.
+			if !a.accept {
+				storeReject(log, a, dataFile)
 				continue
 			}
 

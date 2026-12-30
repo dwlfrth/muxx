@@ -269,6 +269,32 @@ test email
 	ts.checkCount("Inbox", n+2) // For mjl@ and móx@, all messages so far are in the Inbox.
 }
 
+// A member that is also a recipient by itself, in another spelling of its address,
+// gets the message once.
+func TestAliasDeliverMemberOtherCase(t *testing.T) {
+	resolver := dns.MockResolver{
+		A:   map[string][]string{"mox.example.": {"127.0.0.10"}},                 // For mx check.
+		PTR: map[string][]string{"127.0.0.10": {"mox.example."}},                 // To get passed junk filter.
+		TXT: map[string][]string{"mox.example.": {"v=spf1 ip4:127.0.0.10 -all"}}, // To allow multiple recipients in transaction.
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	msg := strings.ReplaceAll(`From: <mjl@mox.example>
+To: <private@mox.example>
+
+test email
+`, "\n", "\r\n")
+
+	ts.run(func(client *smtpclient.Client) {
+		rcptTo := []string{"private@mox.example", "MÓX@mox.example"}
+		_, err := client.DeliverMultiple(ctxbg, "mjl@mox.example", rcptTo, int64(len(msg)), strings.NewReader(msg), true, true, false)
+		ts.smtpErr(err, nil)
+
+		ts.checkCount("Inbox", 1) // For MÓX@, not again for the member móx@, and not for mjl@, the sender.
+	})
+}
+
 // Message is rejected if no member accepts it.
 func TestAliasDeliverReject(t *testing.T) {
 	resolver := dns.MockResolver{
@@ -309,6 +335,61 @@ test email
 		err := client.Deliver(ctxbg, mailFrom, rcptTo, int64(len(msg)), strings.NewReader(msg), false, false, false)
 		ts.smtpErr(err, &smtpclient.Error{Code: smtp.C451LocalErr, Secode: smtp.SeSys3Other0})
 	})
+}
+
+// A member whose own checks refuse the message does not keep it from a member
+// that accepts it.
+func TestAliasDeliverOneRefuses(t *testing.T) {
+	resolver := dns.MockResolver{
+		A:   map[string][]string{"example.org.": {"127.0.0.10"}}, // For mx check.
+		PTR: map[string][]string{"127.0.0.10": {"example.org."}}, // To get passed junk filter.
+		// A validated sender, so one message marked as junk refuses the next.
+		TXT: map[string][]string{"example.org.": {"v=spf1 ip4:127.0.0.10 -all"}},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+
+	msg := strings.ReplaceAll(`From: <other@example.org>
+To: <both@aliasonly.example>
+Subject: test
+
+test email
+`, "\n", "\r\n")
+
+	acc2, err := store.OpenAccount(pkglog, "disabled", false)
+	tcheck(t, err, "open account")
+	defer func() {
+		err := acc2.Close()
+		tcheck(t, err, "close account")
+		acc2.WaitClosed()
+	}()
+	count2 := func(expect int) {
+		t.Helper()
+		n, err := bstore.QueryDB[store.Message](ctxbg, acc2.DB).FilterEqual("Expunged", false).Count()
+		tcheck(t, err, "count messages")
+		if n != expect {
+			t.Fatalf("messages of second member, found %d, expected %d", n, expect)
+		}
+	}
+
+	deliver := func() {
+		t.Helper()
+		ts.run(func(client *smtpclient.Client) {
+			err := client.Deliver(ctxbg, "other@example.org", "both@aliasonly.example", int64(len(msg)), strings.NewReader(msg), false, false, false)
+			ts.smtpErr(err, nil)
+		})
+	}
+	deliver()
+	ts.checkCount("Inbox", 1)
+	count2(1)
+
+	// The first member marks it as junk, so its account, without a mailbox for
+	// rejects, refuses the next one from this sender.
+	ts.xops.MessageFlagsAdd(ctxbg, pkglog, ts.acc, []int64{1}, []string{"$Junk"})
+
+	deliver()
+	ts.checkCount("Inbox", 1)
+	count2(2)
 }
 
 // A domain with only aliases, no account addresses, receives email for its aliases.

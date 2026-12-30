@@ -1,6 +1,7 @@
 package junk
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -121,6 +122,9 @@ func TestHiddenSpam(t *testing.T) {
 		{"padding before html", hdr + "--b\r\nContent-Type: text/plain\r\n\r\n" + pad.String() + "\r\n" + html + "--b--\r\n"},
 		{"long line", hdr + "--b\r\nContent-Type: text/plain\r\n\r\n" + strings.Repeat("q", 9*1024) + "\r\n" + html + "--b--\r\n"},
 		{"no closing boundary", hdr + "--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n" + html},
+		{"no closing boundary, base64", hdr + "--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Lines(spamHTML, 40) + "\r\n"},
+		{"no closing boundary, base64 in lines of 75", hdr + "--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: base64\r\n\r\n" + base64Lines(spamHTML, 75) + "\r\n"},
+		{"no closing boundary, quoted-printable", hdr + "--b\r\nContent-Type: text/html\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n" + qpAll(spamHTML) + "\r\n"},
 		{"no content-type", "From: a@x.example\r\nSubject: hello\r\n\r\n" + strings.Join(spam, " ") + "\r\n"},
 		{"too many parts", hdr + strings.Repeat("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n", 1001) + html + "--b--\r\n"},
 	} {
@@ -182,4 +186,28 @@ func TestHTMLHidden(t *testing.T) {
 			t.Errorf("%s: word read %v, expected %v", tc.html, ok, tc.shown)
 		}
 	}
+}
+
+// base64Lines returns s in base64, in lines of n characters, so words cross lines,
+// and for an n that is not a multiple of 4, so do the groups of 4 characters.
+func base64Lines(s string, n int) string {
+	enc := base64.StdEncoding.EncodeToString([]byte(s))
+	var sb strings.Builder
+	for len(enc) > n {
+		sb.WriteString(enc[:n] + "\r\n")
+		enc = enc[n:]
+	}
+	return sb.String() + enc
+}
+
+// qpAll returns s in quoted-printable with every byte encoded.
+func qpAll(s string) string {
+	var sb strings.Builder
+	for i, c := range []byte(s) {
+		if i > 0 && i%20 == 0 {
+			sb.WriteString("=\r\n")
+		}
+		fmt.Fprintf(&sb, "=%02X", c)
+	}
+	return sb.String()
 }
