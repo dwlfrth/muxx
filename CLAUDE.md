@@ -192,7 +192,8 @@ failing package prints its whole log, which on 2026-12-17 passed GitLab's
 4 MB job log limit and hid the failure. Not in CI, by hand before a release that
 touches delivery or stored types: `make test-integration` (Docker; it sends the
 whole directory as build context, so use a clean clone) and `test-upgrade.sh`
-(data of every mox release still opens). Do not run
+(data of every mox and muxx release still opens; it needs the `v*` and
+`muxx-*` tags in the clone). Do not run
 other gates while a test run with `TMPDIR=$PWD/tmp` is going: `./...` then
 includes its temporary package copies in `tmp/` and fails with errors that are
 not real.

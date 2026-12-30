@@ -676,6 +676,41 @@ evidence corrects an entry, qualify it in place; do not delete it.
     last read error of a multipart/alternative; the web API refuses control
     characters below 0x20 in headers and the webmail DEL too; an empty login
     answers "single sign-on login expired".
+- 2026-12-30: from an audit of the whole repository, by reading, by area. The
+  20 findings are fixed; what users notice is in `MUXX.md`. Decided with it:
+  - The suppression list matches an address in lowercase, without a `+`
+    suffix (`baseAddress`). mox's key, also cut at the first `-` and without
+    dots, was meant for senders of bulk mail, and made one failure refuse mail
+    to other people. Entries stored before keep their old key, which now
+    matches only the address it spells: they are not converted, as the key
+    cannot tell which address it came from when the original is gone.
+  - A FETCH takes at most 100 attributes (`fetchAttsMax`): an attribute may
+    repeat, and the response for a message is built in memory. The memory a
+    command without the limit takes was estimated from the code, not measured.
+  - IMAP APPEND counts the stored size against the quota. The 100 MB limit
+    (`appendLimit`) stays on the size the client sends, so a message of bare
+    LFs can still be stored at up to twice that: the limit is refused before
+    the client sends, and a second check after reading would need the
+    message dropped in the middle of a command with several.
+  - The bounce for a TLS report that failed goes to `<postmaster>/tlsrpt`,
+    read. A permanent failure still puts the report address on the
+    postmaster account's suppression list, which stops further reports to it
+    (`tlsrptsend` checks the list), as intended.
+  - A failed MTA-STS fetch is counted in the HTTP client metric, not a domain
+    without the `mta-sts` host: most domains have none.
+  - `test-upgrade.sh` also opens data written by each muxx release, built
+    from the tag in the clone. `gentestdata` writes little of what muxx
+    added, so this covers the types and indexes, not every field.
+  - Left as is: `LIMITS` names were already matched in any case, as the
+    whole EHLO line is upper-cased first (the audit reported them as
+    case-sensitive); the function now uses the upper-cased name itself.
+    Not looked at, reported as unsure: a web session adding an app password
+    without the two-factor code; an `Authentication-Results` header with an
+    escaped host name; strict alignment for "validated From"; mailbox
+    changes sent to a certificate connection before login; an unsubscribe
+    URL the browser rejects; the junk filter's bloom file written in place;
+    word search across a buffer boundary with a Kelvin sign; `_private/` in
+    the context of a local image build.
 
 ## Authentication decisions
 

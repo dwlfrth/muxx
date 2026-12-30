@@ -126,6 +126,10 @@ received message takes. Each limit and why it exists is in
   with a catchall suffix.
 - **Size:** the maximum message size is that of the message as stored: a
   message with bare LF line endings could be stored at up to twice the size.
+- **Aliases, rejects:** a member's copy in its mailbox for rejects has that
+  member's own `X-Muxx-Reason`, not that of the member that accepted the
+  message. A member refused for its delivery rate keeps no copy, as without
+  an alias.
 
 ## Outgoing mail
 
@@ -213,6 +217,19 @@ What a logged-in user can reach was reviewed the same way:
   stayed open without getting any change, new mail included. A session that
   uses NOTIFY gets `NOTIFICATIONOVERFLOW`, as before. Removed metadata
   (SETMETADATA with NIL) is removed from the database.
+- **IMAP:** a FETCH, and a NOTIFY for new messages, takes at most 100
+  attributes; more gets BAD. LIST returns a metadata key named several times
+  once. APPEND counts a message against the quota as stored, with a CR added
+  for each bare LF. REPLACE works in a session that has NOTIFY with
+  `selected-delayed`: it could answer NO for a replacement that was saved.
+- **Webmail:** "Send and archive thread" for a reply reopened from Drafts
+  archives the thread's messages in the mailbox of the message replied to. It
+  moved the whole thread, with the replies in Sent and messages in Trash.
+- **Import:** a maildir file whose name starts with a time in the future,
+  e.g. in milliseconds, gets its time from the message's `Date` header: the
+  webmail could not list a mailbox with such a message.
+- **Admin pages:** enabling a login again no longer ends the account's
+  sessions and connections; disabling it still does.
 
 ## Outgoing mail
 
@@ -250,11 +267,31 @@ The paths an outgoing message takes were reviewed the same way:
   bounced the message at once.
 - **Queue:** a message dropped while it is being delivered no longer makes
   the other recipients of that delivery get the message a second time.
+- **Suppression list:** an address is matched in lowercase and without a `+`
+  suffix. It was also cut at the first `-` and had its dots removed, so a
+  failure for `jean-pierre.dupont@…` refused mail to `jean@…` and
+  `jean-luc.martin@…`. Entries added before keep their old short form: they
+  match only that address now, and can be removed on the account page.
+- **Relay transports:** recipients a relay refuses as too many for one
+  transaction (452 or 552, or its `LIMITS RCPTMAX`) are sent in the next
+  transaction of the same connection, as with direct delivery. They waited
+  for the next attempt.
+- **TLS reports:** the bounce for an outgoing TLS report that could not be
+  delivered is filed as read in the `tlsrpt` mailbox under the postmaster
+  mailbox, as for DMARC reports in `dmarc`. It was unread in the Inbox.
 
 ## Commands and metrics
 
 - `muxx sendmail` with `-t` takes one recipient, as its help says, and refuses
-  more; its error messages do not show the configuration.
+  more; its error messages do not show the configuration. A flag with its value
+  as the next word, e.g. `-f root`, is skipped with that value: the value was
+  taken as a recipient, and with `-t` the message was refused unread.
+- `muxx export` refuses a directory without `index.db`: it created an empty
+  one and exported nothing.
+- `muxx_httpclient_request_duration_seconds` also counts MTA-STS fetches
+  that failed without a response (`timeout`, `canceled`, `error`, code 0).
+- Open connections per address are no longer counted for addresses that have
+  none: each address that ever connected stayed in memory until a restart.
 - `muxx reassignuids` with a mailbox changes only that mailbox.
 - `muxx backup` may write to a directory inside the data directory, and works
   after a backup was restored.
