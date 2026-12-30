@@ -70,6 +70,10 @@ const MaxVerify = 10
 // verifying with one of 262144 bits, which fits in a TXT record, takes 1.4s of CPU.
 const maxRSABits = 8192
 
+// Time for the DNS lookup of one signature's key, so the lookups of a message take
+// at most MaxVerify times this. Replaced during tests.
+var lookupTimeout = 6 * time.Second
+
 // Lookup errors.
 var (
 	ErrNoRecord        = errors.New("dkim: no dkim dns record for selector and domain")
@@ -523,7 +527,11 @@ func checkSignatureParams(ctx context.Context, log mlog.Log, sig *Sig) (hash cry
 // lookup the public key in the DNS and verify the signature.
 func verifySignature(ctx context.Context, elog *slog.Logger, resolver dns.Resolver, sig *Sig, hash crypto.Hash, canonHeaderSimple, canonDataSimple bool, hdrs []header, verifySig []byte, body *bufio.Reader, ignoreTestMode bool) (Status, *Record, bool, error) {
 	// ../rfc/6376:2604
-	status, record, _, authentic, err := Lookup(ctx, elog, resolver, sig.Selector, sig.Domain)
+	// Each lookup has its own time: a signature of a domain with slow DNS before it
+	// must not turn this one into a temporary error, which DMARC does not reject on.
+	lctx, cancel := context.WithTimeout(ctx, lookupTimeout)
+	defer cancel()
+	status, record, _, authentic, err := Lookup(lctx, elog, resolver, sig.Selector, sig.Domain)
 	if err != nil {
 		// todo: for temporary errors, we could pass on information so caller returns a 4.7.5 ecode, ../rfc/6376:2777
 		return status, nil, authentic, err

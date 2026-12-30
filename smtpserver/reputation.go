@@ -182,7 +182,13 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 			// todo: we may want to look at dkim/spf in this case.
 			spam := msgs[0].Junk && (len(msgs) == 1 || msgs[1].Junk)
 			conclusive := m.MsgFromValidated
-			return &spam, conclusive, methodMsgfromFull, "reputation of exact message-from address", nil
+			// Good history that did not validate either makes no known sender: anyone can
+			// send such mail, and a known sender skips checks a new sender gets.
+			method := methodMsgfromFull
+			if !conclusive && !spam {
+				method = methodNone
+			}
+			return &spam, conclusive, method, "reputation of exact message-from address", nil
 		}
 		if !m.MsgFromValidated {
 			// Look for historic messages that were validated. If present, this is likely spam.
@@ -192,7 +198,13 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 			msgs = xmessageList(q, "msgfromfull-validated")
 			if len(msgs) > 0 {
 				spam := msgs[0].Junk && (len(msgs) == 1 || msgs[1].Junk)
-				return xtrue, spam, methodMsgfromFull, "unvalidated message with validated historic messages with exact message-from address", nil
+				// Without the history's junk it is no known sender: anyone can put the address
+				// in From, and a known sender skips checks a new sender gets.
+				method := methodMsgfromFull
+				if !spam {
+					method = methodNone
+				}
+				return xtrue, spam, method, "unvalidated message with validated historic messages with exact message-from address", nil
 			}
 		}
 
@@ -234,6 +246,9 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 				}
 				if 100*nonjunk/len(msgs) > 80 {
 					reasonText = fmt.Sprintf("positive reputation with %s based on %d messages", source, len(msgs))
+					if !m.MsgFromValidated {
+						method = methodNone // As for the exact address above.
+					}
 					return xfalse, m.MsgFromValidated, method, reasonText, nil
 				}
 				if nonjunk == 0 {
@@ -263,6 +278,9 @@ func reputation(tx *bstore.Tx, log mlog.Log, m *store.Message, mailboxID int64, 
 				if len(msgs) > 0 {
 					spam := msgs[0].Junk && (len(msgs) == 1 || msgs[1].Junk)
 					reasonText = fmt.Sprintf("unvalidated message with %s while we have validated messages from that source", source)
+					if !spam {
+						method = methodNone // As for the exact address above.
+					}
 					return xtrue, spam, method, reasonText, nil
 				}
 			}

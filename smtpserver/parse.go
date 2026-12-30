@@ -49,6 +49,10 @@ func (p *parser) xerrorf(format string, args ...any) {
 	var err error
 	errmsg := "bad syntax: " + fmt.Sprintf(format, args...)
 	remaining := fmt.Sprintf(" (remaining %q)", p.orig[p.o:])
+	if p.conn.cmd == "auth" {
+		// It can be the initial response, with a password: not for the log or the response.
+		remaining = ""
+	}
 	if p.conn.account != nil {
 		errmsg += remaining
 		err = errors.New(errmsg)

@@ -125,10 +125,12 @@ func (p *parser) fws() {
 
 // peekfws returns whether remaining text starts with s, optionally prefix with fws.
 func (p *parser) peekfws(s string) bool {
-	o := p.o
+	// Not tracked: the caller takes the same whitespace again.
+	o, drop := p.o, p.drop
+	p.drop = true
 	p.fws()
 	r := p.hasPrefix(s)
-	p.o = o
+	p.o, p.drop = o, drop
 	return r
 }
 

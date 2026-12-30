@@ -113,6 +113,28 @@ func TestParseRecord(t *testing.T) {
 
 }
 
+// "*" is a service type, the default one. ../rfc/6376:1533
+func TestParseRecordServices(t *testing.T) {
+	for txt, exp := range map[string][]string{
+		"v=DKIM1; s=*; p=":           {"*"},
+		"v=DKIM1; s=email; p=":       {"email"},
+		"v=DKIM1; s=* : email; p=":   {"*", "email"},
+		"v=DKIM1; s=other:*; p=":     {"other", "*"},
+		"v=DKIM1; s=other:email; p=": {"other", "email"},
+	} {
+		r, _, err := ParseRecord(txt)
+		if err != nil {
+			t.Fatalf("parsing %q: %v", txt, err)
+		}
+		if !reflect.DeepEqual(r.Services, exp) || !r.ServiceAllowed("email") {
+			t.Fatalf("parsing %q: got services %q, expected %q, allowed for email", txt, r.Services, exp)
+		}
+	}
+	if _, _, err := ParseRecord("v=DKIM1; s=**; p="); err == nil {
+		t.Fatalf("parsing s=**: no error")
+	}
+}
+
 func TestQPSection(t *testing.T) {
 	var tests = []struct {
 		input  string
