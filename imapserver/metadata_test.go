@@ -5,7 +5,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mjl-/bstore"
+
 	"github.com/dwlfrth/muxx/imapclient"
+	"github.com/dwlfrth/muxx/store"
 )
 
 func TestMetadata(t *testing.T) {
@@ -93,13 +96,21 @@ func testMetadata(t *testing.T, uidonly bool) {
 		},
 	})
 
-	// Delete annotation with nil value.
+	// Delete annotation with nil value. It is gone from the database: kept as
+	// expunged, setting and removing a key would add records without limit.
+	expunged := func() int {
+		n, err := bstore.QueryDB[store.Annotation](ctxbg, tc.account.DB).FilterEqual("Expunged", true).Count()
+		tc.check(err, "count expunged annotations")
+		return n
+	}
+	nexpunged := expunged()
 	tc.transactf("ok", `setmetadata "" (/private/comment nil)`)
 	tc.transactf("ok", `setmetadata inbox (/private/comment nil)`)
 	tc.transactf("ok", `getmetadata "" (/private/comment)`)
 	tc.xuntagged()
 	tc.transactf("ok", `getmetadata inbox (/private/comment)`)
 	tc.xuntagged()
+	tcompare(t, expunged(), nexpunged)
 
 	// A regular literal is a string. ../rfc/5464:776
 	tc.transactf("ok", "setmetadata inbox (/private/comment {4+}\r\ntest)")

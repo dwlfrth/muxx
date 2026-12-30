@@ -211,6 +211,7 @@ type conn struct {
 	enabled           map[capability]bool // All upper-case.
 	compress          bool                // Whether compression is enabled, via compress command.
 	notify            *notify             // For the NOTIFY extension. Event/change filtering active if non-nil.
+	overflowClose     bool                // Changes were dropped for a session without NOTIFY: close after the current command, see xcloseOverflow.
 
 	// Set by SEARCH with SAVE. Can be used by commands accepting a sequence-set with
 	// value "$". When used, UIDs must be verified to still exist, because they may
@@ -1233,6 +1234,8 @@ func (c *conn) command() {
 
 	tag = "*"
 
+	c.xcloseOverflow()
+
 	// If NOTIFY is enabled, we wait for either a line (with a command) from the
 	// client, or a change event. If we see a line, we continue below as for the
 	// non-NOTIFY case, parsing the command.
@@ -1706,6 +1709,17 @@ func (c *conn) xmailboxID(tx *bstore.Tx, id int64) store.Mailbox {
 	return mb
 }
 
+// xcloseOverflow closes the connection of a session that is out of sync and
+// cannot be told so, see xapplyChanges: the client connects again and resyncs.
+// Called between commands and while idle, not during a command that changed data:
+// without its response a client would repeat it.
+func (c *conn) xcloseOverflow() {
+	if c.overflowClose {
+		c.xwritelinef("* BYE too many changes, connect again")
+		panic(cleanClose)
+	}
+}
+
 // Apply changes to our session state.
 // Should not be called while holding locks, as changes are written to client connections, which can block.
 // Does not flush output.
@@ -1717,10 +1731,16 @@ func (c *conn) xapplyChanges(overflow bool, changes []store.Change, sendDelayed 
 			changes = append(c.notify.Delayed, changes...)
 		}
 		c.flushChanges(changes)
+		if c.notify == nil {
+			// A client that never used NOTIFY does not know NOTIFICATIONOVERFLOW, and
+			// would get no more changes, e.g. new messages, until it connects again.
+			c.overflowClose = true
+		} else {
+			c.xbwritelinef("* OK [NOTIFICATIONOVERFLOW] out of sync after too many pending changes")
+		}
 		// We must not send any more unsolicited untagged responses to the client for
-		// NOTIFY, but we also follow this for IDLE. ../rfc/5465:717
+		// NOTIFY. ../rfc/5465:717
 		c.notify = &notify{}
-		c.xbwritelinef("* OK [NOTIFICATIONOVERFLOW] out of sync after too many pending changes")
 		changes = nil
 	}
 
@@ -3975,6 +3995,7 @@ Wait:
 		case <-c.comm.Pending:
 			overflow, changes := c.comm.Get()
 			c.xapplyChanges(overflow, changes, true)
+			c.xcloseOverflow()
 			c.xflush()
 		case <-mox.Shutdown.Done():
 			// ../rfc/9051:5375
