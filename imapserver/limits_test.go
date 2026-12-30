@@ -284,6 +284,20 @@ func TestFetchLargePart(t *testing.T) {
 	tcompare(t, len(l), 0)
 }
 
+// TestFetchAttsLimit checks the number of attributes of a FETCH, and of a NOTIFY
+// for new messages.
+func TestFetchAttsLimit(t *testing.T) {
+	tc := start(t, false)
+	defer tc.close()
+	tc.login("mjl@mox.example", password0)
+	tc.client.Append("inbox", makeAppend(exampleMsg))
+	tc.client.Select("inbox")
+	atts := strings.Repeat("envelope ", fetchAttsMax-1) + "envelope"
+	tc.transactf("ok", "fetch 1 (%s)", atts)
+	tc.transactf("bad", "fetch 1 (%s envelope)", atts)
+	tc.transactf("bad", "notify set (selected (messageNew (%s envelope) messageExpunge))", atts)
+}
+
 // TestReplaceUnknown checks that replacing a message that never existed is the
 // client's error.
 func TestReplaceUnknown(t *testing.T) {

@@ -330,10 +330,12 @@ func (c *conn) cmdxReplace(isUID bool, tag, cmd string, p *parser) {
 		c.broadcast(changes)
 	})
 
-	// Must update our msgseq/uids tracking with latest pending changes.
+	// Must update our msgseq/uids tracking with latest pending changes. Also the
+	// delayed ones of NOTIFY, as for APPEND: a new message kept for later would be
+	// added after the replacement, which has a higher UID.
 	l := pendingChanges
 	pendingChanges = nil
-	c.xapplyChanges(overflow, l, false)
+	c.xapplyChanges(overflow, l, true)
 
 	// If we couldn't find the message, send a NO response. We've just applied pending
 	// changes, which should have expunged the absent message.

@@ -651,6 +651,9 @@ func (p *parser) xfetchAtts() []fetchAtt {
 	l := []fetchAtt{}
 	p.xtake("(")
 	for {
+		if len(l) >= fetchAttsMax {
+			p.xerrorf("more than %d fetch attributes", fetchAttsMax)
+		}
 		l = append(l, p.xfetchAtt())
 		if !p.take(" ") {
 			break
@@ -808,6 +811,11 @@ var searchKeyWords = []string{
 // of about 3 MB, continued over lines with literals, recursed past the stack limit,
 // a fatal error that ended the process.
 const searchDepthMax = 100
+
+// Attributes in one FETCH, or for new messages with NOTIFY. An attribute may
+// repeat, and the response for a message is built in memory before it is written:
+// thousands of ENVELOPE of a message with a large header took gigabytes.
+const fetchAttsMax = 100
 
 // ../rfc/9051:6923 ../rfc/3501:4957, MODSEQ ../rfc/7162:2492
 // differences: rfc 9051 removes NEW, OLD, RECENT and makes SMALLER and LARGER number64 instead of number.
@@ -1098,6 +1106,9 @@ func (p *parser) xnotifyEvent() notifyEvent {
 	if eventKind(e.Kind) == eventMessageNew {
 		if p.take(" (") {
 			for {
+				if len(e.FetchAtt) >= fetchAttsMax {
+					p.xerrorf("more than %d fetch attributes", fetchAttsMax)
+				}
 				a := p.xfetchAtt()
 				e.FetchAtt = append(e.FetchAtt, a)
 				if !p.take(" ") {

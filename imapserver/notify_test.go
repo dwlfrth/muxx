@@ -543,3 +543,22 @@ func testNotifyOverflow(t *testing.T, uidonly bool) {
 	tc.transactf("ok", "noop")
 	tc.xuntagged(tc.untaggedFetch(1, 1, imapclient.FetchFlags{`\Flagged`}))
 }
+
+// A REPLACE with delayed changes for the selected mailbox pending: the message
+// another session added comes before the replacement.
+func TestNotifyDelayedReplace(t *testing.T) {
+	tc := start(t, false)
+	defer tc.close()
+	tc2 := startNoSwitchboard(t, false)
+	defer tc2.closeNoWait()
+	tc.login("mjl@mox.example", password0)
+	tc2.login("mjl@mox.example", password0)
+
+	tc.client.Append("inbox", makeAppend(exampleMsg))
+	tc.client.Select("inbox")
+	tc.transactf("ok", "notify set (selected-delayed (messageNew messageExpunge))")
+	tc2.client.Append("inbox", makeAppend(exampleMsg))
+	tc.transactf("ok", "uid replace 1 inbox {1+}\r\nx")
+	tc.transactf("ok", "uid fetch 1:* (uid)")
+	tc.xuntagged(tc.untaggedFetch(1, 2), tc.untaggedFetch(2, 3))
+}
