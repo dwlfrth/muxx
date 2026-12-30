@@ -137,8 +137,9 @@ without a unique ID, so a later bounce cannot be matched to it.
   cannot be an external MX domain.
 - **TLS reports** are sent from `postmaster@` the host name's domain if it
   signs with DKIM. If the host name is not a configured domain, the closest
-  configured parent domain is used, and that can be an external MX domain:
-  replies and bounces then go to its MX hosts.
+  configured parent domain is used. An external MX domain is skipped for it:
+  replies and bounces would go to its MX hosts. Without another parent that
+  signs, no TLS reports are sent.
 - **Delivery failure notices for incoming email** are sent from `postmaster@`
   the recipient's domain, which receives email here: recipients at external MX
   domains are refused before the message is accepted.

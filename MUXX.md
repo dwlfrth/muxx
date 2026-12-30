@@ -118,6 +118,14 @@ received message takes. Each limit and why it exists is in
   shows when the name in From is that of someone the account wrote to, with
   another address. The message's date shows when it differs more than a day
   from the time received.
+- **Aliases:** a member whose own checks refuse a message no longer keeps it
+  from the members that accept it: the sender got a temporary error, and each
+  retry gave those members another copy. The refusing member gets it in its
+  mailbox for rejects, if it has one. A member that is also a recipient by
+  itself gets one copy, also when that address is written in another case or
+  with a catchall suffix.
+- **Size:** the maximum message size is that of the message as stored: a
+  message with bare LF line endings could be stored at up to twice the size.
 
 ## Outgoing mail
 
@@ -199,6 +207,12 @@ What a logged-in user can reach was reviewed the same way:
 - **Webmail:** an account has at most 50 open event streams; a new one closes
   the oldest, whose page shows "Not connected" with a Reconnect button, and
   reconnects when its tab is used again.
+- **IMAP:** a session that misses changes, because over 10,000 came at once
+  (an import, a large folder marked read), is closed after its command with
+  `BYE`, so the mail program connects again and sees the mailbox as it is. It
+  stayed open without getting any change, new mail included. A session that
+  uses NOTIFY gets `NOTIFICATIONOVERFLOW`, as before. Removed metadata
+  (SETMETADATA with NIL) is removed from the database.
 
 ## Outgoing mail
 
@@ -226,6 +240,16 @@ The paths an outgoing message takes were reviewed the same way:
 - **Webmail:** the MTA-STS indicator while writing shows only policies that
   deliveries stored, and "unknown" for a domain with an MTA-STS record whose
   policy no delivery has fetched yet.
+- **Attempts:** a message is tried 9 times in about 32 hours, where it was 8
+  times in about 16. The notice of a delay comes after the 6th failed attempt,
+  about 4 hours after sending, and the attempts that follow are 4, 8 and 16
+  hours apart, as the notice says; it said so before too, when they were 2, 4
+  and 8.
+- **Required TLS:** a server that refuses STARTTLS, where MTA-STS or DANE
+  requires it, is tried again later, and the next MX host first: its refusal
+  bounced the message at once.
+- **Queue:** a message dropped while it is being delivered no longer makes
+  the other recipients of that delivery get the message a second time.
 
 ## Commands and metrics
 
@@ -245,6 +269,12 @@ The paths an outgoing message takes were reviewed the same way:
 - `RenewBefore` of an ACME provider is used: how long before it expires a
   certificate is renewed, at most 30 days. mox documents the setting and
   ignores it.
+- `muxx_httpclient_request_duration_seconds` has the HTTP status in its `code`
+  label and the outcome in `result`; they were swapped.
+- `muxx dmarc checkreportaddrs` finds organizational domains as the server
+  does when it sends reports, with DNS lookups.
+- `muxx backup` includes the files of a junk filter that is no longer
+  configured for its account.
 
 ## Versions
 
