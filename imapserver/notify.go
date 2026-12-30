@@ -270,13 +270,18 @@ func (c *conn) cmdNotify(tag, cmd string, p *parser) {
 	if status {
 		var statuses []string
 
-		// Flush new pending changes before we read the current state from the database.
+		// Take new pending changes before we read the current state from the database.
 		// Don't allow any concurrent changes for a consistent snapshot.
+		var overflow bool
+		var pendingChanges []store.Change
+		defer func() {
+			// In case of panic.
+			c.flushChanges(pendingChanges)
+		}()
 		c.account.WithRLock(func() {
 			select {
 			case <-c.comm.Pending:
-				overflow, changes := c.comm.Get()
-				c.xapplyChanges(overflow, changes, true)
+				overflow, pendingChanges = c.comm.Get()
 			default:
 			}
 
@@ -315,6 +320,9 @@ func (c *conn) cmdNotify(tag, cmd string, p *parser) {
 		})
 
 		// Write outside of db transaction and lock.
+		l := pendingChanges
+		pendingChanges = nil
+		c.xapplyChanges(overflow, l, true)
 		for _, s := range statuses {
 			c.xbwritelinef("%s", s)
 		}

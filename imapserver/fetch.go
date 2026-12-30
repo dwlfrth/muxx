@@ -186,7 +186,8 @@ func (c *conn) cmdxFetch(isUID bool, tag, cmdstr string, p *parser) {
 					if nums.xcontainsKnownUID(m.UID, c.searchResult, func() store.UID { return c.uidnext - 1 }) {
 						if m.Expunged {
 							vanishedUIDs = append(vanishedUIDs, m.UID)
-						} else {
+						} else if c.uidonly || c.sequence(m.UID) > 0 {
+							// Only messages this session knows: with NOTIFY it may not have been told.
 							uids = append(uids, m.UID)
 						}
 					}

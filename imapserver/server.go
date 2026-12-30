@@ -190,11 +190,10 @@ type conn struct {
 	tls               bool // Whether TLS has been initialized.
 	viaHTTPS          bool // Whether this connection came in via HTTPS (using TLS ALPN).
 	noTLSClientAuth   bool
-	br                *bufio.Reader      // From remote, with TLS unwrapped in case of TLS, and possibly wrapping inflate.
-	tr                *moxio.TraceReader // Kept to change trace level when reading/writing cmd/auth/data.
-	line              chan lineErr       // If set, instead of reading from br, a line is read from this channel. For reading a line in IDLE while also waiting for mailbox/account updates.
-	lastLine          string             // For detecting if syntax error is fatal, i.e. if this ends with a literal. Without crlf.
-	xbw               *bufio.Writer      // To remote, with TLS added in case of TLS, and possibly wrapping deflate, see conn.xflateWriter. Writes go through xtw to conn.Write, which panics on errors, hence the "x".
+	br                *bufio.Reader // From remote, with TLS unwrapped in case of TLS, and possibly wrapping inflate. What is read from it is logged by its reader, see traceLine: only that knows what is a password or message data.
+	line              chan lineErr  // If set, instead of reading from br, a line is read from this channel. For reading a line in IDLE while also waiting for mailbox/account updates.
+	lastLine          string        // For detecting if an error is fatal, i.e. if this ends with a non-synchronizing literal. Without crlf.
+	xbw               *bufio.Writer // To remote, with TLS added in case of TLS, and possibly wrapping deflate, see conn.xflateWriter. Writes go through xtw to conn.Write, which panics on errors, hence the "x".
 	xtw               *moxio.TraceWriter
 	xflateWriter      *moxio.FlateWriter // For flushing output after flushing conn.xbw, and for closing.
 	xflateBW          *bufio.Writer      // Wraps raw connection writes, xflateWriter writes here, also needs flushing.
@@ -571,11 +570,53 @@ func (c *conn) Write(buf []byte) (int, error) {
 	return n, nil
 }
 
-func (c *conn) xtraceread(level slog.Level) func() {
-	c.tr.SetTrace(level)
-	return func() {
-		c.tr.SetTrace(mlog.LevelTrace)
+// traceLevel returns the level for logging what the current command reads: LOGIN
+// and AUTHENTICATE read a password.
+func (c *conn) traceLevel() slog.Level {
+	if c.cmd == "login" || c.cmd == "authenticate" {
+		return mlog.LevelTraceauth
 	}
+	return mlog.LevelTrace
+}
+
+// cmdSecretAt returns where in a command line a password can start: after the
+// command of LOGIN and AUTHENTICATE, and -1 for other commands. It splits more
+// loosely than the parser, so a line with a syntax error is recognized too.
+func cmdSecretAt(line string) int {
+	t := strings.Fields(line)
+	if len(t) < 2 || !strings.EqualFold(t[1], "login") && !strings.EqualFold(t[1], "authenticate") {
+		return -1
+	}
+	return strings.Index(line, t[1]) + len(t[1])
+}
+
+// secretLine returns whether line, read for the current command, can hold a
+// password.
+func (c *conn) secretLine(line string) bool {
+	return c.traceLevel() == mlog.LevelTraceauth || cmdSecretAt(line) >= 0
+}
+
+// traceLine logs a line read from the client. Of the command line of LOGIN and
+// AUTHENTICATE only the tag and command are logged at level trace, the rest at
+// level traceauth.
+func (c *conn) traceLine(line string, isCmd bool) {
+	level := c.traceLevel()
+	if isCmd {
+		if n := cmdSecretAt(line); n >= 0 {
+			c.log.Trace(mlog.LevelTrace, "C: ", []byte(line[:n]))
+			line = line[n:]
+			level = mlog.LevelTraceauth
+		}
+	}
+	c.log.Trace(level, "C: ", []byte(line+"\r\n"))
+}
+
+// dataReader returns a reader for the size bytes of message data of a literal,
+// logged at level tracedata.
+func (c *conn) dataReader(size int64) io.Reader {
+	tr := moxio.NewTraceReader(c.log, "C: ", io.LimitReader(c.br, size))
+	tr.SetTrace(mlog.LevelTracedata)
+	return tr
 }
 
 func (c *conn) xtracewrite(level slog.Level) func() {
@@ -639,6 +680,7 @@ func (c *conn) xreadline(readCmd bool) string {
 		c.xreadlineError(err, readCmd)
 	}
 	c.lastLine = line
+	c.traceLine(line, readCmd)
 
 	// We typically respond immediately (IDLE is an exception).
 	// The client may not be reading, or may have disappeared.
@@ -686,7 +728,9 @@ func (c *conn) xbwriteresultf(format string, args ...any) {
 		// clients from trying to interpret changes when it considers there isn't a
 		// selected mailbox yet.
 	default:
-		if c.comm != nil {
+		// Not before login: with a TLS client certificate without preauth, the changes
+		// are already coming in.
+		if c.comm != nil && c.state != stateNotAuthenticated {
 			overflow, changes := c.comm.Get()
 			c.xapplyChanges(overflow, changes, true)
 		}
@@ -728,6 +772,24 @@ func (c *conn) xflush() {
 	}
 }
 
+// xrlockBuffered calls fn with the account read lock held and the responses it
+// writes kept in memory, and passes them on after the lock is released, also when
+// fn panics: they tell of changes made to the session. A client that is slow to
+// read must not keep the lock. fn must not flush.
+func (c *conn) xrlockBuffered(fn func()) {
+	xbw := c.xbw
+	var buf bytes.Buffer
+	c.xbw = bufio.NewWriter(&buf)
+	defer func() {
+		err := c.xbw.Flush()
+		c.xbw = xbw
+		xcheckf(err, "flush to memory")
+		_, err = xbw.Write(buf.Bytes())
+		xcheckf(err, "write") // Should never happen, see xflush.
+	}()
+	c.account.WithRLock(fn)
+}
+
 func (c *conn) parseCommand(tag *string, line string) (cmd string, p *parser) {
 	p = newParser(line, c)
 	p.context("tag")
@@ -752,6 +814,7 @@ func (c *conn) xreadliteral(size int64, sync bool) []byte {
 		if err != nil {
 			c.xbrokenf("reading literal: %s (%w)", err, errIO)
 		}
+		c.log.Trace(c.traceLevel(), "C: ", buf)
 	}
 	return buf
 }
@@ -823,9 +886,7 @@ func serve(listenerName string, cid int64, tlsConfig *tls.Config, nc net.Conn, x
 		}
 		return l
 	})
-	c.tr = moxio.NewTraceReader(c.log, "C: ", c.conn)
-	// todo: tracing should be done on whatever comes out of c.br. the remote connection write a command plus data, and bufio can read it in one read, causing a command parser that sets the tracing level to data to have no effect. we are now typically logging sent messages, when mail clients append to the Sent mailbox.
-	c.br = bufio.NewReader(c.tr)
+	c.br = bufio.NewReader(c.conn)
 	c.xtw = moxio.NewTraceWriter(c.log, "S: ", c)
 	c.xbw = bufio.NewWriter(c.xtw)
 
@@ -1090,8 +1151,7 @@ func (c *conn) tlsClientAuth(cert *x509.Certificate) error {
 func (c *conn) xtlsHandshakeAndAuthenticate(conn net.Conn) {
 	tlsConn := tls.Server(conn, c.makeTLSConfig())
 	c.conn = tlsConn
-	c.tr = moxio.NewTraceReader(c.log, "C: ", c.conn)
-	c.br = bufio.NewReader(c.tr)
+	c.br = bufio.NewReader(c.conn)
 
 	cidctx := context.WithValue(mox.Context, mlog.CidKey, c.cid)
 	ctx, cancel := context.WithTimeout(cidctx, time.Minute)
@@ -1141,6 +1201,8 @@ func (c *conn) command() {
 	defer func() {
 		var result string
 		defer func() {
+			// Only now: writing the response of a failed command looks at it too.
+			c.cmd = ""
 			metricIMAPCommands.WithLabelValues(c.cmdMetric, result).Observe(float64(time.Since(c.cmdStart)) / float64(time.Second))
 		}()
 
@@ -1148,7 +1210,6 @@ func (c *conn) command() {
 			slog.String("cmd", c.cmd),
 			slog.Duration("duration", time.Since(c.cmdStart)),
 		}
-		c.cmd = ""
 
 		x := recover()
 		if x == nil || x == cleanClose {
@@ -1183,7 +1244,17 @@ func (c *conn) command() {
 			c.log.Infox("imap command ioerror", err, logFields...)
 			result = "ioerror"
 			panic(err)
-		} else if errors.As(err, &sxerr) {
+		}
+
+		// The client is sending a literal without waiting for us, and we are not going to
+		// read it: its data would be read as commands.
+		fatal := strings.HasSuffix(c.lastLine, "+}")
+		if fatal {
+			err := c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			c.log.Check(err, "setting write deadline")
+		}
+
+		if errors.As(err, &sxerr) {
 			result = "badsyntax"
 			if c.ncmds == 0 {
 				// Other side is likely speaking something else than IMAP, send error message and
@@ -1193,12 +1264,11 @@ func (c *conn) command() {
 				c.xbrokenf("not speaking imap (%w)", errIO)
 			}
 			c.log.Debugx("imap command syntax error", sxerr.err, logFields...)
-			c.log.Info("imap syntax error", slog.String("lastline", c.lastLine))
-			fatal := strings.HasSuffix(c.lastLine, "+}")
-			if fatal {
-				err := c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-				c.log.Check(err, "setting write deadline")
+			lastLine := c.lastLine
+			if c.secretLine(lastLine) {
+				lastLine = "***"
 			}
+			c.log.Info("imap syntax error", slog.String("lastline", lastLine))
 			if sxerr.line != "" {
 				c.xbwritelinef("%s", sxerr.line)
 			}
@@ -1207,10 +1277,6 @@ func (c *conn) command() {
 				code = "[" + sxerr.code + "] "
 			}
 			c.xbwriteresultf("%s BAD %s%s unrecognized syntax/command: %v", tag, code, cmd, sxerr.errmsg)
-			if fatal {
-				c.xflush()
-				panic(fmt.Errorf("aborting connection after syntax error for command with non-sync literal: %w", errProtocol))
-			}
 		} else if errors.As(err, &serr) {
 			result = "servererror"
 			c.log.Errorx("imap command server error", err, logFields...)
@@ -1229,6 +1295,10 @@ func (c *conn) command() {
 			result = "panic"
 			c.log.Errorx("imap command panic", err, logFields...)
 			panic(err)
+		}
+		if fatal {
+			c.xflush()
+			panic(fmt.Errorf("aborting connection after error for command with non-sync literal: %w", errProtocol))
 		}
 	}()
 
@@ -1250,6 +1320,8 @@ func (c *conn) command() {
 					c.xreadlineError(le.err, true)
 				}
 				line = le.line
+				c.lastLine = line
+				c.traceLine(line, true)
 				break Wait
 
 			case <-c.comm.Pending:
@@ -2406,8 +2478,7 @@ func (c *conn) cmdCompress(tag, cmd string, p *parser) {
 	// blocks in its buffer.
 	// todo: also _write_ in partial mode since it uses fewer bytes than a sync flush (which needs an additional 4 bytes for the zero-length data block). we need a writer that can flush in partial mode first. writing with sync flush will work with clients that themselves write with partial flush.
 	fr := flate.NewReaderPartial(rc)
-	c.tr = moxio.NewTraceReader(c.log, "C: ", fr)
-	c.br = bufio.NewReader(c.tr)
+	c.br = bufio.NewReader(fr)
 }
 
 // STARTTLS enables TLS on the connection, after a plain text start.
@@ -2563,10 +2634,7 @@ func (c *conn) cmdAuthenticate(tag, cmd string, p *parser) {
 			xusercodeErrorf("PRIVACYREQUIRED", "tls required for login")
 		}
 
-		// Plain text passwords, mark as traceauth.
-		defer c.xtraceread(mlog.LevelTraceauth)()
 		buf := xreadInitial()
-		c.xtraceread(mlog.LevelTrace) // Restore.
 		plain := bytes.Split(buf, []byte{0})
 		if len(plain) != 3 {
 			xsyntaxErrorf("bad plain auth data, expected 3 nul-separated tokens, got %d tokens", len(plain))
@@ -2674,6 +2742,11 @@ func (c *conn) xloggedIn(account **store.Account, username string, checked time.
 	c.username = username
 	if c.comm == nil {
 		c.comm = store.RegisterComm(c.account)
+	} else {
+		// Changes from before the login are dropped: the client has no state to apply
+		// them to yet.
+		_, changes := c.comm.Get()
+		c.flushChanges(changes)
 	}
 	c.liveLoginSet(checked, mainPassword, appPasswordID, tlsKey)
 
@@ -2701,8 +2774,6 @@ func (c *conn) cmdLogin(tag, cmd string, p *parser) {
 			mox.LimiterFailedAuth.Add(c.remoteIP, time.Now(), 1)
 		}
 	}()
-
-	// todo: get this line logged with traceauth. the plaintext password is included on the command line, which we've already read (before dispatching to this function).
 
 	// Request syntax: ../rfc/9051:6667 ../rfc/3501:4804
 	p.xspace()
@@ -2951,7 +3022,9 @@ func (c *conn) cmdSelectExamine(isselect bool, tag, cmd string, p *parser) {
 	name = xcheckmailboxname(name, true)
 
 	var mb store.Mailbox
-	c.account.WithRLock(func() {
+	// shortcut: the responses are held in memory, with QRESYNC about 60 bytes for each
+	// changed message; write them in parts between locks if that gets too much.
+	c.xrlockBuffered(func() {
 		// Flush pending changes. We are about to fetch the current state from the
 		// database. We don't want appends that were pending since the beginning of the
 		// connection to be processed after we've read the latest state from the database,
@@ -3396,7 +3469,12 @@ func (c *conn) cmdRename(tag, cmd string, p *parser) {
 		cleanupIDs = nil
 		c.account.RspamdQueue(c.log, rspamdLearns)
 
-		c.broadcast(changes)
+		if src == "Inbox" {
+			// Also to this session: if it has Inbox selected, its messages are gone.
+			store.BroadcastChanges(c.account, changes)
+		} else {
+			c.broadcast(changes)
+		}
 	})
 
 	c.ok(tag, cmd)
@@ -3814,10 +3892,8 @@ func (c *conn) cmdAppend(tag, cmd string, p *parser) {
 		if file != nil {
 			f = file
 		}
-		restore := c.xtraceread(mlog.LevelTracedata)
 		a.mw = message.NewWriter(f)
-		msize, err := io.Copy(a.mw, io.LimitReader(c.br, size))
-		restore()
+		msize, err := io.Copy(a.mw, c.dataReader(size))
 		if file != nil {
 			cerr := file.Close()
 			xcheckf(cerr, "closing temporary message file")
@@ -3992,6 +4068,7 @@ Wait:
 				c.xreadlineError(le.err, true)
 			}
 			line = le.line
+			c.traceLine(line, false)
 			break Wait
 		case <-c.comm.Pending:
 			overflow, changes := c.comm.Get()
@@ -4148,7 +4225,7 @@ func (c *conn) xexpunge(uidSet *numSet, missingMailboxOK bool) (expunged []store
 			qm.FilterFn(func(m store.Message) bool {
 				// Only remove if this session knows about the message and if present in optional
 				// uidSet.
-				return uidSet == nil || uidSet.xcontainsKnownUID(m.UID, c.searchResult, xlastUID)
+				return (c.uidonly || c.sequence(m.UID) > 0) && (uidSet == nil || uidSet.xcontainsKnownUID(m.UID, c.searchResult, xlastUID))
 			})
 			qm.SortAsc("UID")
 			expunged, err = qm.List()
@@ -4452,7 +4529,7 @@ func (c *conn) cmdxCopy(isUID bool, tag, cmd string, p *parser) {
 				oflags := m.Flags
 				m.RspamdJunkFlagsForMailboxMove(mbSrc, mbDst, conf)
 				m.SaveDate = &now
-				err := tx.Insert(&m)
+				err := c.account.MessageInsert(c.log, tx, &m)
 				xcheckf(err, "inserting message")
 				if l, ok := store.RspamdLearnFlags(m, oflags, m.Flags); ok {
 					rspamdLearns = append(rspamdLearns, l)
