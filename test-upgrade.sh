@@ -37,7 +37,11 @@ echo
 # The awk command reverses the tags, so we try the previous release first since
 # it is the most likely to fail.
 tagsrev=$(git tag --sort creatordate --list 'v*' | grep -v '^v0\.0\.[123]$' | awk '{a[i++]=$0} END {for (j=i-1; j>=0;) print a[j--] }')
-if test "$tagsrev" = ""; then exit 0; fi
+if test "$tagsrev" = ""; then
+	# A fetch with pruneTags removes them, see CLAUDE.md: nothing would be tested.
+	echo "no mox release tags (v*) in this clone, fetch them from upstream" >&2
+	exit 1
+fi
 for tag in $tagsrev; do
 	echo "Testing upgrade from $tag to current."
 	mkdir $tag

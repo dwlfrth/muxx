@@ -135,7 +135,7 @@ install-js: node_modules/.bin/tsc node_modules/.bin/esbuild
 
 install-js0:
 	-mkdir -p node_modules/.bin
-	npm install --ignore-scripts --save-dev --save-exact typescript@7.0.2 esbuild@v0.28.1
+	npm install --ignore-scripts --save-dev --save-exact typescript@7.1.2 esbuild@v0.28.2
 
 webmail/webmail.js: webmail/webmail.ts webmail/icons.ts webmail/api.ts webmail/lib.ts lib.ts
 	./tsc.sh $@ webmail/webmail.ts webmail/icons.ts webmail/api.ts webmail/lib.ts lib.ts
@@ -156,9 +156,6 @@ frontend: node_modules/.bin/tsc webadmin/admin.js webaccount/account.js webmail/
 
 fetch-publicsuffixlist:
 	curl https://publicsuffix.org/list/public_suffix_list.dat >publicsuffix/public_suffix_list.txt
-
-docker:
-	docker build -t muxx:dev .
 
 buildall:
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm go build

@@ -76,7 +76,7 @@ func accountSessionsOpen(ctx context.Context, log mlog.Log, accountName string) 
 // must be called with sessions lock held.
 func ensureAccountSessions(ctx context.Context, log mlog.Log, accountName string, openAccount bool) (acc *Account, rerr error) {
 	defer func() {
-		if !openAccount && acc != nil {
+		if (!openAccount || rerr != nil) && acc != nil {
 			if err := acc.Close(); err != nil && rerr == nil {
 				rerr = fmt.Errorf("closing account: %v", err)
 			}
@@ -103,7 +103,9 @@ func ensureAccountSessions(ctx context.Context, log mlog.Log, accountName string
 			return nil
 		})
 		if err != nil {
-			return nil, err
+			// Not "return nil, err": acc must still be closed.
+			rerr = err
+			return
 		}
 
 		sessions.accounts[accountName] = accSessions

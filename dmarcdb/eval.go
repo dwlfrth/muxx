@@ -316,9 +316,8 @@ func Start(resolver dns.Resolver) {
 }
 
 func nextWholeHour(now time.Time) time.Time {
-	t := now
-	t = t.Add(time.Hour)
-	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), 0, 0, 0, t.Location())
+	// Whole hours of UTC, also in a time zone that is not whole hours from it.
+	return now.Truncate(time.Hour).Add(time.Hour)
 }
 
 // Sleep in between sending two reports.

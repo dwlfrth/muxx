@@ -61,7 +61,6 @@ import (
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/mtasts"
-	"github.com/dwlfrth/muxx/publicsuffix"
 	"github.com/dwlfrth/muxx/rdap"
 	"github.com/dwlfrth/muxx/smtp"
 	"github.com/dwlfrth/muxx/smtpclient"
@@ -2661,7 +2660,7 @@ func parseDKIMKey(r io.Reader) (any, error) {
 	}
 	b, _ := pem.Decode(buf)
 	if b == nil {
-		return nil, fmt.Errorf("decoding pem: %v", err)
+		return nil, errors.New("decoding pem: no pem block found")
 	}
 	privKey, err := x509.ParsePKCS8PrivateKey(b.Bytes)
 	if err != nil {
@@ -2928,6 +2927,9 @@ address must opt-in to receiving DMARC reports by creating a DMARC record at
 	fmt.Printf("dmarc record at domain %s: %q\n", domain, txt)
 	fmt.Printf("(%s)\n", dnssecStatus(authentic))
 
+	// As when sending reports, see dmarcdb: organizational domains by the DNS tree walk.
+	orgDom, orgErr := dmarc.OrganizationalDomain(context.Background(), c.log.Logger, dns.StrictResolver{}, dom)
+
 	check := func(kind, addr string) {
 		var authentic bool
 
@@ -2954,7 +2956,14 @@ address must opt-in to receiving DMARC reports by creating a DMARC record at
 			return
 		}
 
-		if publicsuffix.Lookup(context.Background(), c.log.Logger, dom) == publicsuffix.Lookup(context.Background(), c.log.Logger, destdom) {
+		destOrgDom, err := dmarc.OrganizationalDomain(context.Background(), c.log.Logger, dns.StrictResolver{}, destdom)
+		if err == nil {
+			err = orgErr
+		}
+		if err != nil {
+			printResult("looking up organizational domains: %v (skipping)", err)
+			return
+		} else if destOrgDom == orgDom {
 			printResult("pass (same organizational domain)")
 			return
 		}

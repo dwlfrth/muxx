@@ -347,7 +347,7 @@ func fixperms(log mlog.Log, workdir, configdir, datadir string, moxuid, moxgid u
 	//	$datadir mox:root 0750 + setgid, and recursively (but files 0640)
 	//	$workdir/mox (binary, optional) root:mox 0750
 	//	$workdir/muxx.service (systemd service file, optional) root:root 0644
-	//	$workdir/muxx.rc (FreeBSD service file, optional) root:root 0555
+	//	$workdir/muxx.freebsd.rc (FreeBSD service file, optional) root:root 0555
 
 	const root = 0
 	ensure(workdir, root, moxgid, 0751)
@@ -363,7 +363,7 @@ func fixperms(log mlog.Log, workdir, configdir, datadir string, moxuid, moxgid u
 	if xexists(svc) {
 		ensure(svc, root, root, 0644)
 	}
-	svc = filepath.Join(workdir, "muxx.rc")
+	svc = filepath.Join(workdir, "muxx.freebsd.rc")
 	if xexists(svc) {
 		ensure(svc, root, root, 0555)
 	}

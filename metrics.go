@@ -64,7 +64,7 @@ func httpClientObserve(ctx context.Context, elog *slog.Logger, pkg, method strin
 	default:
 		result = "error"
 	}
-	metricHTTPClient.WithLabelValues(pkg, method, result, fmt.Sprintf("%d", statusCode)).Observe(float64(time.Since(start)) / float64(time.Second))
+	metricHTTPClient.WithLabelValues(pkg, method, fmt.Sprintf("%d", statusCode), result).Observe(float64(time.Since(start)) / float64(time.Second))
 	log.Debugx("httpclient result", err,
 		slog.String("pkg", pkg),
 		slog.String("method", method),

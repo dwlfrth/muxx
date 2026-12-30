@@ -464,12 +464,16 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 
 		// todo: should document/check not taking a rlock on account.
 
-		// Copy junkfilter files, if configured.
+		// Copy junkfilter files, if configured. Files of a filter that is no longer
+		// configured are copied below, as regular files.
+		var junkFilterDone bool
 		if jf, _, err := acc.OpenJunkFilter(ctx, xctl.log); err != nil {
 			if !errors.Is(err, store.ErrNoJunkFilter) {
 				xerrx("opening junk filter for account (not backed up)", err)
+				junkFilterDone = true
 			}
 		} else {
+			junkFilterDone = true
 			db := jf.DB()
 			jfpath := filepath.Join("accounts", acc.Name, "junkfilter.db")
 			backupDB(db, jfpath)
@@ -566,11 +570,16 @@ func xbackupctl(ctx context.Context, xctl *ctl) {
 					return nil
 				}
 			}
+			ap := filepath.Join("accounts", acc.Name, p)
 			switch p {
-			case "index.db", "junkfilter.db", "junkfilter.bloom":
+			case "index.db":
+				return nil
+			case "junkfilter.db", "junkfilter.bloom":
+				if !junkFilterDone {
+					backupFile(ap)
+				}
 				return nil
 			}
-			ap := filepath.Join("accounts", acc.Name, p)
 			if strings.HasPrefix(p, "msg"+string(filepath.Separator)) {
 				xwarnx("backing up unrecognized file in account message directory (should be moved away)", nil, slog.String("path", ap))
 			} else {

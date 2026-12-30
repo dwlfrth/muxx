@@ -23,6 +23,7 @@ import (
 	"github.com/dwlfrth/muxx/dmarcdb"
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/imapclient"
+	"github.com/dwlfrth/muxx/junk"
 	"github.com/dwlfrth/muxx/mox-"
 	"github.com/dwlfrth/muxx/moxvar"
 	"github.com/dwlfrth/muxx/mtastsdb"
@@ -619,8 +620,17 @@ func TestCtl(t *testing.T) {
 		// As after restoring a backup.
 		err = os.WriteFile("testdata/ctl/data/moxversion", []byte("old"), 0600)
 		tcheck(t, err, "writing moxversion")
+		// Files of a junk filter that is no longer configured are still backed up.
+		jf, err := junk.NewFilter(ctxbg, pkglog, junk.Params{}, filepath.FromSlash("testdata/ctl/data/accounts/mjl/junkfilter.db"), filepath.FromSlash("testdata/ctl/data/accounts/mjl/junkfilter.bloom"))
+		tcheck(t, err, "making junk filter")
+		err = jf.Close()
+		tcheck(t, err, "closing junk filter")
 		ctlcmdBackup(xctl, filepath.FromSlash("testdata/ctl/data/tmp/backup"), false)
 	})
+	for _, name := range []string{"junkfilter.db", "junkfilter.bloom"} {
+		_, err := os.Stat(filepath.Join("testdata/ctl/data/tmp/backup/data/accounts/mjl", name))
+		tcheck(t, err, "junk filter file in backup")
+	}
 
 	buf, err := os.ReadFile("testdata/ctl/data/tmp/backup/data/moxversion")
 	tcheck(t, err, "reading moxversion of backup")
