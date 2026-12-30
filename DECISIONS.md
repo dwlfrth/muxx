@@ -83,6 +83,8 @@ evidence corrects an entry, qualify it in place; do not delete it.
   `/bin/mox` inside). `gendoc.sh`
   does not stop on errors, so a missing binary shows only as emptied
   generated docs, which CI's `git diff --exit-code` catches.
+  *Qualified 2026-12-29:* it stops now (`set -eu`, and it checks for the
+  binary first).
 - 2026-12-17: the image is also tagged `latest`, moved by each release: what
   most images offer, for trying muxx. Servers pin a release (`MUXX_RELEASE` in
   `docker-compose.yml`), as some releases need an action before the upgrade.
@@ -534,7 +536,9 @@ evidence corrects an entry, qualify it in place; do not delete it.
     second): such a header is shown empty. An unknown Content-Transfer-Encoding is
     not treated as `application/octet-stream`; a multipart without its closing
     boundary is.
-  - **Sending.** Delivery is tried 8 times in about 1.5 days (the RFC suggests 4 to
+  - **Sending.** Delivery is tried 8 times in about 1.5 days (*qualified
+    2026-12-29:* that was about 16 hours; it is 9 times in about 32 hours
+    now, see that entry) (the RFC suggests 4 to
     5 days), so a sender hears sooner; most waits for a server are 30 seconds. A
     relay without SMTPUTF8 still gets a message with UTF-8 headers: most accept
     it, and refusing would stop mail that arrives now. Relays do not use DANE.
@@ -621,6 +625,57 @@ evidence corrects an entry, qualify it in place; do not delete it.
   - The Prometheus client (v1.18.0, latest v1.25.0): newer versions can rename
     metrics of the Go runtime, which dashboards use. Compare `/metrics` first.
   - The images of the Docker integration test are on Alpine 3.17.
+- 2026-12-29: from an audit of the whole repository, by reading; from mox, except the
+  junk filter's reading of messages it cannot parse.
+  The 20 findings are fixed. Decided with it:
+  - Delivery is tried 9 times, the last about 32 hours after the first
+    (waits of 7.5 minutes, doubling), with the delay notice after the 6th.
+    It was 8 times in about 16 hours, with the notice after the 5th, while
+    the notice named the waits that follow as 4, 8 and 16 hours (they were
+    2, 4 and 8), the comments in the code described 9 attempts, and this
+    file said 1.5 days. The code now does what the texts said: a server
+    that is down overnight and into the next day no longer causes a bounce.
+    A sender hears of a final failure 16 hours later than before.
+  - An alias member whose own checks refuse a message that another member
+    accepts is skipped, and gets the message in its mailbox for rejects like
+    any refused message. It was delivered to that mailbox as an ordinary
+    unread message, and without such a mailbox the delivery failed for all.
+  - An IMAP session without NOTIFY that misses changes is closed, between
+    commands or while idle, not during a command: without its response a
+    client would repeat an APPEND. Until then it gets no changes, as before.
+    Reloading the session's state instead would need the mailbox sent again
+    in the middle of any command.
+  - A refused STARTTLS is a temporary error also with a 5xx response, like a
+    failed handshake: it says something about the host at that moment. With
+    TLS not required nothing changes, the plaintext fallback does not look
+    at it.
+  - For a message muxx cannot parse, the junk filter also reads the raw text
+    as quoted-printable, and its base64 lines decoded as one text, whatever
+    the length of the lines: three passes over such a message, within the
+    same budget. Only the words of encoded parts were
+    hidden.
+  - Removed IMAP metadata is deleted, not kept as expunged: nothing reads
+    such records. Those of a removed mailbox are still kept, with the
+    mailbox's own record. Records kept before stay.
+  - `make docker` is removed: it built the image of the integration test, with
+    mox's paths, as `muxx:dev`. `Dockerfile.muxx` and the image workflow are
+    how a muxx image is built.
+  - `fixperms` looks for `muxx.freebsd.rc`, the file quickstart writes, not
+    `muxx.rc`, which nothing wrote.
+  - Left as is: an alias member whose refusal is temporary (an error
+    checking its delivery rates, a greylisting by rspamd) does not get the
+    message when another member accepts it: the sender gets one answer for
+    the alias, and a retry for one member would deliver again to the others.
+    It is in that member's mailbox for rejects, if it has one. A message that
+    had failed 5 times before the upgrade gets a second delay notice at its
+    6th attempt: for the release note. A message dropped during its delivery
+    leaves an error in the log about its file, already removed. A message
+    with its own `MaxAttempts` gets the delay notice
+    after its 6th attempt with the same text; a message dropped during its
+    delivery can still get a bounce; `webops.ReadableParts` keeps only the
+    last read error of a multipart/alternative; the web API refuses control
+    characters below 0x20 in headers and the webmail DEL too; an empty login
+    answers "single sign-on login expired".
 
 ## Authentication decisions
 

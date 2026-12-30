@@ -86,14 +86,14 @@ func failMsgs(qlog mlog.Log, msgs []*Msg, dialedIPs map[string][]net.IP, backoff
 		slog.String("secode", cerr.Secode),
 	)
 
-	final := cerr.Permanent || m0.MaxAttempts == 0 && m0.Attempts >= 8 || m0.MaxAttempts > 0 && m0.Attempts >= m0.MaxAttempts
+	final := cerr.Permanent || m0.MaxAttempts == 0 && m0.Attempts >= 9 || m0.MaxAttempts > 0 && m0.Attempts >= m0.MaxAttempts
 	for _, m := range msgs {
 		qmlog := qlog.With(slog.Int64("msgid", m.ID), slog.Any("recipient", m.Recipient()))
 		if final {
 			qmlog.Errorx("permanent failure delivering from queue", err)
 			deliverDSNFailure(qmlog, *m, remoteMTA, cerr.Secode, errmsg, smtpLines)
-		} else if m0.Attempts == 5 {
-			// We've attempted deliveries at these intervals: 0, 7.5m, 15m, 30m, 1h, 2u.
+		} else if m0.Attempts == 6 {
+			// We've attempted deliveries at these intervals: 0, 7.5m, 15m, 30m, 1h, 2h.
 			// Let sender know delivery is delayed.
 			qmlog.Errorx("temporary failure delivering from queue, sending delayed dsn", err, slog.Duration("backoff", backoff))
 			retryUntil := m0.LastAttempt.Add((4 + 8 + 16) * time.Hour)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dwlfrth/muxx/message"
 	"github.com/dwlfrth/muxx/mlog"
 )
 
@@ -145,23 +146,18 @@ func TestFilter(t *testing.T) {
 	}
 
 	// Untrain ham & spam.
-	_, err = hamf.Seek(0, 0)
-	tcheck(t, err, "seek ham message")
-	err = f.UntrainMessage(ctxbg, hamf, hamsize, true)
-	tcheck(t, err, "untrain ham message")
-	_, err = hamf.Seek(0, 0)
-	tcheck(t, err, "seek ham message")
-	err = f.UntrainMessage(ctxbg, hamf, hamsize, true)
-	tcheck(t, err, "untrain ham message")
-
-	_, err = spamf.Seek(0, 0)
-	tcheck(t, err, "seek spam message")
-	err = f.UntrainMessage(ctxbg, spamf, spamsize, false)
-	tcheck(t, err, "untrain spam message")
-	_, err = spamf.Seek(0, 0)
-	tcheck(t, err, "seek spam message")
-	err = f.UntrainMessage(ctxbg, spamf, spamsize, false)
-	tcheck(t, err, "untrain spam message")
+	untrain := func(mf *os.File, size int64, ham bool) {
+		t.Helper()
+		p, _ := message.EnsurePart(f.log.Logger, false, mf, size)
+		words, err := f.ParseMessage(p)
+		tcheck(t, err, "parse message")
+		err = f.Untrain(ctxbg, ham, words)
+		tcheck(t, err, "untrain message")
+	}
+	untrain(hamf, hamsize, true)
+	untrain(hamf, hamsize, true)
+	untrain(spamf, spamsize, false)
+	untrain(spamf, spamsize, false)
 
 	if !f.modified {
 		t.Fatalf("filter not modified after untraining")

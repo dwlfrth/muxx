@@ -24,14 +24,6 @@ func (c *Conn) Capability() (resp Response, rerr error) {
 	return c.transactf("capability")
 }
 
-// Noop writes the IMAP4 "NOOP" command, which does nothing on its own, but a
-// server will return any pending untagged responses for new message delivery and
-// changes to mailboxes.
-func (c *Conn) Noop() (resp Response, rerr error) {
-	defer c.recover(&rerr, &resp)
-	return c.transactf("noop")
-}
-
 // Logout ends the IMAP4 session by writing an IMAP "LOGOUT" command. [Conn.Close]
 // must still be called on this client to close the socket.
 func (c *Conn) Logout() (resp Response, rerr error) {

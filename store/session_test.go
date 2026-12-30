@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -199,4 +200,32 @@ func TestSessionsMax(t *testing.T) {
 	check(sessionsPerAccount-1, 0, 3, 4)
 	_, err := SessionUse(ctxbg, log, "mjl", tokens[1], "")
 	tcheck(t, err, "use older session, not removed")
+}
+
+// TestSessionsLoadErrorClosesAccount checks that an account opened for loading its
+// sessions is closed again when loading fails: it stayed open until a restart.
+func TestSessionsLoadErrorClosesAccount(t *testing.T) {
+	acc := sessionTestAccount(t)
+
+	ctx, cancel := context.WithCancel(ctxbg)
+	cancel()
+	for _, open := range []bool{false, true} {
+		sessions.Lock()
+		delete(sessions.accounts, acc.Name)
+		_, err := ensureAccountSessions(ctx, mlog.New("store", nil), acc.Name, open)
+		sessions.Unlock()
+		if err == nil {
+			t.Fatalf("loading sessions with canceled context: no error")
+		}
+		openAccounts.Lock()
+		n := acc.nused
+		openAccounts.Unlock()
+		if n != 1 {
+			// Close the extra uses, or the cleanup waits forever.
+			for range n - 1 {
+				acc.Close()
+			}
+			t.Fatalf("account in use %d times after failed load, expected 1", n)
+		}
+	}
 }

@@ -6,6 +6,7 @@ package smtpserver
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	cryptorand "crypto/rand"
@@ -116,6 +117,7 @@ type testserver struct {
 	tlspkix      bool
 	xops         webops.XOps
 	localIP      net.IP // If set, the server connection reports this as its local TCP address.
+	maxSize      int64  // Maximum message size, 100 MB if zero.
 }
 
 const password0 = "te\u0301st \u00a0\u2002\u200a" // NFD and various unicode spaces.
@@ -277,7 +279,7 @@ func (ts *testserver) runRaw(fn func(clientConn net.Conn)) {
 	}
 
 	go func() {
-		serve("test", ts.cid-2, dns.Domain{ASCII: "mox.example"}, ts.serverConfig, conn, ts.resolver, ts.submission, ts.immediateTLS, false, false, 100<<20, false, false, ts.requiretls, ts.dnsbls, 0)
+		serve("test", ts.cid-2, dns.Domain{ASCII: "mox.example"}, ts.serverConfig, conn, ts.resolver, ts.submission, ts.immediateTLS, false, false, cmp.Or(ts.maxSize, 100<<20), false, false, ts.requiretls, ts.dnsbls, 0)
 		close(serverdone)
 	}()
 
@@ -1868,6 +1870,53 @@ func TestLimitOutgoing(t *testing.T) {
 	testSubmit("b@other.example", nil)
 	testSubmit("b@other.example", nil)
 	testSubmit("b@other.example", &smtpclient.Error{Code: smtp.C451LocalErr, Secode: smtp.SePol7DeliveryUnauth1}) // Would be 5th message.
+}
+
+// The maximum message size is that of the message as stored, with a CRLF for each
+// bare LF: counted as received, a message of newlines was stored at twice the size.
+func TestMaxSizeBareLF(t *testing.T) {
+	resolver := dns.MockResolver{
+		A:   map[string][]string{"example.org.": {"127.0.0.10"}}, // For mx check.
+		PTR: map[string][]string{"127.0.0.10": {"example.org."}},
+	}
+	ts := newTestServer(t, filepath.FromSlash("../testdata/smtp/mox.conf"), resolver)
+	defer ts.close()
+	ts.maxSize = 1000
+
+	deliver := func(nlines int, exp string) {
+		t.Helper()
+		ts.runRaw(func(conn net.Conn) {
+			t.Helper()
+			defer conn.Close()
+			br := bufio.NewReader(conn)
+			cmd := func(s string) string {
+				t.Helper()
+				if s != "" { // An empty write to a pipe waits for a read.
+					_, err := fmt.Fprint(conn, s)
+					tcheck(t, err, "write")
+				}
+				for {
+					line, err := br.ReadString('\n')
+					tcheck(t, err, "read")
+					if len(line) < 4 || line[3] != '-' {
+						return line
+					}
+				}
+			}
+			cmd("") // Greeting.
+			cmd("EHLO localhost\r\n")
+			cmd("MAIL FROM:<remote@example.org>\r\n")
+			cmd("RCPT TO:<mjl@mox.example>\r\n")
+			cmd("DATA\r\n")
+			reply := cmd("From: <remote@example.org>\nTo: <mjl@mox.example>\nSubject: test\n\n" + strings.Repeat("x\n", nlines) + "\r\n.\r\n")
+			if !strings.HasPrefix(reply, exp) {
+				t.Fatalf("got %q, expected %s", reply, exp)
+			}
+		})
+	}
+	deliver(250, "250 ")
+	// Under the maximum as sent, over it as stored.
+	deliver(400, "552 ")
 }
 
 // Test account size limit enforcement.

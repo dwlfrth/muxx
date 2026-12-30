@@ -666,7 +666,8 @@ func TestErrors(t *testing.T) {
 		}
 	})
 
-	// TLS is required, so we attempt it regardless of whether it is advertised.
+	// TLS is required, so we attempt it regardless of whether it is advertised. A
+	// refusal is not permanent: it is about this host now, not about the message.
 	run(t, func(s xserver) {
 		s.writeline("220 mox.example")
 		s.readline("EHLO")
@@ -676,8 +677,8 @@ func TestErrors(t *testing.T) {
 	}, func(conn net.Conn) {
 		_, err := New(ctx, log.Logger, conn, TLSRequiredStartTLS, true, localhost, dns.Domain{ASCII: "mox.example"}, Opts{})
 		var xerr Error
-		if err == nil || !errors.Is(err, ErrTLS) || !errors.As(err, &xerr) || !xerr.Permanent {
-			panic(fmt.Errorf("got %#v, expected ErrTLS with Permanent", err))
+		if err == nil || !errors.Is(err, ErrTLS) || !errors.As(err, &xerr) || xerr.Permanent {
+			panic(fmt.Errorf("got %#v, expected ErrTLS without Permanent", err))
 		}
 	})
 

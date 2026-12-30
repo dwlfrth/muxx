@@ -7,9 +7,12 @@ package junk
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"mime/quotedprintable"
 	"net/textproto"
 	"os"
 	"strings"
@@ -154,7 +157,13 @@ func (f *Filter) mailParse(p message.Part, hdrs textproto.MIMEHeader, textWords,
 	if ct == "APPLICATION/OCTET-STREAM" && hdrs != nil {
 		hct := strings.ToLower(strings.TrimSpace(hdrs.Get("Content-Type")))
 		if hct == "" || strings.HasPrefix(hct, "text/") || strings.HasPrefix(hct, "multipart/") || strings.HasPrefix(hct, "message/") {
-			return f.tokenizePart(p.RawReader(), false, textWords)
+			// Also as its parts may be encoded, which hides their words in the raw text.
+			for _, r := range []io.Reader{p.RawReader(), quotedprintable.NewReader(p.RawReader()), &base64Text{br: bufio.NewReader(p.RawReader())}} {
+				if err := f.tokenizePart(noError{r}, false, textWords); err != nil {
+					return err
+				}
+			}
+			return nil
 		}
 	}
 	if p.Message != nil {
@@ -170,6 +179,53 @@ func (f *Filter) mailParse(p message.Part, hdrs textproto.MIMEHeader, textWords,
 		}
 	}
 	return nil
+}
+
+// noError ends the text at an error: it is a guess at an encoding, of a message
+// the sender made.
+type noError struct{ io.Reader }
+
+func (r noError) Read(buf []byte) (int, error) {
+	n, err := r.Reader.Read(buf)
+	if err != nil {
+		err = io.EOF
+	}
+	return n, err
+}
+
+// base64Text reads the decoded text of the lines that are base64, as the lines of
+// an encoded part are. Lines after each other are one text: words, and the groups
+// of 4 characters, cross lines.
+type base64Text struct {
+	br   *bufio.Reader
+	buf  []byte
+	rest []byte // Up to 3 characters of the lines so far, for the next.
+	was  bool   // Previous line was base64.
+}
+
+func (r *base64Text) Read(buf []byte) (int, error) {
+	for len(r.buf) == 0 {
+		// A longer line comes in pieces.
+		line, err := r.br.ReadSlice('\n')
+		if len(line) == 0 && err != nil {
+			return 0, err
+		}
+		enc := append(r.rest, bytes.TrimRight(line, "\r\n")...)
+		whole := len(enc) &^ 3
+		dst := make([]byte, base64.StdEncoding.DecodedLen(whole))
+		n, err := base64.StdEncoding.Decode(dst, enc[:whole])
+		if err == nil && len(enc) > len(r.rest) {
+			r.buf, r.rest, r.was = dst[:n], bytes.Clone(enc[whole:]), true
+		} else {
+			if r.was {
+				r.buf = []byte("\n")
+			}
+			r.rest, r.was = nil, false
+		}
+	}
+	n := copy(buf, r.buf)
+	r.buf = r.buf[n:]
+	return n, nil
 }
 
 // tokenizePart adds the words of the text in r: all words until the budget is

@@ -26,6 +26,7 @@ import (
 	"github.com/dwlfrth/muxx/store"
 	"github.com/dwlfrth/muxx/tlsrpt"
 	"github.com/dwlfrth/muxx/webapi"
+	"github.com/dwlfrth/muxx/webhook"
 )
 
 func tpath(t *testing.T, s string) smtp.Path {
@@ -150,6 +151,25 @@ func TestDeliverRemoved(t *testing.T) {
 	_, err := Drop(ctxbg, pkglog, Filter{})
 	tcheck(t, err, "drop")
 	tcompare(t, tdeliver(t, deliverResolver, m), "other.example")
+}
+
+// A message dropped while it was being delivered does not keep the others of the
+// same transaction in the queue, to be delivered again.
+func TestRetireRemoved(t *testing.T) {
+	_, cleanup := setup(t)
+	defer cleanup()
+
+	l := tadd(t, "bogus", "a@other.example", "b@other.example")
+	err := DB.Delete(ctxbg, &Msg{ID: l[0].ID})
+	tcheck(t, err, "delete message")
+	err = DB.Write(ctxbg, func(tx *bstore.Tx) error {
+		return retireMsgs(pkglog, tx, webhook.EventDelivered, 0, "", nil, l...)
+	})
+	tcheck(t, err, "retire messages")
+	tcompare(t, tretired(t, l[1].ID).Success, true)
+	n, err := bstore.QueryDB[MsgRetired](ctxbg, DB).Count()
+	tcheck(t, err, "count retired")
+	tcompare(t, n, 1)
 }
 
 // Each recipient refused by the server fails with its own response, whether or not
@@ -471,7 +491,7 @@ func TestSuppressionOtherAccount(t *testing.T) {
 	fail := func(account string) bool {
 		t.Helper()
 		m := tadd(t, account, "a@other.example")[0]
-		m.Attempts = 8
+		m.Attempts = 9 // The last.
 		m.LastAttempt = &m.Queued
 		failMsgs(pkglog, []*Msg{&m}, nil, 0, dsn.NameIP{}, smtpclient.Error{Code: 451, Secode: "3.0", Err: errors.New("later")})
 		sup, err := SuppressionLookup(ctxbg, account, tpath(t, "a@other.example"))

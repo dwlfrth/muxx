@@ -444,6 +444,35 @@ func TestNotifyOverflowUIDOnly(t *testing.T) {
 	testNotifyOverflow(t, true)
 }
 
+// A session that never used NOTIFY does not know NOTIFICATIONOVERFLOW: it is closed
+// after the command, so the client connects again, instead of getting no more
+// changes.
+func TestOverflowClose(t *testing.T) {
+	orig := store.CommPendingChangesMax
+	store.CommPendingChangesMax = 3
+	defer func() {
+		store.CommPendingChangesMax = orig
+	}()
+
+	defer mockUIDValidity()()
+	tc := start(t, false)
+	defer tc.close()
+	tc.login("mjl@mox.example", password0)
+	tc.client.Select("inbox")
+
+	tc2 := startNoSwitchboard(t, false)
+	defer tc2.closeNoWait()
+	tc2.login("mjl@mox.example", password0)
+
+	// Generates 4 changes, crossing max 3.
+	tc2.client.Append("inbox", makeAppend(searchMsg))
+	tc2.client.Append("inbox", makeAppend(searchMsg))
+
+	tc.transactf("ok", "noop")
+	tc.xuntagged()
+	tc.readprefixline("* BYE ")
+}
+
 func testNotifyOverflow(t *testing.T, uidonly bool) {
 	orig := store.CommPendingChangesMax
 	store.CommPendingChangesMax = 3
@@ -456,17 +485,21 @@ func testNotifyOverflow(t *testing.T, uidonly bool) {
 	defer tc.close()
 	tc.login("mjl@mox.example", password0)
 	tc.client.Select("inbox")
-	tc.transactf("ok", "noop")
+	tc.transactf("ok", "notify set (selected (messageNew messageExpunge flagChange))")
 
 	tc2 := startNoSwitchboard(t, uidonly)
 	defer tc2.closeNoWait()
 	tc2.login("mjl@mox.example", password0)
 	tc2.client.Select("inbox")
 
-	// Generates 4 changes, crossing max 3.
-	tc2.client.Append("inbox", makeAppend(searchMsg))
-	tc2.client.Append("inbox", makeAppend(searchMsg))
+	// Each append is 2 changes, which the session takes before the next.
+	for range 4 {
+		tc2.client.Append("inbox", makeAppend(searchMsg))
+		tc.transactf("ok", "noop")
+	}
 
+	// One change of 4 messages crosses the max of 3.
+	tc2.client.UIDStoreFlagsAdd("1:4", true, `\Flagged`)
 	tc.transactf("ok", "noop")
 	tc.xuntagged(imapclient.UntaggedResult{Status: "OK", Code: imapclient.CodeWord("NOTIFICATIONOVERFLOW"), Text: "out of sync after too many pending changes"})
 
@@ -475,22 +508,16 @@ func testNotifyOverflow(t *testing.T, uidonly bool) {
 	tc.transactf("ok", "noop")
 	tc.xuntagged()
 
-	// Enable notify again. Without uidonly, we won't get a notification because the
-	// message isn't known in the session.
+	// Enable notify again.
 	tc.transactf("ok", "notify set (selected (messageNew messageExpunge flagChange))")
 	tc2.client.UIDStoreFlagsAdd("1", true, `\Seen`)
-	if uidonly {
-		tc.readuntagged(tc.untaggedFetch(1, 1, imapclient.FetchFlags{`\Seen`}))
-	} else {
-		tc.transactf("ok", "noop")
-		tc.xuntagged()
-	}
+	tc.readuntagged(tc.untaggedFetch(1, 1, imapclient.FetchFlags{`\Seen`, `\Flagged`}))
 
 	// Reselect to get the message visible in the session.
 	tc.client.Select("inbox")
 	tc2.client.UIDStoreFlagsClear("1", true, `\Seen`)
 	tc.transactf("ok", "noop")
-	tc.xuntagged(tc.untaggedFetch(1, 1, imapclient.FetchFlags(nil)))
+	tc.xuntagged(tc.untaggedFetch(1, 1, imapclient.FetchFlags{`\Flagged`}))
 
 	// Trigger overflow for changes for "selected-delayed".
 	store.CommPendingChangesMax = 10
@@ -514,5 +541,5 @@ func testNotifyOverflow(t *testing.T, uidonly bool) {
 	tc.transactf("ok", "notify set (selected-delayed (messageNew messageExpunge flagChange))")
 	tc2.client.UIDStoreFlagsClear("1", true, `\Seen`)
 	tc.transactf("ok", "noop")
-	tc.xuntagged(tc.untaggedFetch(1, 1, imapclient.FetchFlags(nil)))
+	tc.xuntagged(tc.untaggedFetch(1, 1, imapclient.FetchFlags{`\Flagged`}))
 }

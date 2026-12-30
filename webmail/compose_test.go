@@ -339,12 +339,16 @@ func TestSubmitErrors(t *testing.T) {
 	tcompare(t, []int{queued(), sent()}, []int{2, 2})
 	tcompare(t, api.MessageItem(ctx, orig.ID).Message.MailboxID, archive.ID)
 	tcompare(t, api.MessageItem(ctx, orig.ID).Message.Answered, true)
+	// Replying from the archive mailbox: nothing to move.
+	m.ArchiveReferenceMailboxID = archive.ID
+	api.MessageSubmit(ctx, m)
+	tcompare(t, []int{queued(), sent()}, []int{3, 3})
 
 	// Over quota.
 	mox.Conf.Static.QuotaMessageSize = 1
 	defer func() { mox.Conf.Static.QuotaMessageSize = 0 }()
 	tneedError(t, func() { api.MessageSubmit(ctx, msg) })
-	tcompare(t, []int{queued(), sent()}, []int{2, 2})
+	tcompare(t, []int{queued(), sent()}, []int{3, 3})
 	mox.Conf.Static.QuotaMessageSize = 0
 
 	// Unknown or expunged mailbox is the user's error, and DEL is a control character.

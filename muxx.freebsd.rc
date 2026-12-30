@@ -13,7 +13,7 @@
 # Note: muxx defaults to drop privileges to a user called muxx
 
 # Optional settings:
-# muxx_logfile (string):    Full path to the muxx log file (/var/log/muxx)
+# muxx_logfile (string):    Full path to the muxx log file (/var/log/muxx.log)
 # muxx_workdir (string):    Directory where muxx config and data can be found (/home/muxx)
 # muxx_flags (string):      Extra flags passed to muxx
 

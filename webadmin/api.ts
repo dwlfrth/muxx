@@ -480,7 +480,7 @@ export interface Msg {
 	RecipientDomain: IPDomain
 	RecipientDomainStr: string  // For filtering, unicode domain. Can also contain ip enclosed in [].
 	Attempts: number  // Next attempt is based on last attempt and exponential back off based on attempts.
-	MaxAttempts: number  // Max number of attempts before giving up. If 0, then the default of 8 attempts is used instead.
+	MaxAttempts: number  // Max number of attempts before giving up. If 0, then the default of 9 attempts is used instead.
 	DialedIPs?: { [key: string]: IP[] | null }  // For each host, the IPs that were dialed. Used for IP selection for later attempts.
 	NextAttempt: Date  // For scheduling.
 	LastAttempt?: Date | null
@@ -555,7 +555,7 @@ export interface MsgRetired {
 	RecipientDomain: IPDomain
 	RecipientDomainStr: string  // For filtering, unicode.
 	Attempts: number  // Next attempt is based on last attempt and exponential back off based on attempts.
-	MaxAttempts: number  // Max number of attempts before giving up. If 0, then the default of 8 attempts is used instead.
+	MaxAttempts: number  // Max number of attempts before giving up. If 0, then the default of 9 attempts is used instead.
 	DialedIPs?: { [key: string]: IP[] | null }  // For each host, the IPs that were dialed. Used for IP selection for later attempts.
 	LastAttempt?: Date | null
 	Results?: MsgResult[] | null

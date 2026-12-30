@@ -401,3 +401,10 @@ func TestSendReports(t *testing.T) {
 	}
 	test([]Evaluation{eval}, map[string]struct{}{}, map[string]struct{}{"dmarcrpt@sender.example": {}}, nil)
 }
+
+// Reports are sent at whole hours of UTC, also where local time is not whole
+// hours from it.
+func TestNextWholeHour(t *testing.T) {
+	now := time.Date(2026, 12, 29, 5, 50, 0, 0, time.FixedZone("", 5*3600+30*60)) // 00:20 UTC.
+	tcompare(t, nextWholeHour(now).UTC(), time.Date(2026, 12, 29, 1, 0, 0, 0, time.UTC))
+}

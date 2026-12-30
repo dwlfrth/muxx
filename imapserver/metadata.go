@@ -268,11 +268,13 @@ func (c *conn) cmdSetmetadata(tag, cmd string, p *parser) {
 					xcheckf(err, "get metadata")
 					oa.ModSeq = modseq
 					if a.Value == nil {
-						oa.Expunged = true
+						// Not kept as expunged: nothing reads such a record, and it is outside the limits.
+						err = tx.Delete(&oa)
+					} else {
+						oa.IsString = a.IsString
+						oa.Value = a.Value
+						err = tx.Update(&oa)
 					}
-					oa.IsString = a.IsString
-					oa.Value = a.Value
-					err = tx.Update(&oa)
 					xcheckf(err, "updating metdata")
 					changes = append(changes, oa.Change(mailboxName))
 				}

@@ -600,15 +600,6 @@ func (f *Filter) TrainMessage(ctx context.Context, r io.ReaderAt, size int64, ha
 	return f.Train(ctx, ham, words)
 }
 
-func (f *Filter) UntrainMessage(ctx context.Context, r io.ReaderAt, size int64, ham bool) error {
-	p, _ := message.EnsurePart(f.log.Logger, false, r, size)
-	words, err := f.ParseMessage(p)
-	if err != nil {
-		return fmt.Errorf("parsing mail contents: %v", err)
-	}
-	return f.Untrain(ctx, ham, words)
-}
-
 func (f *Filter) loadCache(ctx context.Context, lwords []string) error {
 	if len(lwords) == 0 {
 		return nil
