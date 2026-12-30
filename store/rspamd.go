@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"log/slog"
+	"maps"
 	"net/textproto"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/dwlfrth/muxx/config"
@@ -79,6 +82,16 @@ func (a *Account) RspamdQueue(log mlog.Log, l []RspamdLearn) {
 		return
 	}
 	for _, x := range l {
+		// A message the account added itself, by upload or import, has no Delivered-To.
+		// Without a user rspamd takes the first address in the message's To header, so
+		// with statistics per user, an account could train those of another.
+		if x.DeliverTo == "" {
+			x.DeliverTo = a.rspamdOwnUser()
+		}
+		if x.DeliverTo == "" {
+			log.Info("not training rspamd with message without delivered address, account has no address", slog.Int64("msgid", x.MsgID))
+			continue
+		}
 		p := a.MessagePath(x.MsgID)
 		rspamd.QueueLearn(rspamd.LearnJob{
 			Log:       log,
@@ -90,6 +103,18 @@ func (a *Account) RspamdQueue(log mlog.Log, l []RspamdLearn) {
 			},
 		})
 	}
+}
+
+// rspamdOwnUser returns the user for a message without Delivered-To: the first of
+// the account's addresses in sorted order, not a catchall. Empty if it has none.
+func (a *Account) rspamdOwnUser() string {
+	conf, _ := a.Conf()
+	for _, s := range slices.Sorted(maps.Keys(conf.Destinations)) {
+		if addr, err := smtp.ParseAddress(s); err == nil {
+			return RspamdUser(addr)
+		}
+	}
+	return ""
 }
 
 // RspamdUser returns the user for rspamd's per-user statistics for a delivered
@@ -104,7 +129,7 @@ func RspamdUser(addr smtp.Address) string {
 
 // rspamdDeliveredTo returns the user for per-user statistics from the
 // Delivered-To header we add at delivery, as used for the check. Empty if absent,
-// e.g. for imported messages, so rspamd falls back to its own choice.
+// e.g. for imported messages: RspamdQueue then sends an address of the account.
 func rspamdDeliveredTo(msgPrefix []byte) string {
 	h, err := textproto.NewReader(bufio.NewReader(io.MultiReader(bytes.NewReader(msgPrefix), strings.NewReader("\r\n")))).ReadMIMEHeader()
 	if err != nil && len(h) == 0 {

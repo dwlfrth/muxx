@@ -130,6 +130,13 @@ received message takes. Each limit and why it exists is in
   member's own `X-Muxx-Reason`, not that of the member that accepted the
   message. A member refused for its delivery rate keeps no copy, as without
   an alias.
+- **rspamd:** a message uploaded or imported, then marked as junk or not
+  junk, trains rspamd with the account's own address as user, where rspamd
+  chose one from the message's `To` header. And rspamd's `max_message` should
+  be set above muxx's maximum message size, see
+  [rspamd/README.md](rspamd/README.md): larger messages skip rspamd.
+- **Webmail:** the script with a message's data, loaded by the message
+  view, is refused for pages of another origin, such as another subdomain.
 
 ## Outgoing mail
 

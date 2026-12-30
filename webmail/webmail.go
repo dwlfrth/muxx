@@ -655,6 +655,15 @@ func handle(apiHandler http.Handler, isForwarded bool, accountPath string, w htt
 		// This is js with data inside instead so we can load it synchronously, which we do
 		// to get a "loaded" event after the page was actually loaded.
 
+		// A script with the message in it: only for our own pages. The session cookie is
+		// for the site, so a page at another subdomain could include it and read the
+		// message. Browsers that do not send Sec-Fetch-Site still follow the policy below.
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		if s := r.Header.Get("Sec-Fetch-Site"); s != "" && s != "same-origin" && s != "none" {
+			http.Error(w, "403 - forbidden - request from another origin", http.StatusForbidden)
+			return
+		}
+
 		acc, moreHeaders, m, msgr, p, cleanup, ok := xprepare()
 		if !ok {
 			return

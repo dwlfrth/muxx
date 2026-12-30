@@ -196,8 +196,13 @@ ham.
 - To `/learnspam` or `/learnham`, with the message as received (without the
   headers muxx adds), and the user for per-user statistics taken from the
   stored `Delivered-To` header (RFC 9228), so it matches the check. Messages
-  without that header, e.g. imported ones, are sent without a user and rspamd
-  makes its own choice.
+  without that header, uploaded or imported ones, are sent with the first of
+  the account's addresses in sorted order (not a catchall) as user. Without a
+  user, rspamd takes the first address in the message's `To` header, so with
+  statistics per user an account could train those of another. An account
+  without an address does not train rspamd with such messages. Adding an
+  address that sorts before the others changes that user: what was learned
+  under the old one stays, and no longer grows.
 - rspamd may decline: "already learned" and "refused" (rspamd's own learning
   conditions, e.g. fewer than its minimum number of tokens) are counted
   separately and are not errors.
@@ -307,6 +312,13 @@ The integration works with rspamd's shipped defaults. Points worth knowing:
   DNSBLs) for IPs in its `local_addrs`, private ranges by default. If muxx sees
   incoming mail from private addresses, e.g. behind a proxy, configure
   `external_relay` or `local_addrs` accordingly.
+- **Message size.** rspamd scans messages up to its `max_message`, 50 MB by
+  default, while muxx accepts messages up to `SMTPMaxMessageSize`, 100 MB by
+  default. A larger message is refused by rspamd and judged by muxx's own
+  checks alone, so a sender can pad a message to keep rspamd from seeing it.
+  Set `max_message` above muxx's limit, as in the example below: muxx adds a
+  `Received` header and sends the message inside a larger request. See
+  rspamd's [global options](https://docs.rspamd.com/configuration/options).
 - **Version.** rspamd 4.1.1 or later: the controller serves `/checkv3` since
   then. With an older one, checks fall back to mox's own, and the admin page
   shows "rspamd 4.1.1 or later is required".
@@ -344,6 +356,13 @@ allow_file_and_shm_inputs = false;
 The normal worker, which receives muxx's checks at `CheckURL`, listens on
 `*:11333` in rspamd's container image, without password: keep that port on a
 network only muxx reaches, or set its `bind_socket`.
+
+`options.inc`, so rspamd scans every message muxx accepts (see "Message size"
+above); go above muxx's `SMTPMaxMessageSize` if that is set higher:
+
+```
+max_message = 110mb;
+```
 
 `redis.conf`, for greylisting, rate limits and Bayes:
 

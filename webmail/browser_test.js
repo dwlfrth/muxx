@@ -55,6 +55,22 @@ await test('all attachments can be shown', async () => {
 	equal(all('a[download]').filter(e => text(e).includes('.bin')).length, 5)
 })
 
+// The page for a message by itself, and the text in it, load the message as a
+// script, parsedmessage.js, which is refused for other origins.
+await test('message in its own page', async () => {
+	await open('five attachments')
+	const id = all('a[download]')[0].getAttribute('href').split('/')[1]
+	const f = doc().createElement('iframe')
+	f.src = 'msg/' + id + '/msgtext'
+	doc().body.append(f)
+	await until('message page', () => f.contentDocument && text(f.contentDocument.body).includes('five attachments'))
+	await until('message text', () => {
+		const inner = f.contentDocument.querySelector('iframe')
+		return inner && inner.contentDocument && text(inner.contentDocument.body).includes('hi')
+	})
+	f.remove()
+})
+
 await test('text with many links', async () => {
 	const start = Date.now()
 	await open('many links')

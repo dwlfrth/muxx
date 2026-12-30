@@ -711,6 +711,35 @@ evidence corrects an entry, qualify it in place; do not delete it.
     URL the browser rejects; the junk filter's bloom file written in place;
     word search across a buffer boundary with a Kelvin sign; `_private/` in
     the context of a local image build.
+- 2026-12-30: the security audit of 2026-11 (14 findings) was checked again
+  against the code: 11 were fixed since, by the reviews above. The three
+  left are closed now:
+  - rspamd training of a message without `Delivered-To` (uploaded or
+    imported) names the first of the account's addresses in sorted order as
+    user (`rspamdOwnUser`), as the usual rspamd set-up names the IMAP user.
+    Decided otherwise on 2026-11-21 (no user, rspamd's default): rspamd then
+    takes the first address of the message's `To` header (its
+    `rspamd_task_get_principal_recipient`), which the uploader writes, so with
+    `per_user` an account could train another's statistics. An account with
+    several addresses trains only the first that way, and adding an address
+    that sorts earlier moves such training to it; one without an address
+    does not train with such messages.
+  - `/msg/<id>/parsedmessage.js` in webmail, a script holding the message,
+    is only for the same origin: `Cross-Origin-Resource-Policy: same-origin`,
+    and a request whose `Sec-Fetch-Site` says another origin is refused. The
+    session cookie is `SameSite=Strict`, which is per site: a page at another
+    subdomain could include the script. Only this path: the other `/msg/`
+    paths give no script, and message HTML in its sandbox loads its inline
+    images from them.
+  - A message over rspamd's `max_message` (50 MB by default) is still judged
+    by muxx's own checks alone, as decided on 2026-11-21: muxx cannot know
+    rspamd's limit, and refusing such mail would refuse legitimate large
+    messages. `rspamd/README.md` now says to raise `max_message` above muxx's
+    limit (the request is larger than the message: measured on rspamd
+    4.3.0, which counts the whole request body and closes the connection
+    without a reply once it is over; with `110mb` a 100 MB message is
+    checked), with the line in its example configuration. Since 2026-12-20
+    muxx's own junk filter reads past padding.
 
 ## Authentication decisions
 
