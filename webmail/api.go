@@ -1130,6 +1130,8 @@ func (w Webmail) MessageSubmit(ctx context.Context, m SubmitMessage) {
 					q := bstore.QueryTx[store.Message](tx)
 					q.FilterNonzero(store.Message{ThreadID: rm.ThreadID, MailboxID: m.ArchiveReferenceMailboxID})
 					q.FilterEqual("Expunged", false)
+					// A reply from the archive mailbox itself: moving failed after the message was sent.
+					q.FilterNotEqual("MailboxID", mbArchive.ID)
 					err := q.IDs(&msgIDs)
 					xcheckf(ctx, err, "listing messages in thread to archive")
 					if len(msgIDs) > 0 {
