@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mjl-/bstore"
 
@@ -77,7 +78,7 @@ func assignThread(log mlog.Log, tx *bstore.Tx, m *Message, part *message.Part) e
 
 	var isResp bool
 	if part.Envelope != nil {
-		m.SubjectBase, isResp = message.ThreadSubject(part.Envelope.Subject, false)
+		m.SubjectBase, isResp = threadSubject(part.Envelope.Subject)
 	}
 	if !isResp || m.SubjectBase == "" {
 		return nil
@@ -90,6 +91,25 @@ func assignThread(log mlog.Log, tx *bstore.Tx, m *Message, part *message.Part) e
 		assignParent(m, *tm, true)
 	}
 	return nil
+}
+
+// subjectBaseMax is how many bytes of a base subject are stored and matched on.
+// SubjectBase is indexed, and the database refuses keys over 32768 bytes: a
+// message with a longer subject could not be stored.
+const subjectBaseMax = 1024
+
+// threadSubject is message.ThreadSubject, with the base subject cut to
+// subjectBaseMax bytes, at a character.
+func threadSubject(subject string) (string, bool) {
+	s, isResp := message.ThreadSubject(subject, false)
+	if len(s) > subjectBaseMax {
+		n := subjectBaseMax
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
+	}
+	return s, isResp
 }
 
 // maxThreadReferences is how many of the last ids in References are looked up in the
@@ -171,7 +191,7 @@ func (a *Account) ResetThreading(ctx context.Context, log mlog.Log, batchSize in
 						m.MessageID = s
 					}
 					if part.Envelope != nil {
-						m.SubjectBase, _ = message.ThreadSubject(part.Envelope.Subject, false)
+						m.SubjectBase, _ = threadSubject(part.Envelope.Subject)
 					}
 				}
 				w.Out = m
@@ -521,7 +541,7 @@ func (ta *threadAssigner) assign(m *Message, h threadHeaders) (pendingParentID i
 	var subjectBase string
 	var isResp bool
 	if h.subject != "" {
-		subjectBase, isResp = message.ThreadSubject(h.subject, false)
+		subjectBase, isResp = threadSubject(h.subject)
 	}
 	m.ThreadID = m.ID
 	if len(refids) > 0 || !isResp || subjectBase == "" {

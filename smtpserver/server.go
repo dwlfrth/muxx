@@ -327,7 +327,8 @@ type conn struct {
 	// propagate the error.
 	xbr                   *bufio.Reader
 	xbw                   *bufio.Writer
-	xtr                   *moxio.TraceReader // Kept for changing trace level during cmd/auth/data.
+	xtrlevel              slog.Level // Trace level for what Read reads, changed during auth/data.
+	xtrcmd                bool       // Reading a command line: not traced by Read, command logs the line.
 	xtw                   *moxio.TraceWriter
 	slow                  bool      // If set, reads are done with a 1 second sleep, and writes are done 1 byte at a time, to keep spammers busy.
 	lastlog               time.Time // Used for printing the delta time since the previous logging for this connection.
@@ -643,11 +644,11 @@ func (c *conn) xcheckAuth() {
 
 func (c *conn) xtrace(level slog.Level) func() {
 	c.xflush()
-	c.xtr.SetTrace(level)
+	c.xtrlevel = level
 	c.xtw.SetTrace(level)
 	return func() {
 		c.xflush()
-		c.xtr.SetTrace(mlog.LevelTrace)
+		c.xtrlevel = mlog.LevelTrace
 		c.xtw.SetTrace(mlog.LevelTrace)
 	}
 }
@@ -722,6 +723,9 @@ func (c *conn) Read(buf []byte) (int, error) {
 	n, err := c.conn.Read(buf)
 	if err != nil {
 		panic(fmt.Errorf("read: %s (%w)", err, errIO))
+	}
+	if n > 0 && !c.xtrcmd {
+		c.log.Trace(c.xtrlevel, "RC: ", buf[:n])
 	}
 	return n, err
 }
@@ -871,8 +875,8 @@ func serve(listenerName string, cid int64, hostname dns.Domain, tlsConfig *tls.C
 		}
 		return l
 	})
-	c.xtr = moxio.NewTraceReader(c.log, "RC: ", c)
-	c.xbr = bufio.NewReader(c.xtr)
+	c.xtrlevel = mlog.LevelTrace
+	c.xbr = bufio.NewReader(c)
 	c.xtw = moxio.NewTraceWriter(c.log, "LS: ", c)
 	c.xbw = bufio.NewWriter(c.xtw)
 
@@ -1025,7 +1029,9 @@ func command(c *conn) {
 
 	// todo future: we could wait for either a line or shutdown, and just close the connection on shutdown.
 
+	c.xtrcmd = true
 	line := c.xreadline()
+	c.xtrcmd = false
 	t := strings.SplitN(line, " ", 2)
 	var args string
 	if len(t) == 2 {
@@ -1033,6 +1039,29 @@ func command(c *conn) {
 	}
 	cmd := t[0]
 	cmdl := strings.ToLower(cmd)
+
+	// The line is traced here, not when read: what follows the mechanism of AUTH, the
+	// initial response, e.g. with a password, is only for level traceauth, and
+	// replaced with "***" at level trace. Also for a line that will not parse.
+	o := len(line)
+	lead := len(line) - len(strings.TrimLeft(line, " \t"))
+	if strings.HasPrefix(strings.ToLower(line[lead:]), "auth") {
+		o = lead + len("auth")
+		for o < len(line) && line[o] == ' ' {
+			o++
+		}
+		for o < len(line) && (line[o] >= 'a' && line[o] <= 'z' || line[o] >= 'A' && line[o] <= 'Z' || line[o] >= '0' && line[o] <= '9' || line[o] == '-' || line[o] == '_') {
+			o++
+		}
+		if o < len(line) && line[o] == ' ' {
+			o++
+		}
+	}
+	if o < len(line) {
+		c.log.Trace(mlog.LevelTraceauth, "RC: "+line[:o], []byte(line[o:]+"\r\n"))
+	} else {
+		c.log.Trace(mlog.LevelTrace, "RC: ", []byte(line+"\r\n"))
+	}
 
 	// todo future: should we return an error for lines that are too long? perhaps for submission or in a pedantic mode. we would have to take extensions for MAIL into account. ../rfc/5321:3500 ../rfc/5321:3552
 
@@ -2650,6 +2679,7 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 	// We'll parse it when we need it, but it is the same for each recipient.
 	var messageID string
 	var parsedMessageID bool
+	var delayedFirstTime bool // The delay for a first-time sender was done, for an earlier recipient.
 
 	// We build up a DSN for each failed recipient. If we have recipients in dsnMsg
 	// after processing, we queue the DSN. Unless all recipients failed, in which case
@@ -2960,10 +2990,12 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 		// If this is a first-time sender and not a forwarded/mailing list message, wait
 		// before actually delivering. If this turns out to be a spammer, we've kept one of
 		// their connections busy.
+		// Once per message: with a delay for each recipient the sender gives up waiting.
 		a0conf, _ := a0.d.acc.Conf()
-		if delayFirstTime && !a0.d.m.IsForward && !a0.d.m.IsMailingList && a0.reason == reasonNoBadSignals && !a0conf.NoFirstTimeSenderDelay && c.firstTimeSenderDelay > 0 {
+		if delayFirstTime && !delayedFirstTime && !a0.d.m.IsForward && !a0.d.m.IsMailingList && a0.reason == reasonNoBadSignals && !a0conf.NoFirstTimeSenderDelay && c.firstTimeSenderDelay > 0 {
 			log.Debug("delaying before delivering from sender without reputation", slog.Duration("delay", c.firstTimeSenderDelay))
 			mox.Sleep(mox.Context, c.firstTimeSenderDelay)
+			delayedFirstTime = true
 		}
 
 		if Localserve {
@@ -3028,7 +3060,9 @@ func (c *conn) deliver(ctx context.Context, recvHdrFor func(string) string, msgW
 				log.Info("incoming message delivered", slog.String("reason", a0.reason), slog.Any("msgfrom", msgFrom))
 
 				conf, _ := a.d.acc.Conf()
-				if conf.RejectsMailbox != "" && a.d.m.MessageID != "" {
+				// Not after a delivery to the rejects mailbox itself, e.g. by a ruleset's
+				// AcceptRejectsToMailbox: the message just accepted would be removed.
+				if conf.RejectsMailbox != "" && a.mailbox != conf.RejectsMailbox && a.d.m.MessageID != "" {
 					if err := a.d.acc.RejectsRemove(log, conf.RejectsMailbox, a.d.m.MessageID); err != nil {
 						log.Errorx("removing message from rejects mailbox", err, slog.String("messageid", messageID))
 					}
@@ -3503,9 +3537,9 @@ func (c *conn) authenticate(ctx context.Context, msgFrom smtp.Address, dataFile 
 		// We evaluate all signatures, up to dkim.MaxVerify, not only those of the From
 		// domain: we build up reputation for each domain in a signature.
 		const ignoreTestMode = false
-		// todo future: longer timeout? we have to read through the entire email, which can be large, possibly multiple times.
-		dkimctx, dkimcancel := context.WithTimeout(ctx, time.Minute)
-		defer dkimcancel()
+		// No timeout for all signatures together: dkim.Verify gives each key lookup its
+		// own, so signatures with slow DNS or a large body cannot use up the time of a
+		// later one, of the From domain: its temporary error would keep DMARC from rejecting.
 		// todo future: we could let user configure which dkim headers they require
 
 		// For localserve, fake dkim selector DNS records for hosted domains to give
@@ -3534,8 +3568,7 @@ func (c *conn) authenticate(ctx context.Context, msgFrom smtp.Address, dataFile 
 				resolver = dns.MockResolver{TXT: txts}
 			}
 		}
-		dkimResults, dkimErr = dkim.Verify(dkimctx, c.log.Logger, resolver, c.msgsmtputf8, dkim.DefaultPolicy, dataFile, ignoreTestMode)
-		dkimcancel()
+		dkimResults, dkimErr = dkim.Verify(ctx, c.log.Logger, resolver, c.msgsmtputf8, dkim.DefaultPolicy, dataFile, ignoreTestMode)
 	}()
 
 	// SPF.

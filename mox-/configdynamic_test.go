@@ -341,3 +341,47 @@ func TestACMEHostPrivateKey(t *testing.T) {
 		}
 	}
 }
+
+// A FromIDLoginAddresses address must be one of the account's own, in whichever
+// order the accounts are prepared.
+func TestFromIDLoginAddressOwnAccount(t *testing.T) {
+	loadTestConfig(t) // For the static config.
+	log := mlog.New("mox", nil)
+	p := filepath.Join(t.TempDir(), "domains.conf")
+
+	check := func(dests, fromid string, expOK bool) {
+		t.Helper()
+		conf := `Domains:
+	mox.example:
+		LocalpartCatchallSeparators:
+			- +
+Accounts:
+	mjl:
+		Domain: mox.example
+		Destinations:
+			mjl@mox.example: nil
+	a:
+		Domain: mox.example
+		Destinations:
+			` + dests + `: nil
+		FromIDLoginAddresses:
+			- ` + fromid + `
+	b:
+		Domain: mox.example
+		Destinations:
+			b@mox.example: nil
+`
+		tcheck(t, os.WriteFile(p, []byte(conf), 0o600), "write config")
+		// Accounts are prepared in map order: many runs see both orders.
+		for range 100 {
+			_, _, _, _, errs := ParseDynamicConfig(log, p, Conf.Static)
+			if (len(errs) == 0) != expOK {
+				t.Fatalf("destination %s, fromid login address %s: got errors %v, expected ok %v", dests, fromid, errs, expOK)
+			}
+		}
+	}
+	check("a@mox.example", "a@mox.example", true)
+	check("@mox.example", "other@mox.example", true)
+	check("a@mox.example", "nobody@mox.example", false)
+	check("a@mox.example", "b@mox.example", false)
+}

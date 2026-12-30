@@ -139,12 +139,25 @@ func HideAuthResults(f interface {
 		key, v, _ := strings.Cut(string(buf[o:end]), ":")
 		if strings.EqualFold(strings.TrimRight(key, " \t"), name) {
 			v = RemoveComments(strings.NewReplacer("\r", "", "\n", "").Replace(v))
-			v, _, _ = strings.Cut(v, ";")
-			id := strings.Trim(strings.TrimSpace(v), `"`)
-			if t := strings.Fields(id); len(t) > 0 {
-				id = strings.Trim(t[0], `"`) // Without version.
+			v = strings.ReplaceAll(v, `\`, "") // Quoted-pairs, as in "mail\.example\.org".
+			var ours bool
+			if strings.Contains(v, "(") || strings.Count(v, `"`)%2 == 1 {
+				// The comments could not be removed, so we cannot tell which word is the id, and
+				// a mail client may read it differently: naming one of hosts anywhere is enough.
+				lv := strings.ToLower(v)
+				ours = slices.ContainsFunc(hosts, func(d dns.Domain) bool {
+					return d.ASCII != "" && strings.Contains(lv, d.ASCII) || d.Unicode != "" && strings.Contains(lv, strings.ToLower(d.Unicode))
+				})
+			} else {
+				v, _, _ = strings.Cut(v, ";")
+				id := strings.Trim(strings.TrimSpace(v), `"`)
+				if t := strings.Fields(id); len(t) > 0 {
+					id = strings.Trim(t[0], `"`) // Without version.
+				}
+				d, err := dns.ParseDomain(strings.TrimSuffix(id, "."))
+				ours = err == nil && slices.Contains(hosts, d)
 			}
-			if d, err := dns.ParseDomain(strings.TrimSuffix(id, ".")); err == nil && slices.Contains(hosts, d) {
+			if ours {
 				if _, err := f.WriteAt([]byte(hidden), int64(o)); err != nil {
 					return n, fmt.Errorf("renaming header: %v", err)
 				}

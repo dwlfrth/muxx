@@ -158,6 +158,10 @@ try {
 let accountSettings: api.Settings
 let introboxMailbox: string = ''
 
+// Mailbox and message IDs of the messages being dragged, from this page: a drop
+// does not use the drag's own data, which any page can set.
+let draggedMessages: number[][] | undefined
+
 const defaultSettings = {
 	mailboxesWidth: 240,
 	layout: 'auto', // Automatic switching between left/right and top/bottom layout, based on screen width.
@@ -1753,7 +1757,7 @@ const compose = (opts: ComposeOptions, listMailboxes: listMailboxes, setLocation
 							return
 						}
 						const split = data.split(',')
-						if (split.length <= 1) {
+						if (split.length <= 1 || single) {
 							return
 						}
 						autosizeElem.dataset.value = inputElem.value = split[0]
@@ -2741,7 +2745,11 @@ const newMsgitemView = (mi: api.MessageItem, msglistView: MsglistView, otherMail
 				// mailbox whether to move. We don't move messages already in the destination
 				// mailbox, and also skip messages in the Sent mailbox when there are also messages
 				// from other mailboxes.
-				e.dataTransfer!.setData('application/vnd.mox.messages', JSON.stringify(msglistView.selected().map(miv => [miv.messageitem.Message.MailboxID, miv.messageitem.Message.ID])))
+				draggedMessages = msglistView.selected().map(miv => [miv.messageitem.Message.MailboxID, miv.messageitem.Message.ID])
+				e.dataTransfer!.setData('application/vnd.mox.messages', JSON.stringify(draggedMessages))
+			},
+			function dragend() {
+				draggedMessages = undefined
 			},
 			// Thread root with kids can be collapsed/expanded with double click.
 			settings.threading !== api.ThreadMode.ThreadOff && !msgitemView.parent && msgitemView.kids.length > 0 ?
@@ -3085,8 +3093,14 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 		if (!unsub) {
 			return
 		}
-		const host = unsub.URL ? new URL(unsub.URL).host : ''
-		if (unsub.OneClick) {
+		// Go accepts URLs the browser refuses, e.g. with port 99999: such a URL is not used.
+		let url = '', host = ''
+		try {
+			host = new URL(unsub.URL).host
+			url = unsub.URL
+		} catch {
+		}
+		if (url && unsub.OneClick) {
 			if (!window.confirm('Unsubscribe? This sends a request to ' + host + '.')) {
 				return
 			}
@@ -3099,12 +3113,12 @@ const newMsgView = (miv: MsgitemView, msglistView: MsglistView, listMailboxes: l
 					return
 				}
 			}
-			window.open(unsub.URL, '_blank', 'noopener,noreferrer')
+			window.open(url, '_blank', 'noopener,noreferrer')
 		} else if (unsub.Mailto) {
 			const own = ownAddress()
 			compose({...parseComposeMailto(unsub.Mailto), from: own ? [own] : undefined}, listMailboxes, setLocationHash)
-		} else if (window.confirm('Unsubscribe? This opens a page at ' + host + ' in a new tab.')) {
-			window.open(unsub.URL, '_blank', 'noopener,noreferrer')
+		} else if (url && window.confirm('Unsubscribe? This opens a page at ' + host + ' in a new tab.')) {
+			window.open(url, '_blank', 'noopener,noreferrer')
 		}
 	}
 	const cmdReply = async () => { await reply(false) }
@@ -5452,12 +5466,11 @@ const newMailboxView = (xmb: api.Mailbox, mailboxlistView: MailboxlistView, othe
 			e.preventDefault()
 			drags = 0
 			mbv.root.classList.toggle('dropping', false)
-			const data = e.dataTransfer!.getData('application/vnd.mox.messages')
-			if (!data) {
-				return // Something other than messages, e.g. a file or text.
+			const mailboxMsgIDs = draggedMessages
+			if (!mailboxMsgIDs) {
+				return // Something other than messages of this page, e.g. a file or text.
 			}
 			const sentMailboxID = mailboxlistView.mailboxes().find(mb => mb.Sent)?.ID
-			const mailboxMsgIDs = JSON.parse(data) as number[][]
 			const msgIDs = mailboxMsgIDs
 				.filter(mbMsgID => mbMsgID[0] !== xmb.ID)
 				.filter(mbMsgID => mailboxMsgIDs.length === 1 || !sentMailboxID || mbMsgID[0] !== sentMailboxID || !otherMailbox(sentMailboxID))
@@ -6483,18 +6496,17 @@ const init = async () => {
 
 	const setLocationHash = () => {
 		const msgid = requestMsgID || msglistView.activeMessageID()
-		let trail = msgid ? ','+msgid : ''
-		if (composeView && composeView.MsgID) {
-			trail += ',compose:'+composeView.MsgID
-		}
-		let hash
+		let hash = '#'
 		const mb = mailboxlistView && mailboxlistView.activeMailbox()
-		if (mb) {
-			hash = '#'+mb.Name + trail
-		} else if (search.active) {
-			hash = '#search ' + search.query + trail
-		} else {
-			hash = '#'
+		if (mb || search.active) {
+			hash += mb ? mb.Name : 'search ' + search.query
+			// A name that itself ends like a message would be read back as one: ",0" is no message.
+			if (msgid || /,(compose:)?[0-9]+$/.test(hash)) {
+				hash += ','+msgid
+			}
+			if (composeView && composeView.MsgID) {
+				hash += ',compose:'+composeView.MsgID
+			}
 		}
 		// We need to set the full URL or we would get errors about insecure operations for
 		// plain http with firefox.

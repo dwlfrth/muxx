@@ -10,7 +10,6 @@ import (
 
 	"github.com/dwlfrth/muxx/config"
 	"github.com/dwlfrth/muxx/message"
-	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/store"
 )
 
@@ -208,10 +207,8 @@ func (c *conn) cmdxReplace(isUID bool, tag, cmd string, p *parser) {
 	}
 
 	// Read the message data.
-	defer c.xtraceread(mlog.LevelTracedata)()
 	mw := message.NewWriter(f)
-	msize, err := io.Copy(mw, io.LimitReader(c.br, size))
-	c.xtraceread(mlog.LevelTrace) // Restore.
+	msize, err := io.Copy(mw, c.dataReader(size))
 	if err != nil {
 		// Cannot use xcheckf due to %w handling of errIO.
 		c.xbrokenf("reading literal message: %s (%w)", err, errIO)
@@ -259,7 +256,8 @@ func (c *conn) cmdxReplace(isUID bool, tag, cmd string, p *parser) {
 			if err != bstore.ErrAbsent {
 				xcheckf(err, "get old message to replace from database")
 			}
-			if err == bstore.ErrAbsent || om.Expunged {
+			// Also for a message this session does not know: it has no sequence number.
+			if err == bstore.ErrAbsent || om.Expunged || !c.uidonly && c.sequence(uidOld) <= 0 {
 				oldMsgExpunged = true
 				return
 			}

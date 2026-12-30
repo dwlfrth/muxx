@@ -27,6 +27,7 @@ func TestBrowser(t *testing.T) {
 
 	const other = "From: <a@other.example>\nTo: <mjl@mox.example>\n"
 	traw(t, acc, "100%", other+"Subject: in percent mailbox\n\nhi\n")
+	api.MailboxCreate(ctx, "Sales,2024")
 
 	// Markup in every place a sender controls.
 	const xss = "<img src=x onerror=parent.xss=1>"
@@ -77,6 +78,7 @@ x
 		tcheck(t, err, "update message")
 	}
 	unsubscribe("newsletter by mail", "<mailto:stop@other.example?subject=stop>", "")
+	unsubscribe("newsletter with bad url", "<https://list.example:99999/u>, <mailto:stop@other.example?subject=badurl>", "List-Unsubscribe-Post: List-Unsubscribe=One-Click\n")
 	unsubscribe("newsletter by request", "<https://list.example/u>", "List-Unsubscribe-Post: List-Unsubscribe=One-Click\n")
 
 	reply := func(id, refs string) func() {

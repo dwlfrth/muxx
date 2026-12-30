@@ -76,6 +76,13 @@ func timport(t *testing.T, accName string, buf []byte) (token string) {
 // client that connects now.
 func twatch(t *testing.T, token string) string {
 	t.Helper()
+	return twatchCount(t, token, nil)
+}
+
+// twatchCount is twatch, and calls atCount once, if not nil, when the first
+// message has been imported.
+func twatchCount(t *testing.T, token string, atCount func()) string {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(ctxbg, 10*time.Second)
 	defer cancel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handle(nil, false, w, r) }))
@@ -90,6 +97,10 @@ func twatch(t *testing.T, token string) string {
 	for {
 		n, err := resp.Body.Read(buf)
 		b.Write(buf[:n])
+		if atCount != nil && strings.Contains(b.String(), "event: count\n") {
+			atCount()
+			atCount = nil
+		}
 		if s := b.String(); strings.Contains(s, "event: done\n") || strings.Contains(s, "event: aborted\n") {
 			return s
 		} else if err != nil {
@@ -192,6 +203,14 @@ func TestImportErrors(t *testing.T) {
 	tcheck(t, abort(token), "abort")
 	if s := twatch(t, token); !strings.Contains(s, "event: aborted\n") {
 		t.Fatalf("import not aborted: %.1000s", s)
+	}
+	tcompare(t, tmailboxes(t, api, acc), []string{"many", "ok"})
+
+	// Also within an mbox file: it was read to its end first.
+	token = timport(t, acc.Name, tzip(t, map[string]string{"big.mbox": strings.Repeat(mbox, 3000)}))
+	s = twatchCount(t, token, func() { tcheck(t, abort(token), "abort") })
+	if !strings.Contains(s, "event: aborted\n") || strings.Contains(s, `"Count":3000`) {
+		t.Fatalf("import not aborted before the end of the mbox file: %.1000s", s)
 	}
 	tcompare(t, tmailboxes(t, api, acc), []string{"many", "ok"})
 }
@@ -298,6 +317,8 @@ func TestPassword(t *testing.T) {
 
 	tneedErrorCode(t, "user:error", func() { api.SetPassword(ctx, "test12345", "") })
 	tneedErrorCode(t, "user:error", func() { api.GeneratePassword(ctx, "") })
+	// A refused password does not use up the recovery code.
+	tneedErrorCode(t, "user:error", func() { api.SetPassword(ctx, "short", codes[0]) })
 	api.SetPassword(ctx, "test12345", codes[0])
 	pw := api.GeneratePassword(ctx, codes[1])
 	_, _, _, err = store.OpenEmailAuth(pkglog, testAddress, "test12345", false, store.ProtocolWeb)

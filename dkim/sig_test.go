@@ -191,3 +191,17 @@ func TestParseSignatureLong(t *testing.T) {
 		t.Fatalf("parsing signature of %d bytes took %s (err %v)", len(hdr), d, err)
 	}
 }
+
+// Whitespace looked at ahead of a colon is part of the header once, in what the
+// signature is verified over.
+func TestParseSignatureVerifyInput(t *testing.T) {
+	const hdr = "DKIM-Signature: v=1; a=rsa-sha256; d=mox.example; s=s; h=from \t: to; q=dns/txt :dns/txt; bh=LjkN2rUhrS3zKXfH2vNgUzz5ERRJkgP9CURXBX0JP0Q=; b=dGVzdAo=\r\n"
+	_, verifySig, err := parseSignature([]byte(hdr), false)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	exp := strings.TrimSuffix(strings.Replace(hdr, "b=dGVzdAo=", "b=", 1), "\r\n")
+	if string(verifySig) != exp {
+		t.Fatalf("got verify input %q, expected %q", verifySig, exp)
+	}
+}

@@ -16,6 +16,9 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
+
+	"github.com/mjl-/adns"
 
 	"github.com/dwlfrth/muxx/dns"
 	"github.com/dwlfrth/muxx/stub"
@@ -159,5 +162,47 @@ func TestBodyCanonicalization(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// slowResolver answers TXT lookups below slow.example only when the context is
+// done, as for a DNS server that does not answer.
+type slowResolver struct {
+	dns.MockResolver
+}
+
+func (r slowResolver) LookupTXT(ctx context.Context, name string) ([]string, adns.Result, error) {
+	if strings.HasSuffix(name, ".slow.example.") {
+		<-ctx.Done()
+		return nil, adns.Result{}, ctx.Err()
+	}
+	return r.MockResolver.LookupTXT(ctx, name)
+}
+
+// TestVerifyLookupTimeout checks that a signature of a domain with slow DNS does
+// not use up the time of the signatures after it: one of the From domain would
+// get a temporary error without a lookup, and DMARC does not reject on those.
+func TestVerifyLookupTimeout(t *testing.T) {
+	orig := lookupTimeout
+	lookupTimeout = 50 * time.Millisecond
+	defer func() { lookupTimeout = orig }()
+
+	sig := func(domain string) string {
+		return "DKIM-Signature: v=1; a=ed25519-sha256; d=" + domain + "; s=sel; c=relaxed/relaxed; h=from:subject; bh=47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=; b=" + base64.StdEncoding.EncodeToString(make([]byte, 64)) + "\r\n"
+	}
+	msg := sig("slow.example") + sig("mox.example") + "From: <mjl@mox.example>\r\nSubject: test\r\n\r\ntest\r\n"
+
+	// As the SMTP server until this check: one timeout for all signatures.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	results, err := Verify(ctx, pkglog.Logger, slowResolver{}, false, DefaultPolicy, strings.NewReader(msg), false)
+	if err != nil {
+		t.Fatalf("verify: %v", err)
+	}
+	if len(results) != 2 || results[0].Status != StatusTemperror || !errors.Is(results[0].Err, ErrDNS) {
+		t.Fatalf("got results %v, expected a temporary dns error for the first of two", results)
+	}
+	if results[1].Status != StatusPermerror || !errors.Is(results[1].Err, ErrNoRecord) {
+		t.Fatalf("second signature: got status %q, err %v, expected a permanent error for the missing record", results[1].Status, results[1].Err)
 	}
 }

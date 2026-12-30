@@ -116,8 +116,9 @@ type testserver struct {
 	tlsmode      smtpclient.TLSMode
 	tlspkix      bool
 	xops         webops.XOps
-	localIP      net.IP // If set, the server connection reports this as its local TCP address.
-	maxSize      int64  // Maximum message size, 100 MB if zero.
+	localIP      net.IP        // If set, the server connection reports this as its local TCP address.
+	maxSize      int64         // Maximum message size, 100 MB if zero.
+	firstDelay   time.Duration // Delay for first-time senders.
 }
 
 const password0 = "te\u0301st \u00a0\u2002\u200a" // NFD and various unicode spaces.
@@ -279,7 +280,7 @@ func (ts *testserver) runRaw(fn func(clientConn net.Conn)) {
 	}
 
 	go func() {
-		serve("test", ts.cid-2, dns.Domain{ASCII: "mox.example"}, ts.serverConfig, conn, ts.resolver, ts.submission, ts.immediateTLS, false, false, cmp.Or(ts.maxSize, 100<<20), false, false, ts.requiretls, ts.dnsbls, 0)
+		serve("test", ts.cid-2, dns.Domain{ASCII: "mox.example"}, ts.serverConfig, conn, ts.resolver, ts.submission, ts.immediateTLS, false, false, cmp.Or(ts.maxSize, 100<<20), false, false, ts.requiretls, ts.dnsbls, ts.firstDelay)
 		close(serverdone)
 	}()
 

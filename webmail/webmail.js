@@ -1672,6 +1672,7 @@
 	}
 	var accountSettings;
 	var introboxMailbox = "";
+	var draggedMessages;
 	var defaultSettings = {
 		mailboxesWidth: 240,
 		layout: "auto",
@@ -2844,7 +2845,7 @@
 					return;
 				}
 				const split = data.split(",");
-				if (split.length <= 1) {
+				if (split.length <= 1 || single) {
 					return;
 				}
 				autosizeElem.dataset.value = inputElem.value = split[0];
@@ -3470,8 +3471,12 @@
 						window.alert("Can only drag items in selection.");
 						return;
 					}
-					e.dataTransfer.setData("application/vnd.mox.messages", JSON.stringify(msglistView.selected().map((miv) => [miv.messageitem.Message.MailboxID, miv.messageitem.Message.ID])));
+					draggedMessages = msglistView.selected().map((miv) => [miv.messageitem.Message.MailboxID, miv.messageitem.Message.ID]);
+					e.dataTransfer.setData("application/vnd.mox.messages", JSON.stringify(draggedMessages));
 				}, "dragstart"),
+				/* @__PURE__ */ __name(function dragend() {
+					draggedMessages = void 0;
+				}, "dragend"),
 				// Thread root with kids can be collapsed/expanded with double click.
 				settings.threading !== ThreadMode.ThreadOff && !msgitemView.parent && msgitemView.kids.length > 0 ? /* @__PURE__ */ __name(function dblclick(e) {
 					e.stopPropagation();
@@ -3739,8 +3744,13 @@
 			if (!unsub) {
 				return;
 			}
-			const host = unsub.URL ? new URL(unsub.URL).host : "";
-			if (unsub.OneClick) {
+			let url = "", host = "";
+			try {
+				host = new URL(unsub.URL).host;
+				url = unsub.URL;
+			} catch {
+			}
+			if (url && unsub.OneClick) {
 				if (!window.confirm("Unsubscribe? This sends a request to " + host + ".")) {
 					return;
 				}
@@ -3753,12 +3763,12 @@
 						return;
 					}
 				}
-				window.open(unsub.URL, "_blank", "noopener,noreferrer");
+				window.open(url, "_blank", "noopener,noreferrer");
 			} else if (unsub.Mailto) {
 				const own = ownAddress();
 				compose({ ...parseComposeMailto(unsub.Mailto), from: own ? [own] : void 0 }, listMailboxes, setLocationHash);
-			} else if (window.confirm("Unsubscribe? This opens a page at " + host + " in a new tab.")) {
-				window.open(unsub.URL, "_blank", "noopener,noreferrer");
+			} else if (url && window.confirm("Unsubscribe? This opens a page at " + host + " in a new tab.")) {
+				window.open(url, "_blank", "noopener,noreferrer");
 			}
 		}, "cmdUnsubscribe");
 		const cmdReply = /* @__PURE__ */ __name(async () => {
@@ -5515,12 +5525,11 @@
 			e.preventDefault();
 			drags = 0;
 			mbv.root.classList.toggle("dropping", false);
-			const data = e.dataTransfer.getData("application/vnd.mox.messages");
-			if (!data) {
+			const mailboxMsgIDs = draggedMessages;
+			if (!mailboxMsgIDs) {
 				return;
 			}
 			const sentMailboxID = mailboxlistView.mailboxes().find((mb) => mb.Sent)?.ID;
-			const mailboxMsgIDs = JSON.parse(data);
 			const msgIDs = mailboxMsgIDs.filter((mbMsgID) => mbMsgID[0] !== xmb.ID).filter((mbMsgID) => mailboxMsgIDs.length === 1 || !sentMailboxID || mbMsgID[0] !== sentMailboxID || !otherMailbox(sentMailboxID)).map((mbMsgID) => mbMsgID[1]);
 			await withStatus("Moving to " + xmb.Name, client.MessageMove(msgIDs, xmb.ID, false));
 			if (msgIDs.length === 1) {
@@ -6237,18 +6246,16 @@
 		}, "faviconDraw");
 		const setLocationHash = /* @__PURE__ */ __name(() => {
 			const msgid = requestMsgID || msglistView.activeMessageID();
-			let trail = msgid ? "," + msgid : "";
-			if (composeView && composeView.MsgID) {
-				trail += ",compose:" + composeView.MsgID;
-			}
-			let hash;
+			let hash = "#";
 			const mb = mailboxlistView && mailboxlistView.activeMailbox();
-			if (mb) {
-				hash = "#" + mb.Name + trail;
-			} else if (search.active) {
-				hash = "#search " + search.query + trail;
-			} else {
-				hash = "#";
+			if (mb || search.active) {
+				hash += mb ? mb.Name : "search " + search.query;
+				if (msgid || /,(compose:)?[0-9]+$/.test(hash)) {
+					hash += "," + msgid;
+				}
+				if (composeView && composeView.MsgID) {
+					hash += ",compose:" + composeView.MsgID;
+				}
 			}
 			const l = window.location;
 			const url = l.protocol + "//" + l.host + l.pathname + l.search + hash.replaceAll("%", "%25");

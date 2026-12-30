@@ -599,7 +599,7 @@ func TestSuppressionOtherAccount(t *testing.T) {
 		m := tadd(t, account, "a@other.example")[0]
 		m.Attempts = 9 // The last.
 		m.LastAttempt = &m.Queued
-		failMsgs(pkglog, []*Msg{&m}, nil, 0, dsn.NameIP{}, smtpclient.Error{Code: 451, Secode: "3.0", Err: errors.New("later")})
+		failMsgs(pkglog, []*Msg{&m}, nil, 0, dsn.NameIP{}, smtpclient.Error{Code: 451, Secode: "3.0", Line: "451 4.3.0 later", Err: errors.New("later")})
 		sup, err := SuppressionLookup(ctxbg, account, tpath(t, "a@other.example"))
 		tcheck(t, err, "lookup suppression")
 		return sup != nil

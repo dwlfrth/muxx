@@ -162,15 +162,19 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 	// todo: how should we handle messages where a user prefers html, and we want to show it, but it's a DSN that also has textual-only parts? e.g. gmail's dsn where the first part is multipart/related with multipart/alternative, and second part is the regular message/delivery-status. we want to display both the html and the text.
 
 	var usePart func(p message.Part, index int, parent *message.Part, path []int, parentMixed bool)
+	// For all text parts of the message together: each part costs the browser memory.
+	textLeft := int64(2 * 1024 * 1024)
 	addText := func(p message.Part, path []int, maxSize int64) {
 		if !full {
 			return
 		}
+		maxSize = min(maxSize, textLeft)
 		text, err := readText(p.ReaderUTF8OrBinary(), maxSize)
 		if err != nil {
 			rerr = fmt.Errorf("reading text part: %v", err)
 			return
 		}
+		textLeft -= min(int64(len(text)), maxSize)
 		pm.Texts = append(pm.Texts, text)
 		pm.TextPaths = append(pm.TextPaths, path)
 	}
@@ -189,7 +193,7 @@ func parsedMessage(log mlog.Log, m *store.Message, state *msgState, full, msgite
 				addAttachment(Attachment{path, name, p}, parentMixed)
 				return
 			}
-			addText(p, path, 2*1024*1024)
+			addText(p, path, textLeft)
 
 		case "TEXT/HTML":
 			if attached, name := attachment(log, p); attached {
@@ -319,7 +323,7 @@ func readText(r io.Reader, max int64) (string, error) {
 		return "", err
 	}
 	if int64(len(buf)) > max {
-		return string(buf[:max]) + fmt.Sprintf("\n\n[Cut after %d MB: download the part to see all of it.]\n", max/(1024*1024)), nil
+		return string(buf[:max]) + "\n\n[Cut, too long to show: download the part to see all of it.]\n", nil
 	}
 	return string(buf), nil
 }

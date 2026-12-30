@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -167,6 +168,70 @@ func TestTooLargeNotTraced(t *testing.T) {
 		if !strings.Contains(log, s) {
 			t.Errorf("no %q in the log", s)
 		}
+	}
+}
+
+// The initial response of AUTH, on the line of the command, is only in the protocol
+// trace at level traceauth, as the response on a line of its own.
+func TestAuthInitialResponseNotTraced(t *testing.T) {
+	ts := newTestServer(t, "../testdata/smtp/mox.conf", protocolResolver())
+	defer ts.close()
+	ts.submission = true
+
+	creds := base64.StdEncoding.EncodeToString([]byte("\x00mjl@mox.example\x00" + password0))
+
+	// session returns the log of a session with the lines, each with its response code.
+	session := func(level slog.Level, lines ...string) string {
+		t.Helper()
+		f, err := os.Create(filepath.Join(t.TempDir(), "log"))
+		tcheck(t, err, "create log file")
+		defer f.Close()
+		stderr := os.Stderr
+		os.Stderr = f
+		mlog.SetConfig(map[string]slog.Level{"": level})
+		defer func() {
+			os.Stderr = stderr
+			mlog.SetConfig(map[string]slog.Level{"": mlog.LevelDebug})
+		}()
+		ts.rawSession(1<<20, false, func(c rawConn) {
+			c.xcmd(250, "EHLO example.org")
+			for _, line := range lines {
+				code, _ := strconv.Atoi(line[:3])
+				if msg := c.xcmd(code, line[4:]); strings.Contains(msg, creds) {
+					t.Errorf("credentials in response %q", msg)
+				}
+			}
+		})
+		buf, err := os.ReadFile(f.Name())
+		tcheck(t, err, "read log")
+		return string(buf)
+	}
+
+	log := session(mlog.LevelTrace, "235 AUTH PLAIN "+creds, "250 NOOP")
+	if strings.Contains(log, creds) {
+		t.Errorf("credentials in the log at level trace")
+	}
+	// The other commands, and AUTH without the response, are traced, once.
+	for _, s := range []string{"RC: EHLO example.org", "RC: AUTH PLAIN ***", "RC: NOOP"} {
+		if n := strings.Count(log, s); n != 1 {
+			t.Errorf("%q is %d times in the log, expected once", s, n)
+		}
+	}
+
+	log = session(mlog.LevelTraceauth, "235 AUTH PLAIN "+creds, "250 NOOP")
+	for _, s := range []string{"RC: EHLO example.org", "RC: AUTH PLAIN " + creds, "RC: NOOP"} {
+		if n := strings.Count(log, s); n != 1 {
+			t.Errorf("%q is %d times in the log at level traceauth, expected once", s, n)
+		}
+	}
+
+	// Lines that do not parse, with their error, and a response on its own line.
+	log = session(mlog.LevelTrace, "501 AUTH  PLAIN "+creds, "501 AUTH PLAIN\t"+creds, "500  AUTH PLAIN "+creds, "334 AUTH PLAIN", "235 "+creds)
+	if strings.Contains(log, creds) {
+		t.Errorf("credentials in the log at level trace")
+	}
+	if !strings.Contains(log, `RC: AUTH PLAIN\r\n`) {
+		t.Errorf("AUTH without initial response not in the log")
 	}
 }
 

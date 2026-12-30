@@ -397,7 +397,7 @@ func sendReportDomain(ctx context.Context, log mlog.Log, resolver dns.Resolver, 
 
 	// Stop if we already sent a report for this destination.
 	for _, r := range tlsResults {
-		if r.PolicyDomain == r.RecipientDomain && (isRcptDom && r.SentToRecipientDomain || !isRcptDom && r.SentToPolicyDomain) {
+		if isRcptDom && r.PolicyDomain == r.RecipientDomain && r.SentToRecipientDomain || !isRcptDom && r.SentToPolicyDomain {
 			return true, nil
 		}
 	}

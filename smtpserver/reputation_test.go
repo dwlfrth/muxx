@@ -202,20 +202,29 @@ func TestReputation(t *testing.T) {
 	m = message(false, 0, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationNone, []string{"othersite.example"}, true, true, "10.0.0.1")
 	check(m, msgs, xtrue, false, methodMsgfromFull)
 
-	// Incoming message, we have only seen verified msgs from sender, and at least two, so this is a likely but inconclusive spam.
+	// The same with good history, of the address and of its domain: no known sender.
+	msgs = []store.Message{
+		message(false, 2, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.0.0.1"),
+	}
+	m = message(false, 0, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.10.0.1")
+	check(m, msgs, xfalse, false, methodNone)
+	m = message(false, 0, "host.othersite.example", "", "new@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.10.0.1")
+	check(m, msgs, xfalse, false, methodNone)
+
+	// Incoming message, we have only seen verified msgs from sender, and at least two, so this is a likely but inconclusive spam, and not a known sender.
 	msgs = []store.Message{
 		message(false, 3, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationStrict, []string{"remote.example"}, true, true, "10.0.0.1"),
 		message(false, 2, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationStrict, []string{"remote.example"}, true, true, "10.0.0.1"),
 	}
 	m = message(false, 0, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.10.0.1")
-	check(m, msgs, xtrue, false, methodMsgfromFull)
+	check(m, msgs, xtrue, false, methodNone)
 
 	// Incoming message, we have only seen 1 verified message from sender, so inconclusive for reject.
 	msgs = []store.Message{
 		message(false, 2, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationStrict, []string{"remote.example"}, true, true, "10.0.0.1"),
 	}
 	m = message(false, 0, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.10.0.1")
-	check(m, msgs, xtrue, false, methodMsgfromFull)
+	check(m, msgs, xtrue, false, methodNone)
 
 	// Incoming message, we have only seen 1 verified message from sender, and it was spam, so we can safely reject.
 	msgs = []store.Message{
@@ -223,6 +232,14 @@ func TestReputation(t *testing.T) {
 	}
 	m = message(false, 0, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.10.0.1")
 	check(m, msgs, xtrue, true, methodMsgfromFull)
+
+	// Not validated, with validated nonjunk from another address in the domain: also
+	// not a known sender.
+	msgs = []store.Message{
+		message(false, 2, "host.othersite.example", "", "other@remote.example", "mjl@local.example", store.ValidationStrict, []string{"remote.example"}, true, true, "10.0.0.1"),
+	}
+	m = message(false, 0, "host.othersite.example", "", "new@remote.example", "mjl@local.example", store.ValidationNone, []string{}, false, false, "10.10.0.1")
+	check(m, msgs, xtrue, false, methodNone)
 
 	// We received spam from other senders in the domain, but we sent to msgfrom.
 	msgs = []store.Message{

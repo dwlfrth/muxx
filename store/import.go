@@ -592,7 +592,9 @@ func ParseDovecotKeywordsFlags(r io.Reader, log mlog.Log) ([]string, error) {
 	end := 0
 	scanner := bufio.NewScanner(r)
 	var errs []string
-	for scanner.Scan() {
+	// A file has at most 26 useful lines: stop after a few bad ones, it can come from
+	// an uploaded archive.
+	for len(errs) < 10 && scanner.Scan() {
 		s := scanner.Text()
 		t := strings.SplitN(s, " ", 2)
 		if len(t) != 2 {

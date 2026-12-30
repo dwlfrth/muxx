@@ -124,6 +124,19 @@ func TestParseDovecotKeywords(t *testing.T) {
 	}
 }
 
+// A file of bad lines, as an uploaded archive can hold, gives a short error: one
+// message was kept per line, 567 MB for a 5 MB file.
+func TestParseDovecotKeywordsBadLines(t *testing.T) {
+	data := strings.Repeat("0\n", 100*1000) + "1 Junk\n"
+	flags, err := ParseDovecotKeywordsFlags(strings.NewReader("0 Old\n"+data), mlog.New("dovecotkeywords", nil))
+	if err == nil || len(err.Error()) > 1000 {
+		t.Fatalf("parsing dovecot-keywords with bad lines: got error %.100q, expected a short error", fmt.Sprint(err))
+	}
+	if got := strings.Join(flags, ","); got != "old" {
+		t.Fatalf("got flags %q, expected the one from before the bad lines", got)
+	}
+}
+
 // TestImportLongLine checks that imports read a line longer than maxImportLine
 // in pieces, storing it unchanged: lines are read into memory, and a small
 // compressed upload can hold a line of GBs. Refusing such lines made a whole

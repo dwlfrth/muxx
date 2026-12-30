@@ -767,6 +767,8 @@ Period: %s - %s UTC
 	if nqueued > 0 {
 		// Trying again would send the report to these recipients again.
 		tempError = false
+		// So the evaluations are removed below also when a stop has begun.
+		ctx = context.WithoutCancel(ctx)
 	}
 	if err != nil {
 		// Without a queued report, we'll try again next round.

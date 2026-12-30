@@ -966,8 +966,6 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 				}
 
 			case store.ChangeRemoveUIDs:
-				comm.RemovalSeen(c)
-
 				// We may send changes for uids the client doesn't know, that's fine.
 				changedUIDs := xchangedUIDs(c.MailboxID, c.UIDs, true)
 				if len(changedUIDs) == 0 {
@@ -1178,7 +1176,7 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 			}
 
 		case <-pending:
-			overflow, changes := comm.Get()
+			overflow, changes := commGet(comm)
 			if overflow {
 				writer.xsendEvent(ctx, log, "fatalErr", "out of sync, too many pending changes")
 				return
@@ -1193,6 +1191,19 @@ func serveEvents(ctx context.Context, log mlog.Log, accountPath string, w http.R
 			return
 		}
 	}
+}
+
+// commGet returns the pending changes of comm, with their removals confirmed: a
+// view holds no message files, and an overflow or a failing change must not leave
+// an expunged message waiting for this view.
+func commGet(comm *store.Comm) (overflow bool, changes []store.Change) {
+	overflow, changes = comm.Get()
+	for _, ch := range changes {
+		if c, ok := ch.(store.ChangeRemoveUIDs); ok {
+			comm.RemovalSeen(c)
+		}
+	}
+	return
 }
 
 // xprepareMailboxIDs prepares the first half of filters for mailboxes, based on

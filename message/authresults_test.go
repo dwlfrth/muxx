@@ -57,6 +57,13 @@ func TestHideAuthResults(t *testing.T) {
 	test("authentication-RESULTS : M\u00d8X.example 1; dmarc=pass", true)
 	test("Authentication-Results: (a;\r\n (b) \\) c)\r\n\t\"xn--mx-lka.example\" ; dmarc=pass", true)
 	test("Authentication-Results: (xn--mx-lka.example) example.org; dmarc=pass", false)
+	// A quoted id with quoted-pairs.
+	test(`Authentication-Results: "xn--mx-lka\.ex\ample"; dmarc=pass`, true)
+	// Comments or quotes that do not end: the id cannot be read, a host name anywhere counts.
+	test("Authentication-Results: (x) xn--mx-lka.example; dmarc=pass (y", true)
+	test("Authentication-Results: (x) M\u00d8X.example; dmarc=pass reason=\"y", true)
+	test("Authentication-Results: (x) \"xn--mx-lka\\.example\"; dmarc=pass (y", true)
+	test("Authentication-Results: (x) example.org; dmarc=pass (y", false)
 	test("Authentication-Results: example.org; x=xn--mx-lka.example", false)
 	test("X-Authentication-Results: xn--mx-lka.example; dmarc=pass", false)
 }

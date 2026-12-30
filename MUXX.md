@@ -107,7 +107,8 @@ received message takes. Each limit and why it exists is in
   matches only messages its own account sent.
 - **Webhooks** refuse internal addresses (loopback, private, link-local and
   others), unless the URL's host is in `WebhookInternalHosts`.
-- **Webmail:** a text part is shown up to 2 MB, then cut with a note; an HTML
+- **Webmail:** a message's text is shown up to 2 MB, over all its text parts
+  together, then cut with a note; an HTML
   part over 10 MB is not shown, only offered for download. Bidi override
   characters show as U+FFFD in the pages, and as `_` in downloaded file
   names, so a file name cannot reverse its extension.
@@ -137,6 +138,28 @@ received message takes. Each limit and why it exists is in
   [rspamd/README.md](rspamd/README.md): larger messages skip rspamd.
 - **Webmail:** the script with a message's data, loaded by the message
   view, is refused for pages of another origin, such as another subdomain.
+- **DKIM and DMARC:** each signature's key lookup has its own 6 seconds:
+  signatures of domains with slow DNS, placed first, could make the From
+  domain's signature a temporary error, and a message that DMARC should
+  reject was delivered. `X-Muxx-Reason` says "dmarc ok" only for a pass,
+  otherwise `dmarc <status>, without reject`. A key record with `s=*` is
+  accepted, and a signature with a space before a `:` in `h=` or `q=`
+  verifies with simple canonicalization.
+- **Known senders:** a From that does not validate is treated as a new
+  sender for the SPF and reverse DNS checks too, whatever good history its
+  address or domain has, and goes to the Introbox with rspamd. A sender
+  whose mail never validates and whose SPF result is fail or softfail is
+  refused with 451 each time.
+- **First-time senders:** the delay before accepting is once per message,
+  not per recipient, which made senders with many recipients give up.
+- **Rejects:** a message a ruleset accepts into the rejects mailbox
+  (`AcceptRejectsToMailbox`) stays there; it was removed at once.
+- **Authentication-Results:** a sender's header naming this server is also
+  renamed when the name is written with backslashes, or in a header whose
+  comments or quotes do not end.
+- **Long headers:** a message with a subject or Message-ID over 32 KB can
+  be delivered. Subjects are compared for threading on their first 1024
+  bytes, and a Message-ID over 998 bytes is ignored.
 
 ## Outgoing mail
 
@@ -158,6 +181,13 @@ received message takes. Each limit and why it exists is in
 The same kind of review covered what anyone can reach without logging in.
 What clients and admins can notice:
 
+- **Logs:** at level `trace`, what follows SMTP `AUTH <mechanism>`, and IMAP
+  `LOGIN` and `AUTHENTICATE`, is `***`: passwords were logged, where the
+  documentation promised them only at `traceauth`. A syntax error in such a
+  command no longer quotes the line, in the log or the response. Trace lines
+  of what a client sends are one per line or literal, not per network read.
+- **IMAP:** a connection with a TLS client certificate gets no changes of
+  the account, such as new mailbox names, before it logs in.
 - **Failed logins:** the limit of failed logins per address is checked before
   each IMAP `LOGIN` or `AUTHENTICATE` and each SMTP `AUTH`, not only when a
   connection opens: past it, the connection is closed. The web API counts an
@@ -237,6 +267,32 @@ What a logged-in user can reach was reviewed the same way:
   webmail could not list a mailbox with such a message.
 - **Admin pages:** enabling a login again no longer ends the account's
   sessions and connections; disabling it still does.
+- **IMAP:** a FETCH, STORE or SEARCH that fails no longer sends EXPUNGE
+  before its answer. After any error for a command that ends in a literal
+  the client sends without waiting (`{n+}`), the connection is closed, also
+  with NOTIFY: the literal was run as commands. A client that does not read
+  the answer to SELECT no longer blocks deliveries to the account. `RENAME
+  INBOX` with Inbox selected tells the session its messages are gone. With
+  NOTIFY, a UID the session was not told about no longer drops the
+  connection.
+- **Webmail:** dropping on a mailbox only moves messages dragged from the
+  same page, so not between two windows. A mailbox named like `Sales,2024`
+  opens from its address, which now ends in `,0` without a message.
+  Unsubscribe is not offered for a link the browser cannot open. Pasting
+  addresses into Reply-To
+  works. Files of removed messages are no longer kept until a restart when
+  an open webmail missed changes or failed on one. A move or copy no longer
+  fails right after another command that failed.
+- **Passwords:** a new password that is refused no longer uses up a recovery
+  code.
+- **Settings:** `FromIDLoginAddresses` only takes the account's own
+  addresses. With another account's address there, the configuration
+  loaded only some of the times, and now never.
+- **Import:** an mbox import stops when cancelled, and a `dovecot-keywords`
+  file of bad lines no longer takes memory for each.
+- **Admin pages:** a DKIM selector added there can be saved again (its
+  expiration was stored as `72h0m0s`, which the page refused, without a
+  message), and the catchall address shows as `(catchall)`.
 
 ## Outgoing mail
 
@@ -286,6 +342,15 @@ The paths an outgoing message takes were reviewed the same way:
 - **TLS reports:** the bounce for an outgoing TLS report that could not be
   delivered is filed as read in the `tlsrpt` mailbox under the postmaster
   mailbox, as for DMARC reports in `dmarc`. It was unread in the Inbox.
+- **Stopping:** a delivery or webhook call cut short by a stop of the
+  server is not counted as an attempt, and is tried again at once after the
+  start; one under way gets about 3 seconds to finish. A TLS or DMARC report
+  is no longer sent twice, by a stop or for a domain that is both policy and
+  recipient domain.
+- **Suppression list:** only a permanent failure with a response of the
+  remote server adds an address, not a failure of this server's own.
+- **Relay transports:** their connections are counted in
+  `muxx_connections_count` and closed at a stop.
 
 ## Commands and metrics
 
@@ -319,6 +384,10 @@ The paths an outgoing message takes were reviewed the same way:
   does when it sends reports, with DNS lookups.
 - `muxx backup` includes the files of a junk filter that is no longer
   configured for its account.
+- `muxx verifydata` no longer reports removed messages that are still to be
+  erased as unknown files and a wrong account size.
+- The web API client in `webapi` reads responses up to 16 MB; it stopped at
+  3 MB, less than a message can be.
 
 ## Versions
 

@@ -213,12 +213,19 @@ func ParseRecord(s string) (record *Record, isdkim bool, err error) {
 			record.Pubkey = p.xbase64()
 		case "s":
 			// ../rfc/6376:1533
-			record.Services = []string{p.xhyphenatedWord()}
+			// "*", the default, is not a hyphenated word.
+			xservice := func() string {
+				if p.hasPrefix("*") {
+					return p.xtake("*")
+				}
+				return p.xhyphenatedWord()
+			}
+			record.Services = []string{xservice()}
 			for p.peekfws(":") {
 				p.fws()
 				p.xtake(":")
 				p.fws()
-				record.Services = append(record.Services, p.xhyphenatedWord())
+				record.Services = append(record.Services, xservice())
 			}
 		case "t":
 			// ../rfc/6376:1554

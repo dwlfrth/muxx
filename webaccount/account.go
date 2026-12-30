@@ -425,6 +425,10 @@ func xsetPassword(ctx context.Context, isForwarded bool, acc *store.Account, pas
 	log := pkglog.WithContext(ctx)
 	reqInfo := ctx.Value(requestInfoCtxKey).(requestInfo)
 
+	// Before the code: verifying it uses up a recovery code.
+	_, err := store.CheckPassword(password)
+	xcheckf(ctx, err, "setting password")
+
 	xtotpVerify(ctx, isForwarded, acc, code)
 
 	// Retrieve session, resetting password invalidates it.

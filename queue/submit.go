@@ -130,6 +130,9 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 		return
 	}
 	dialcancel()
+	// As for direct delivery: a stop waits for a transaction, and then ends it.
+	mox.Connections.Register(conn, "smtpclient", "queue")
+	defer mox.Connections.Unregister(conn)
 
 	var auth func(mechanisms []string, cs *tls.ConnectionState) (sasl.Client, error)
 	if transport.Auth != nil {
@@ -168,7 +171,7 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 			return nil, nil
 		}
 	}
-	clientctx, clientcancel := context.WithTimeout(context.Background(), 60*time.Second)
+	clientctx, clientcancel := context.WithTimeout(mox.Context, 60*time.Second)
 	defer clientcancel()
 	opts := smtpclient.Opts{
 		Auth:    auth,
@@ -230,7 +233,7 @@ func deliverSubmit(qlog mlog.Log, resolver dns.Resolver, dialer smtpclient.Diale
 
 	// As for direct delivery. smtpclient closes the connection at the deadline, so it
 	// must allow a large message over a slow link.
-	deliverctx, delivercancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	deliverctx, delivercancel := context.WithTimeout(mox.Context, 30*time.Minute)
 	defer delivercancel()
 	// As for direct delivery: more transactions if the relay takes fewer recipients
 	// in one, which it says with LIMITS RCPTMAX, or with 452 or 552 for a recipient

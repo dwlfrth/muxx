@@ -31,6 +31,7 @@ func TestParseUnsubscribe(t *testing.T) {
 	check([]string{"<" + u + ">", "<https://evil.example>"}, []string{oneClick}, nil)
 	check([]string{"<mailto:%zz@a.example>, <" + m + ">"}, nil, &Unsubscribe{Mailto: m})
 	check([]string{"<mailto:%zz@a.example>"}, nil, nil)
+	check([]string{"<mailto:%ff@a.example>"}, nil, nil) // Not UTF-8: the webmail cannot decode it.
 	check([]string{"<http://a.example>, <javascript:alert(1)>"}, []string{oneClick}, nil)
 }
 

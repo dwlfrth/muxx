@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,9 +16,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mjl-/bstore"
 
 	"github.com/dwlfrth/muxx/mlog"
 	"github.com/dwlfrth/muxx/mox-"
@@ -587,4 +592,44 @@ func TestSSELimit(t *testing.T) {
 			t.Fatalf("stream %d closed, expected only the oldest of the account", s.ID)
 		}
 	}
+}
+
+// With too many changes pending, a view stops: the removals it got must still be
+// confirmed, or the message file and its erase record stay until a restart.
+func TestCommGetRemovalSeen(t *testing.T) {
+	api, ctx, acc := tstart(t)
+
+	var zerom store.Message
+	tm := &testmsg{"Inbox", store.Flags{}, nil, msgMinimal, zerom, 0}
+	tdeliver(t, acc, tm)
+
+	comm := store.RegisterComm(acc)
+	defer comm.Unregister()
+	api.MessageDelete(ctx, []int64{tm.ID})
+
+	defer func(v int) { store.CommPendingChangesMax = v }(store.CommPendingChangesMax)
+	store.CommPendingChangesMax = 5
+	store.BroadcastChanges(acc, make([]store.Change, 6))
+
+	overflow, changes := commGet(comm)
+	if !overflow || !slices.ContainsFunc(changes, func(c store.Change) bool { _, ok := c.(store.ChangeRemoveUIDs); return ok }) {
+		t.Fatalf("overflow %v, changes %v, expected overflow with a removal", overflow, changes)
+	}
+
+	// Erasing happens in the background.
+	for range 30 {
+		err := acc.DB.Get(ctxbg, &store.MessageErase{ID: tm.ID})
+		_, serr := os.Stat(acc.MessagePath(tm.ID))
+		if err == bstore.ErrAbsent && errors.Is(serr, fs.ErrNotExist) {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// Confirmed here, or the account never closes and the clean-up waits forever.
+	for _, ch := range changes {
+		if c, ok := ch.(store.ChangeRemoveUIDs); ok {
+			comm.RemovalSeen(c)
+		}
+	}
+	t.Fatalf("message not erased after overflow")
 }

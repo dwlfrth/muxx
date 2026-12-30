@@ -210,8 +210,10 @@ func analyze(ctx context.Context, log mlog.Log, resolver dns.Resolver, d deliver
 		return reject(smtp.C550MailboxUnavail, smtp.SePol7MultiAuthFails26, "rejecting per dmarc policy", nil, reasonDMARCPolicy)
 	} else if !d.dmarcUse {
 		addReasonText("not using any dmarc result")
-	} else {
+	} else if d.dmarcResult.Status == dmarc.StatusPass {
 		addReasonText("dmarc ok")
+	} else {
+		addReasonText("dmarc %s, without reject", d.dmarcResult.Status)
 	}
 	// todo: should we also reject messages that have a dmarc pass but an spf record "v=spf1 -all"? suggested by m3aawg best practices.
 

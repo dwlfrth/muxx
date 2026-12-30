@@ -283,6 +283,15 @@ func DKIMAdd(ctx context.Context, domain, selector dns.Domain, algorithm, hash s
 		}
 	}()
 
+	// Without Go's zero units, as in "72h0m0s": the admin page of earlier versions
+	// cannot read them.
+	expiration := lifetime.String()
+	if s, ok := strings.CutSuffix(expiration, "m0s"); ok {
+		expiration = s + "m"
+	}
+	if s, ok := strings.CutSuffix(expiration, "h0m"); ok {
+		expiration = s + "h"
+	}
 	nsel := config.Selector{
 		Hash: hash,
 		Canonicalization: config.Canonicalization{
@@ -291,7 +300,7 @@ func DKIMAdd(ctx context.Context, domain, selector dns.Domain, algorithm, hash s
 		},
 		Headers:         headers,
 		DontSealHeaders: !seal,
-		Expiration:      lifetime.String(),
+		Expiration:      expiration,
 		PrivateKeyFile:  keyPath,
 	}
 

@@ -144,6 +144,13 @@ await test('unsubscribe', async () => {
 	equal([values('To'), values('Subject')], [['stop@other.example'], ['stop']])
 	await closeCompose()
 
+	// A URL that Go parses and the browser does not is not used.
+	await open('newsletter with bad url')
+	await click('Unsubscribe')
+	await until('compose', () => field('To'))
+	equal(values('Subject'), ['badurl'])
+	await closeCompose()
+
 	// Not really signed: refused by the server, then offered as page.
 	await open('newsletter by request')
 	let opened = ''
@@ -266,6 +273,16 @@ await test('percent sign in mailbox name', async () => {
 	await until('connected', () => all('.mailboxItem').length > 0)
 })
 
+// Without a message, such a name was read back as mailbox "Sales", message 2024.
+await test('mailbox name ending like a message', async () => {
+	const active = () => all('.mailboxItem.active').find(e => text(e).startsWith('Sales,2024'))
+	;(await until('mailbox', () => all('.mailboxItem').find(e => text(e).startsWith('Sales,2024')))).click()
+	await until('hash', () => win().location.hash === '#Sales,2024,0')
+	await load(win().location.hash)
+	await until('mailbox opened again', active)
+	equal(win().location.hash, '#Sales,2024,0')
+})
+
 await test('create mailbox', async () => {
 	await load()
 	await connected()
@@ -280,8 +297,32 @@ await test('create mailbox', async () => {
 	const mb = all('.mailboxItem').find(e => text(e).startsWith('New'))
 	const dt = new (win().DataTransfer)()
 	dt.setData('text/plain', 'x')
-	mb.dispatchEvent(new (win().DragEvent)('drop', {bubbles: true, cancelable: true, dataTransfer: dt}))
+	const drop = () => mb.dispatchEvent(new (win().DragEvent)('drop', {bubbles: true, cancelable: true, dataTransfer: dt}))
+	drop()
 	await sleep(50)
+
+	// Messages named by a drag from elsewhere are not moved, those dragged here are.
+	await open('five attachments')
+	const id = parseInt(all('a[download]')[0].getAttribute('href').split('/')[1])
+	dt.setData('application/vnd.mox.messages', JSON.stringify([[0, id]]))
+	drop()
+	await sleep(200)
+	;(await item('five attachments')).dispatchEvent(new (win().DragEvent)('dragstart', {bubbles: true, cancelable: true, dataTransfer: dt}))
+	drop()
+	await until('moved', () => !items().some(e => text(e).includes('five attachments')))
+})
+
+await test('paste in reply-to', async () => {
+	await load('#compose ' + encodeURIComponent('mailto:b@other.example'))
+	await until('compose', () => field('To'))
+	await click('ReplyTo', '.composePopup button')
+	const input = (await until('reply-to', () => field('Reply-To'))).querySelector('input')
+	const dt = new (win().DataTransfer)()
+	dt.setData('text/plain', 'a@other.example, c@other.example')
+	// Not handled by the page: the browser pastes, into the one field.
+	equal(input.dispatchEvent(new (win().ClipboardEvent)('paste', {bubbles: true, cancelable: true, clipboardData: dt})), true)
+	equal(values('Reply-To').length, 1)
+	await closeCompose()
 })
 
 await test('draft and send', async () => {

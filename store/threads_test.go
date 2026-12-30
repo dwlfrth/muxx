@@ -1,12 +1,14 @@
 package store
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mjl-/bstore"
 
@@ -220,4 +222,67 @@ func TestThreadingUpgrade(t *testing.T) {
 	check(j0.ID, j0.ID, nil, false)
 	check(k0.ID, k0.ID, nil, false)
 	check(k1.ID, k1.ID, nil, false)
+}
+
+// A message with a base subject longer than a database key can be (32768 bytes)
+// is stored, and threads: it was refused with "key too large" on every try.
+func TestThreadLongSubject(t *testing.T) {
+	log := mlog.New("store", nil)
+	os.RemoveAll("../testdata/store/data")
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/store/mox.conf")
+	mox.MustLoadConfig(true, false)
+	defer Switchboard()()
+
+	acc, err := OpenAccount(log, "mjl", true)
+	tcheck(t, err, "open account")
+	defer func() {
+		err = acc.Close()
+		tcheck(t, err, "closing account")
+		acc.WaitClosed()
+	}()
+
+	deliver := func(headers string) Message {
+		t.Helper()
+		f, err := CreateMessageTemp(log, "account-test")
+		tcheck(t, err, "temp file")
+		defer CloseRemoveTempFile(log, f, "temp message file")
+
+		s := headers + "\r\n\r\nbody\r\n"
+		m := Message{Size: int64(len(s)), MsgPrefix: []byte(s)}
+		acc.WithWLock(func() {
+			err = acc.DeliverMailbox(log, "Inbox", "", &m, f)
+			tcheck(t, err, "deliver")
+		})
+		return m
+	}
+
+	subject := strings.Repeat("xy", 20*1000)
+	m0 := deliver("Message-ID: <m0@localhost>\r\nSubject: " + subject)
+	tcompare(t, len(m0.SubjectBase), subjectBaseMax)
+	m1 := deliver("Message-ID: <m1@localhost>\r\nReferences: <m0@localhost>\r\nSubject: re: " + subject)
+	tcompare(t, m1.ThreadID, m0.ID)
+	m2 := deliver("Message-ID: <m2@localhost>\r\nSubject: re: " + subject)
+	tcompare(t, m2.ThreadID, m0.ID)
+
+	// A Message-ID too long for an index key is not stored, the message is.
+	m3 := deliver("Message-ID: <" + strings.Repeat("a", 40*1000) + "@localhost>\r\nSubject: other")
+	tcompare(t, m3.MessageID, "")
+
+	// The same when threads are assigned again, as an upgrade and an import do.
+	_, err = acc.ResetThreading(ctxbg, log, 100, true)
+	tcheck(t, err, "reset threading")
+	err = acc.AssignThreads(ctxbg, log, nil, 0, 100, io.Discard)
+	tcheck(t, err, "assigning threads again")
+	for _, id := range []int64{m1.ID, m2.ID} {
+		m := Message{ID: id}
+		tcheck(t, acc.DB.Get(ctxbg, &m), "get message")
+		tcompare(t, m.ThreadID, m0.ID)
+		tcompare(t, len(m.SubjectBase), subjectBaseMax)
+	}
+
+	// Cut at a character.
+	s, _ := threadSubject("x" + strings.Repeat("\u00e9", subjectBaseMax))
+	if len(s) != subjectBaseMax-1 || !utf8.ValidString(s) {
+		t.Fatalf("base subject of %d bytes, valid utf-8 %v, expected %d bytes and valid", len(s), utf8.ValidString(s), subjectBaseMax-1)
+	}
 }

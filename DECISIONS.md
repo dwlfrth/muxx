@@ -303,7 +303,8 @@ evidence corrects an entry, qualify it in place; do not delete it.
     sender. A DMARC report of the 10,000 records allowed is about 5 MB.
   - The webmail shows a text part up to 2 MB, and a bounce's delivery-status
     parts up to 1 MB, then cuts them with a note: past the limit, the message
-    could not be opened at all.
+    could not be opened at all. *Qualified 2026-12-30:* the 2 MB is for all
+    text parts of a message together.
   - Left as is: a ruleset's `MsgFromRegexp` matches the From address without
     validation, as in mox; its description now says so. Requiring validation
     would quietly stop matching for existing rulesets. A forged From only
@@ -710,7 +711,9 @@ evidence corrects an entry, qualify it in place; do not delete it.
     changes sent to a certificate connection before login; an unsubscribe
     URL the browser rejects; the junk filter's bloom file written in place;
     word search across a buffer boundary with a Kelvin sign; `_private/` in
-    the context of a local image build.
+    the context of a local image build. *Qualified 2026-12-30:* the
+    escaped host name, the changes before login and the unsubscribe URL
+    are fixed, see the third audit below.
 - 2026-12-30: the security audit of 2026-11 (14 findings) was checked again
   against the code: 11 were fixed since, by the reviews above. The three
   left are closed now:
@@ -740,6 +743,158 @@ evidence corrects an entry, qualify it in place; do not delete it.
     without a reply once it is over; with `110mb` a 100 MB message is
     checked), with the line in its example configuration. Since 2026-12-20
     muxx's own junk filter reads past padding.
+- 2026-12-30: from a third audit of the whole repository: by reading, then
+  with a test for each finding (25 of 26 tried were reproduced), the fuzz
+  targets and `test-upgrade.sh`. Its 38 findings are fixed, each with a test
+  the code before fails, except three by reading (the lock during SELECT's
+  writes has a test, the `(catchall)` cell and the alias order have none);
+  what users notice is in `MUXX.md`. Decided with it:
+  - Each DKIM signature's key lookup has its own 6 seconds
+    (`lookupTimeout`; `dkim.MaxVerify` times 6 s is the former minute), for
+    every caller of `dkim.Verify`. The SMTP server's one minute for all
+    signatures together is gone: signatures of slow domains placed first
+    made the From domain's signature a temporary error, which a DMARC
+    `p=reject` does not act on, so a forgery was delivered. Hashing the body
+    was never bound by that minute, so keeping it next to the new limit
+    would have left the same hole. The reason text says "dmarc ok" only for
+    a pass; other results without a reject read `dmarc <status>, without
+    reject`.
+  - A From that does not validate, of an address or domain with validated
+    good history, has reputation method "none", no longer "msgfromfull" or
+    "msgfromdomain": it gets the SPF (soft)fail refusal, the reverse DNS
+    check and, with rspamd, the Introbox, like a new sender. This completes
+    the decision of 2026-12-21, which only covered the junk filter. The
+    same for a From that does not validate whose good history, of the
+    address or its domain, did not validate either: anyone can send such
+    mail. A sender that never validates is so judged as a new sender each
+    time, and refused (451) while its SPF result is fail or softfail. Bad
+    history keeps its method, as it is the reason for a reject.
+  - The delay for a first-time sender is once per message, not once per
+    recipient: 41 recipients at 15 s each pass the 10 minutes a sender waits.
+  - A message a ruleset's `AcceptRejectsToMailbox` accepts into the rejects
+    mailbox stays there: the removal by Message-ID after a delivery removed
+    the message just accepted with 250.
+  - A sender's `Authentication-Results` header is also renamed when its id is
+    written with quoted-pairs. When its comments or quotes do not end, it is
+    renamed if it names one of our hosts anywhere: the id cannot be read
+    then, and a mail client may read it differently. This errs towards
+    renaming, also for a quoted string that holds a `(`.
+  - DKIM: a key record's `s=*` is accepted (RFC 6376 3.6.1), and whitespace
+    before a `:` in `h=` or `q=` of a signature is no longer counted twice in
+    what is verified, which failed with simple header canonicalization.
+  - Protocol traces of what a client sends are logged by line, where the
+    line is read as a command, not by network read: only there is it known
+    what holds a password. After SMTP `AUTH <mechanism>`, and after IMAP
+    `LOGIN` and `AUTHENTICATE`, the rest is `***` at level trace and shown at
+    traceauth, as the configuration's documentation said. Syntax errors of
+    those commands no longer quote the rest of the line, in the log or the
+    response. Reading at traceauth and logging again at trace, the first
+    plan, logs each line twice at traceauth: `mlog` does not tell the
+    configured level. Accepted with it: bytes that come with a command line
+    and are no command (data sent early, in SMTP) are not traced, a line
+    that is too long is not traced, and IMAP's detection of the two commands
+    is looser than its parser, so it may mask a line without a password.
+  - IMAP: a command that fails sends no pending changes before its BAD or
+    NO, also a failed SELECT; they come with the next command. An EXPUNGE
+    before the NO of a FETCH, STORE or SEARCH moves the sequence numbers the
+    client is about to use again.
+  - IMAP: after any error, BAD or NO, for a command line that ends in a
+    non-synchronizing literal (`{n+}`) the server did not read, the
+    connection is closed, also in a session with NOTIFY: the literal would be
+    read as commands. A NO after the literal was read keeps it open. The
+    check is still the end of the last line, so a line that only ends in
+    `+}` closes it too, as a syntax error already did.
+  - IMAP SELECT and EXAMINE build their response in memory while the account
+    lock is held, and write it after: a client that does not read kept the
+    lock, and with it all deliveries to the account. Accepted, and marked
+    `shortcut:`: with QRESYNC that is about 60 bytes per changed message.
+    NOTIFY SET with STATUS applies pending changes after the lock, as APPEND
+    does.
+  - IMAP `RENAME INBOX` also sends its changes to the session that renames:
+    with Inbox selected it kept showing the moved messages.
+  - IMAP with NOTIFY without message events for the selected mailbox:
+    messages the session was not told about count as absent for UID FETCH
+    with CHANGEDSINCE, EXPUNGE and UID REPLACE, where the connection was
+    dropped. UID REPLACE of such a message answers NO, also without NOTIFY.
+  - A connection with a TLS client certificate without preauth gets no
+    changes of the account before it logs in, and those from before the
+    login are dropped then, not sent: the client has no state to apply them
+    to. Until it logs in or closes, it holds the references of removed
+    messages, as any open session does.
+  - The queue: an attempt that a graceful stop cuts short, without a
+    response from the remote server, is not counted and the message is tried
+    again at once after the start (`undoAttempt`; the same for a webhook). A
+    kill still counts as an attempt. Deliveries run on `mox.Context`, which
+    ends about 3 seconds after `mox.Shutdown`, so a transaction that is under
+    way can finish; a relay transport's connection is registered with
+    `mox.Connections`, so it is in `muxx_connections_count` and closed at the
+    stop.
+  - The suppression list only gets an address for a permanent failure with a
+    response line of the remote server. A failure of our own, such as a
+    refused connection or a full disk, has no line and no longer adds it.
+  - TLS reports: a report for a policy domain that is also a recipient
+    domain was sent twice, to the same address; DMARC reports: one cut
+    by a stop after it was queued is marked as sent, where it was sent again
+    at the next start.
+  - `FromIDLoginAddresses` must be addresses of the account itself: another
+    account's address was accepted, as the check used the addresses of all
+    accounts prepared so far. A configuration with such an entry no longer
+    loads. Before, it loaded or not by the order of a Go map, at each start
+    and each save: 131 of 1000 loads with three accounts, measured. So no
+    working server has such an entry, and nothing is done for an upgrade.
+  - `SubjectBase`, the subject messages are threaded by, is cut at 1024
+    bytes at a character boundary (`subjectBaseMax`), and a Message-ID over
+    998 bytes, the longest a header line may be, counts as none: either over
+    about 32 KB did not fit a database index key, and the message could not
+    be delivered. Messages stored before keep their value, so one with a
+    longer subject no longer matches a new message by its subject; by
+    `References` it still does.
+  - A new message whose ID already has a file takes the next ID and leaves
+    the file (`MessageAdd`): the audit's finding, a later message taking
+    over the file of a transaction that was rolled back, was not reproduced,
+    as `ensureNextMessageID` and the caller's clean-up cover it. Kept, as
+    `MessageInsert`, for every message that gets a new file: a delivery, the
+    expunged copy `MessageMove` leaves, and IMAP COPY. A command that fails
+    (IMAP APPEND, REPLACE, COPY and MOVE, the webmail, an import) removes
+    its files after its transaction is rolled back and the account lock
+    released; until then the next command got the same ID from the database
+    and failed on the file. With the skip that late removal is harmless, so
+    the clean-ups stay where they are.
+  - A new password is checked for its form (`store.CheckPassword`) before
+    the two-factor code: a password that was refused had used up a recovery
+    code.
+  - `muxx verifydata` knows expunged messages that are still to be erased
+    (`MessageErase`): it reported their files as unknown and the account's
+    size as wrong. Tested in place, not on a backup, which has no such files.
+  - The webmail shows 2 MB of text per message, over all its text parts,
+    not per part. Messages dropped on a mailbox are those dragged in the
+    same page (`draggedMessages`), not what the drag's data names, which any
+    page can write; dragging between two webmail windows no longer works. A
+    mailbox or search whose name ends in `,<digits>` gets `,0` in the address
+    without a message; an old link such as `#Sales,2024` is still read as
+    message 2024 in `Sales`. Unsubscribe tests a link with `new URL` in a
+    `try`, not `URL.canParse`, which older browsers lack.
+  - A DKIM selector added on the admin page stores `72h`, not Go's
+    `72h0m0s`, which the page could not read back; the page reads both now.
+  - The web API client (`webapi/client.go`) reads responses up to 16 MB, as
+    a message can be larger than the 3 MB it stopped at.
+  - Smaller, as found: a `dovecot-keywords` file in an import stops after 10
+    bad lines; `ThreadSubject` removes all leading `[blob]`s in one round
+    (10.8 s for 80 KB before); an import of an mbox file checks for its
+    cancel per message; a `mailto:` unsubscribe address that is not UTF-8 is
+    refused; pasting several addresses into Reply-To leaves them as typed.
+  - Left as is, reported by the audit as smaller: strict alignment for a
+    "validated From"; a TLS report's bad domain logged as an error; the junk
+    filter's untrain drifting past 1 MB; the bloom file written without
+    fsync; word search across a buffer boundary with a Kelvin sign; the bias
+    in `GeneratePassword`; readers not closed in `fixmsgsize` and
+    `ensureparsed`; directory listing links with `:`, `#` or `?`; `UID FETCH
+    *` with CHANGEDSINCE returning nothing (reproduced); searches by flag or
+    date parsing every message.
+  - Not run: `make test-integration` and a scan of the image (no Docker
+    daemon at the time). The existing IMAP tests can fail under the race
+    detector by their own set-up (`limitersInit` in `startArgsMore` against
+    the previous connection's login): seen once, not changed.
 
 ## Authentication decisions
 

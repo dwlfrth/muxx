@@ -107,8 +107,14 @@ func ThreadSubject(subject string, allowNull bool) (threadSubject string, isResp
 		for {
 			prevs := s
 			s = removeLeader(s) // Step 3.
-			if ns := removeBlob(s); ns != "" {
-				s = ns // Step 4.
+			// Step 4. All leading blobs at once: one per round, with each round walking
+			// those left, took seconds for a subject of only blobs.
+			for {
+				ns := removeBlob(s)
+				if ns == "" || ns == s {
+					break
+				}
+				s = ns
 			}
 			// Step 5, ../rfc/5256:123
 			if s == prevs {

@@ -85,6 +85,10 @@ func (p *parser) xerrorf(format string, args ...any) {
 		remaining += ", context " + strings.Join(p.contexts, ",")
 	}
 	remaining = " (" + remaining + ")"
+	if p.conn.secretLine(p.orig) {
+		// Not in the response and the log, which are not at level traceauth.
+		remaining = ""
+	}
 	if p.conn.account != nil {
 		errmsg += remaining
 		err = errors.New(errmsg)

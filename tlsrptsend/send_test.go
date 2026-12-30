@@ -589,3 +589,77 @@ func TestSendReportsRetry(t *testing.T) {
 	tcheckf(t, err, "count results")
 	tcompare(t, n, 0)
 }
+
+// After a stop during the nightly run the results stay, and the run is done again
+// after the start: a report that was queued is not sent again, to a recipient
+// domain or to an MX host with its own policy.
+func TestSendReportsShutdown(t *testing.T) {
+	os.RemoveAll("../testdata/tlsrptsend/data")
+	mox.Context = ctxbg
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/tlsrptsend/mox.conf")
+	mox.MustLoadConfig(true, false)
+	err := tlsrptdb.Init()
+	tcheckf(t, err, "init database")
+	defer tlsrptdb.Close()
+	origQueueAdd, origSleep := queueAdd, sleepBetween
+	defer func() { queueAdd, sleepBetween = origQueueAdd, origSleep }()
+	sleepBetween = func(ctx context.Context, between time.Duration) (ctxDone bool) { return ctx.Err() != nil }
+
+	resolver := dns.MockResolver{
+		TXT: map[string][]string{
+			"_smtp._tls.remote.example.":    {"v=TLSRPTv1; rua=mailto:rcptdom@remote.example"},
+			"_smtp._tls.mx.remote.example.": {"v=TLSRPTv1; rua=mailto:host@mx.remote.example"},
+		},
+	}
+	log := mlog.New("tlsrptsend", nil)
+
+	// The stop comes right after the report to stopAfter is queued.
+	for _, stopAfter := range []string{"rcptdom@remote.example", "host@mx.remote.example"} {
+		for _, r := range []tlsrptdb.TLSResult{
+			{
+				PolicyDomain: "remote.example", DayUTC: "20240101", RecipientDomain: "remote.example", SendReport: true,
+				Results: []tlsrpt.Result{{
+					Policy:  tlsrpt.ResultPolicy{Type: tlsrpt.NoPolicyFound, Domain: "remote.example"},
+					Summary: tlsrpt.Summary{TotalFailureSessionCount: 1},
+				}},
+			},
+			{
+				PolicyDomain: "mx.remote.example", DayUTC: "20240101", RecipientDomain: "remote.example", IsHost: true, SendReport: true,
+				Results: []tlsrpt.Result{{
+					Policy:  tlsrpt.ResultPolicy{Type: tlsrpt.TLSA, Domain: "mx.remote.example"},
+					Summary: tlsrpt.Summary{TotalFailureSessionCount: 1},
+				}},
+			},
+		} {
+			err := tlsrptdb.ResultDB.Insert(ctxbg, &r)
+			tcheckf(t, err, "insert result")
+		}
+
+		ctx, cancel := context.WithCancel(ctxbg)
+		var mutex sync.Mutex
+		counts := map[string]int{}
+		queueAdd = func(ctx context.Context, log mlog.Log, senderAccount string, msgFile *os.File, qml ...queue.Msg) error {
+			if err := ctx.Err(); err != nil {
+				return err // As queue.Add.
+			}
+			mutex.Lock()
+			defer mutex.Unlock()
+			rcpt := qml[0].Recipient().XString(true)
+			counts[rcpt]++
+			if rcpt == stopAfter {
+				cancel()
+			}
+			return nil
+		}
+		err := sendReports(ctx, log, resolver, tlsrptdb.ResultDB, "20240101")
+		tcheckf(t, err, "send reports with stop")
+		tcompare(t, counts[stopAfter], 1)
+
+		err = sendReports(ctxbg, log, resolver, tlsrptdb.ResultDB, "20240101")
+		tcheckf(t, err, "send reports after start")
+		tcompare(t, counts, map[string]int{"rcptdom@remote.example": 1, "host@mx.remote.example": 1})
+		n, err := bstore.QueryDB[tlsrptdb.TLSResult](ctxbg, tlsrptdb.ResultDB).Count()
+		tcheckf(t, err, "count results")
+		tcompare(t, n, 0)
+	}
+}

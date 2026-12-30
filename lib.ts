@@ -555,14 +555,18 @@ const day = 24*hour
 const week = 7*day
 
 // parseDuration parses a whole number with a unit, e.g. "3d", into nanoseconds, as
-// used by Go. An empty string is 0.
+// used by Go. Also Go's own form, e.g. "72h0m0s", which config files can have. An
+// empty string is 0.
 const parseDuration = (s: string) => {
 	if (!s) { return 0 }
-	const m = s.match(/^([0-9]+)([wdhms])$/)
-	if (!m) {
+	if (!/^([0-9]+[wd]|([0-9]+h)?([0-9]+m)?([0-9]+s)?)$/.test(s)) {
 		throw new Error('bad duration "'+s+'", expected a whole number and a unit, e.g. "3d"')
 	}
-	return parseInt(m[1])*{w: week, d: day, h: hour, m: minute, s: second}[m[2] as 'w'|'d'|'h'|'m'|'s']
+	let v = 0
+	for (const m of s.matchAll(/([0-9]+)([wdhms])/g)) {
+		v += parseInt(m[1])*{w: week, d: day, h: hour, m: minute, s: second}[m[2] as 'w'|'d'|'h'|'m'|'s']
+	}
+	return v
 }
 
 // formatDuration is the reverse of parseDuration. With goDuration, only units that Go
