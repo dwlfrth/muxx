@@ -480,14 +480,26 @@ func maildirRead(log mlog.Log, p string) ([]maildirFile, error) {
 // Take received time from filename, falling back to mtime for maildirs
 // reconstructed some other sources of message files.
 func messageTime(f os.DirEntry) time.Time {
-	var t time.Time
-	parts := strings.SplitN(f.Name(), ".", 3)
-	if v, err := strconv.ParseInt(parts[0], 10, 64); len(parts) == 3 && err == nil {
-		t = time.Unix(v, 0)
-	} else if fi, err := f.Info(); err == nil {
-		t = fi.ModTime()
+	t, ok := MaildirReceived(f.Name())
+	if !ok || strings.Count(f.Name(), ".") < 2 {
+		t = time.Time{}
+		if fi, err := f.Info(); err == nil {
+			t = fi.ModTime()
+		}
 	}
 	return t
+}
+
+// MaildirReceived returns the time in the name of a maildir message file, the
+// seconds before its first dot. Not a time in the future: some programs write
+// milliseconds, a year past 9999, which cannot be written as JSON.
+func MaildirReceived(name string) (time.Time, bool) {
+	s, _, _ := strings.Cut(name, ".")
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || v < 0 || v > time.Now().Unix() {
+		return time.Time{}, false
+	}
+	return time.Unix(v, 0), true
 }
 
 func (mr *MaildirReader) Next() (*Message, *os.File, string, error) {

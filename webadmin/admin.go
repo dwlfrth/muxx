@@ -735,6 +735,10 @@ func (Admin) AccountLoginDisabledSave(ctx context.Context, accountName string, l
 	})
 	xcheckf(ctx, err, "saving login disabled account")
 
+	// Not when login is enabled again: the account's sessions and connections stay.
+	if loginDisabled == "" {
+		return
+	}
 	err = acc.SessionsClear(ctx, log)
 	xcheckf(ctx, err, "removing current sessions")
 }

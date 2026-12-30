@@ -89,6 +89,22 @@ func TestMaildirReader(t *testing.T) {
 	}
 }
 
+// A file name in milliseconds, or of the future, gives no time: a year past 9999
+// cannot be written as JSON, and the webmail could not list the mailbox.
+func TestMaildirReceived(t *testing.T) {
+	for name, exp := range map[string]int64{
+		"1642966915.1.mox:2,S":       1642966915,
+		"1700000000000.M1P2.host:2,": -1,
+		"-5.1.mox":                   -1,
+		"x.1.mox":                    -1,
+	} {
+		tm, ok := MaildirReceived(name)
+		if ok != (exp >= 0) || ok && tm.Unix() != exp {
+			t.Fatalf("%q: got %v %v, expected %d", name, tm, ok, exp)
+		}
+	}
+}
+
 func TestParseDovecotKeywords(t *testing.T) {
 	const data = `0 Old
 1 Junk
