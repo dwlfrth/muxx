@@ -63,10 +63,12 @@ await test('message in its own page', async () => {
 	const f = doc().createElement('iframe')
 	f.src = 'msg/' + id + '/msgtext'
 	doc().body.append(f)
-	await until('message page', () => f.contentDocument && text(f.contentDocument.body).includes('five attachments'))
+	// A document that is still loading has no body yet.
+	const body = e => e && e.contentDocument && e.contentDocument.body
+	await until('message page', () => body(f) && text(body(f)).includes('five attachments'))
 	await until('message text', () => {
-		const inner = f.contentDocument.querySelector('iframe')
-		return inner && inner.contentDocument && text(inner.contentDocument.body).includes('hi')
+		const inner = body(f.contentDocument.querySelector('iframe'))
+		return inner && text(inner).includes('hi')
 	})
 	f.remove()
 })
