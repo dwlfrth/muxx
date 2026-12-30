@@ -521,12 +521,13 @@ func (p *dynamicPreparer) account(accName string, acc config.Account) config.Acc
 	// configured addresses.
 	for i, a := range acc.ParsedFromIDLoginAddresses {
 		// For domain catchall.
-		if _, ok := p.accDests["@"+a.Domain.Name()]; ok {
+		// accDests also has the addresses of the accounts prepared before this one.
+		if d, ok := p.accDests["@"+a.Domain.Name()]; ok && d.Account == accName {
 			continue
 		}
 		dc := p.c.Domains[a.Domain.Name()]
 		a.Localpart = CanonicalLocalpart(a.Localpart, dc)
-		if _, ok := p.accDests[a.Pack(true)]; !ok {
+		if d, ok := p.accDests[a.Pack(true)]; !ok || d.Account != accName {
 			errorf("fromid login address %q does not match its destination addresses", acc.FromIDLoginAddresses[i])
 		}
 	}

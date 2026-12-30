@@ -284,6 +284,15 @@ possibly making them potentially no longer readable by the previous version.
 			})
 			checkf(err, dbpath, "reading mailboxes to check uidnext consistency")
 
+			// Expunged messages not yet erased: a session still has to see their removal.
+			// Their file is still there (not in a backup), and counted unless skipped.
+			eraseSkipSize := map[int64]bool{}
+			err = bstore.QueryDB[store.MessageErase](ctxbg, db).ForEach(func(me store.MessageErase) error {
+				eraseSkipSize[me.ID] = me.SkipUpdateDiskUsage
+				return nil
+			})
+			checkf(err, dbpath, "reading messages still to erase")
+
 			mbCounts := map[int64]store.MailboxCounts{}
 			var totalSize int64
 			err = bstore.QueryDB[store.Message](ctxbg, db).ForEach(func(m store.Message) error {
@@ -301,6 +310,12 @@ possibly making them potentially no longer readable by the previous version.
 				mbCounts[mb.ID] = mc
 
 				if m.Expunged {
+					if skipSize, ok := eraseSkipSize[m.ID]; ok {
+						seen[store.MessagePath(m.ID)] = struct{}{}
+						if !skipSize {
+							totalSize += m.Size
+						}
+					}
 					return nil
 				}
 				if mb.Expunged {

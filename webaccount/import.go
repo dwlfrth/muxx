@@ -497,6 +497,10 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			log.Check(err, "closing mbox reader")
 		}()
 		for {
+			// The caller sends the event: canceled does for each call.
+			if ctx.Err() != nil {
+				return
+			}
 			m, mf, pos, err := mr.Next()
 			if err == io.EOF {
 				break
@@ -681,6 +685,10 @@ func importMessages(ctx context.Context, log mlog.Log, token string, acc *store.
 			ximportcheckf(err, "reading next tar header")
 			importFile(h.Name, tr)
 		}
+	}
+	// For the last file.
+	if canceled() {
+		return
 	}
 
 	total := 0

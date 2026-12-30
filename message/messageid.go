@@ -36,6 +36,11 @@ func MessageIDCanonical(s string) (string, bool, error) {
 	if s == "" {
 		return "", false, fmt.Errorf("%w: empty message-id", errBadMessageID)
 	}
+	// It is stored as a database index key, which holds at most 32 KB: a message with
+	// a longer one could not be stored. No real one is longer than a header line.
+	if len(s) > 998 {
+		return "", false, fmt.Errorf("%w: longer than a line", errBadMessageID)
+	}
 	addr, err := smtp.ParseAddress(s)
 	if err != nil {
 		// Common reasons for not being an address:

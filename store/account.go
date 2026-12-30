@@ -687,7 +687,7 @@ func (m *Message) PrepareThreading(log mlog.Log, part *message.Part) {
 		log.Debug("could not parse message-id as address, continuing with raw value", slog.String("messageid", part.Envelope.MessageID))
 	}
 	m.MessageID = messageID
-	m.SubjectBase, _ = message.ThreadSubject(part.Envelope.Subject, false)
+	m.SubjectBase, _ = threadSubject(part.Envelope.Subject)
 }
 
 // LoadPart returns a message.Part by reading from m.ParsedBuf.
@@ -2276,6 +2276,29 @@ type AddOpts struct {
 
 // todo optimization: when moving files, we open the original, call MessageAdd() which hardlinks it and close the file gain. when passing the filename, we could just use os.Link, saves 2 syscalls.
 
+// MessageInsert inserts m, which will get a new message file, with an ID that has
+// no file yet. A command that failed removes its message files after its
+// transaction was rolled back and it released the account lock: until then its
+// IDs, which the database hands out again, still have a file. Such an ID is
+// skipped and the file left for that command to remove.
+func (a *Account) MessageInsert(log mlog.Log, tx *bstore.Tx, m *Message) error {
+	for {
+		if err := tx.Insert(m); err != nil {
+			return err
+		}
+		// Only a regular file is such a leftover: on anything else the caller fails.
+		p := a.MessagePath(m.ID)
+		if fi, err := os.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+			return nil
+		}
+		log.Error("unexpected message file for new message id, continuing with next id", slog.Int64("msgid", m.ID), slog.String("path", p))
+		if err := tx.Delete(m); err != nil {
+			return fmt.Errorf("deleting message to skip id with existing file: %w", err)
+		}
+		m.ID = 0
+	}
+}
+
 // MessageAdd delivers a mail message to the account.
 //
 // The file is hardlinked or copied, the caller must clean up the original file. If
@@ -2448,7 +2471,7 @@ func (a *Account) MessageAdd(log mlog.Log, tx *bstore.Tx, mb *Mailbox, m *Messag
 		}
 	}
 
-	if err := tx.Insert(m); err != nil {
+	if err := a.MessageInsert(log, tx, m); err != nil {
 		return fmt.Errorf("inserting message: %w", err)
 	}
 	if !noThreadID && m.ThreadID == 0 {
@@ -2568,21 +2591,31 @@ func (a *Account) MessageAdd(log mlog.Log, tx *bstore.Tx, mb *Mailbox, m *Messag
 // ErrPasswordInvalid is returned for a new password that cannot be used.
 var ErrPasswordInvalid = errors.New("invalid password")
 
+// CheckPassword returns the password in the form SetPassword stores, or an
+// ErrPasswordInvalid if SetPassword would refuse it.
+func CheckPassword(password string) (string, error) {
+	password, err := precis.OpaqueString.String(password)
+	if err != nil {
+		return "", fmt.Errorf(`%w: not allowed by "precis"`, ErrPasswordInvalid)
+	}
+
+	if len(password) < 8 {
+		// We actually check for bytes...
+		return "", fmt.Errorf("%w: must be at least 8 characters long", ErrPasswordInvalid)
+	} else if len(password) > 72 {
+		return "", fmt.Errorf("%w: must be at most 72 bytes long", ErrPasswordInvalid) // Limit of bcrypt.
+	}
+	return password, nil
+}
+
 // SetPassword saves a new password for this account. This password is used for
 // IMAP, SMTP (submission) sessions and the HTTP account web page.
 //
 // Callers are responsible for checking if the account has NoCustomPassword set.
 func (a *Account) SetPassword(log mlog.Log, password string) error {
-	password, err := precis.OpaqueString.String(password)
+	password, err := CheckPassword(password)
 	if err != nil {
-		return fmt.Errorf(`%w: not allowed by "precis"`, ErrPasswordInvalid)
-	}
-
-	if len(password) < 8 {
-		// We actually check for bytes...
-		return fmt.Errorf("%w: must be at least 8 characters long", ErrPasswordInvalid)
-	} else if len(password) > 72 {
-		return fmt.Errorf("%w: must be at most 72 bytes long", ErrPasswordInvalid) // Limit of bcrypt.
+		return err
 	}
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -3135,7 +3168,7 @@ func (a *Account) MessageMove(ctx context.Context, log mlog.Log, tx *bstore.Tx, 
 		om.Expunged = true
 		om.ModSeq = modseq
 		om.TrainedJunk = nil
-		if err := tx.Insert(&om); err != nil {
+		if err := a.MessageInsert(log, tx, &om); err != nil {
 			return newIDs, nil, nil, fmt.Errorf("inserting expunged message in old mailbox: %v", err)
 		}
 

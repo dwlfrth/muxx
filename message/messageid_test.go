@@ -2,6 +2,7 @@ package message
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -26,4 +27,7 @@ func TestMessageIDCanonical(t *testing.T) {
 	check("<user@domain> other", "user@domain", false, nil)
 	check("<User@Domain@Time>", "user@domain@time", true, nil)
 	check("<User>", "user", true, nil)
+	// Longer than a database index key can be: the message could not be stored.
+	check("<"+strings.Repeat("a", 999)+">", "", false, errBadMessageID)
+	check("<"+strings.Repeat("a", 998)+">", strings.Repeat("a", 998), true, nil)
 }

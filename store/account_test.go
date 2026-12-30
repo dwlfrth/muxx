@@ -747,3 +747,86 @@ func TestRecipientNames(t *testing.T) {
 	tcheck(t, err, "upgrade")
 	check()
 }
+
+// A message file left at an ID that is not in the database, by a transaction that
+// was rolled back, does not make adding the next message fail with "file exists",
+// and is not removed: the caller of that transaction may still do that.
+func TestMessageAddStaleFile(t *testing.T) {
+	log := mlog.New("store", nil)
+	os.RemoveAll("../testdata/store/data")
+	mox.ConfigStaticPath = filepath.FromSlash("../testdata/store/mox.conf")
+	mox.MustLoadConfig(true, false)
+	defer Switchboard()()
+
+	acc, err := OpenAccount(log, "mjl", false)
+	tcheck(t, err, "open account")
+	defer func() {
+		err = acc.Close()
+		tcheck(t, err, "closing account")
+		acc.WaitClosed()
+	}()
+
+	msgData := []byte("a: b\r\n\r\ntest\r\n")
+	mf, err := CreateMessageTemp(log, "account-test")
+	tcheck(t, err, "creating temp message file")
+	defer CloseRemoveTempFile(log, mf, "temp message file")
+	_, err = mf.Write(msgData)
+	tcheck(t, err, "write file")
+
+	errRollback := errors.New("rollback")
+	add := func(rollback bool) Message {
+		t.Helper()
+		m := Message{Size: int64(len(msgData))}
+		acc.WithWLock(func() {
+			err := acc.DB.Write(ctxbg, func(tx *bstore.Tx) error {
+				mb, err := acc.MailboxFind(tx, "Inbox")
+				tcheck(t, err, "find inbox")
+				err = acc.MessageAdd(log, tx, mb, &m, mf, AddOpts{})
+				tcheck(t, err, "add message")
+				if rollback {
+					return errRollback
+				}
+				return tx.Update(mb)
+			})
+			if !rollback || err != errRollback {
+				tcheck(t, err, "transaction")
+			}
+		})
+		return m
+	}
+
+	m0 := add(false)
+	stale := acc.MessagePath(add(true).ID)
+	m1 := add(false)
+	tcompare(t, m1.ID, m0.ID+2)
+	m2 := add(false)
+	tcompare(t, m2.ID, m0.ID+3)
+	tcompare(t, m2.ThreadID, m2.ID)
+
+	// A move, which makes a file at a new ID for the expunged message, skips one too.
+	stale2 := acc.MessagePath(add(true).ID)
+	acc.WithWLock(func() {
+		var changes []Change
+		defer func() {
+			BroadcastChanges(acc, changes) // For erasing the expunged message.
+		}()
+		err := acc.DB.Write(ctxbg, func(tx *bstore.Tx) error {
+			modseq, err := acc.NextModSeq(tx)
+			tcheck(t, err, "modseq")
+			mb, err := acc.MailboxFind(tx, "Trash")
+			tcheck(t, err, "find trash")
+			var newIDs []int64
+			newIDs, changes, _, err = acc.MessageMove(ctxbg, log, tx, modseq, mb, false, []Message{m2})
+			tcheck(t, err, "move message")
+			tcompare(t, newIDs, []int64{m2.ID + 2})
+			return tx.Update(mb)
+		})
+		tcheck(t, err, "transaction")
+	})
+
+	// Left in place, and removed here for the consistency check when closing.
+	for _, p := range []string{stale, stale2} {
+		err = os.Remove(p)
+		tcheck(t, err, "removing stale message file")
+	}
+}
