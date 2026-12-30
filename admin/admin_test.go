@@ -428,3 +428,22 @@ func TestAccountRemoveQueue(t *testing.T) {
 	}
 	check("mjl", 1)
 }
+
+// The admin page reads the lifetime of a selector back from the config: Go's
+// "72h0m0s" made it refuse to save the domain's DKIM settings.
+func TestDKIMAddExpiration(t *testing.T) {
+	setup(t)
+	dom := dns.Domain{ASCII: "mox.example"}
+	for sel, exp := range map[string]string{"h": "72h", "m": "90m", "hm": "1h30m", "s": "45s", "zero": "0s"} {
+		lifetime, err := time.ParseDuration(exp)
+		tcheck(t, err, "parse duration")
+		if exp == "90m" {
+			exp = "1h30m"
+		}
+		tcheck(t, DKIMAdd(ctxbg, dom, dns.Domain{ASCII: sel}, "ed25519", "sha256", true, true, true, nil, lifetime), "add selector")
+		conf, _ := mox.Conf.Domain(dom)
+		if got := conf.DKIM.Selectors[sel]; got.Expiration != exp || got.ExpirationSeconds != int(lifetime/time.Second) {
+			t.Fatalf("lifetime %v stored as %q, %d seconds, expected %q", lifetime, got.Expiration, got.ExpirationSeconds, exp)
+		}
+	}
+}

@@ -789,7 +789,7 @@ const account = async (name: string) => {
 				),
 			),
 			(config.Aliases || []).length === 0 ? dom.tr(dom.td(attr.colspan('6'), 'None')) : [],
-			(config.Aliases || []).sort((a, b) => a.Alias.LocalpartStr < b.Alias.LocalpartStr ? -1 : (domainName(a.Alias.Domain) < domainName(b.Alias.Domain) ? -1 : 1)).map(a =>
+			(config.Aliases || []).sort((a, b) => a.Alias.LocalpartStr.localeCompare(b.Alias.LocalpartStr) || domainName(a.Alias.Domain).localeCompare(domainName(b.Alias.Domain))).map(a =>
 				dom.tr(
 					dom.td(dom.a(prewrap(a.Alias.LocalpartStr, '@', domainName(a.Alias.Domain)), attr.href('#domains/'+domainName(a.Alias.Domain)+'/alias/'+encodeURIComponent(a.Alias.LocalpartStr)))),
 					dom.td(prewrap(a.SubscriptionAddress)),
@@ -1273,7 +1273,7 @@ const domain = async (d: string) => {
 			dom.tbody(
 				Object.entries(localpartAccounts).map(t =>
 					dom.tr(
-						dom.td(prewrap(t[0]) || '(catchall)'),
+						dom.td(t[0] ? prewrap(t[0]) : '(catchall)'),
 						dom.td(dom.a(t[1], attr.href(accountPath(t[1])))),
 						dom.td(
 							dom.clickbutton('Remove', async function click(e: MouseEvent) {
@@ -1596,17 +1596,19 @@ const domain = async (d: string) => {
 					if (!window.confirm("Are you sure you want to save changes to DKIM selectors?")) {
 						return
 					}
-					const selectors: { [key: string]: api.Selector } = {}
-					const sign: string[] = []
-					for (const row of rows) {
-						const [selName, enabled, sel] = row.gather()
-						sel.Expiration = formatDuration(parseDuration(sel.Expiration), true)
-						selectors[selName] = sel
-						if (enabled) {
-							sign.push(selName)
+					await check(fieldset, (async () => {
+						const selectors: { [key: string]: api.Selector } = {}
+						const sign: string[] = []
+						for (const row of rows) {
+							const [selName, enabled, sel] = row.gather()
+							sel.Expiration = formatDuration(parseDuration(sel.Expiration), true)
+							selectors[selName] = sel
+							if (enabled) {
+								sign.push(selName)
+							}
 						}
-					}
-					await check(fieldset, client.DomainDKIMSave(d, selectors, sign))
+						await client.DomainDKIMSave(d, selectors, sign)
+					})())
 					window.alert("Don't forget to update DNS records if needed. See suggested DNS records.")
 				},
 				fieldset=dom.fieldset(

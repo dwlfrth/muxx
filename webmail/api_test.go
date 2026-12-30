@@ -276,7 +276,7 @@ func TestAPI(t *testing.T) {
 	// impossible to open.
 	inboxLong := &testmsg{"Inbox", store.Flags{}, nil, Message{From: "mjl <mjl@mox.example>", To: "mox <mox@other.example>", Subject: "log", Part: Part{Type: "text/plain", Content: strings.Repeat("line of log output\r\n", 150000)}}, zerom, 0}
 	tdeliver(t, acc, inboxLong)
-	if pmLong := api.ParsedMessage(ctx, inboxLong.ID); len(pmLong.Texts) != 1 || !strings.HasSuffix(pmLong.Texts[0], "[Cut after 2 MB: download the part to see all of it.]\n") {
+	if pmLong := api.ParsedMessage(ctx, inboxLong.ID); len(pmLong.Texts) != 1 || !strings.HasSuffix(pmLong.Texts[0], "[Cut, too long to show: download the part to see all of it.]\n") {
 		t.Fatalf("long text part not cut with note")
 	}
 
@@ -669,4 +669,22 @@ func TestAPI(t *testing.T) {
 	// For List-Id.
 	tdeliver(t, acc, inboxHTML)
 	testSuggest(inboxHTML.ID, "list.mox.example", "")
+}
+
+// The text shown is limited for all text parts of a message together.
+func TestParsedMessageTextsTotal(t *testing.T) {
+	api, ctx, acc := tstart(t)
+
+	const cut = "\n\n[Cut, too long to show: download the part to see all of it.]\n"
+	part := Part{Type: "text/plain", Content: strings.Repeat("line of log output\r\n", 75000)} // 1.5 MB.
+	var zerom store.Message
+	tm := &testmsg{"Inbox", store.Flags{}, nil, Message{From: "mjl <mjl@mox.example>", To: "mox <mox@other.example>", Subject: "parts", Part: Part{Type: "multipart/mixed", Parts: []Part{part, part, part}}}, zerom, 0}
+	tdeliver(t, acc, tm)
+	pm := api.ParsedMessage(ctx, tm.ID)
+	if len(pm.Texts) != 3 || len(pm.TextPaths) != 3 {
+		t.Fatalf("got %d texts, %d paths, expected 3", len(pm.Texts), len(pm.TextPaths))
+	}
+	if n := len(pm.Texts[0]) + len(pm.Texts[1]) + len(pm.Texts[2]); n != 2*1024*1024+2*len(cut) || pm.Texts[2] != cut {
+		t.Fatalf("texts of %d bytes in total, last of %d bytes, expected 2 MB and two notes", n, len(pm.Texts[2]))
+	}
 }

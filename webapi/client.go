@@ -50,9 +50,9 @@ func transact[T any](ctx context.Context, c Client, fn string, req any) (resp T,
 	}()
 
 	if hresp.StatusCode == http.StatusOK {
-		// Text and HTML of a message can each be 1MB. Another MB for other data would be a
-		// lot.
-		err := json.NewDecoder(&limitReader{hresp.Body, 3 * 1024 * 1024}).Decode(&resp)
+		// Text and HTML of a message can each be 1 MB, and in JSON a control character
+		// takes 6 bytes.
+		err := json.NewDecoder(&limitReader{hresp.Body, 16 * 1024 * 1024}).Decode(&resp)
 		return resp, err
 	}
 	return resp, badResponse(hresp)

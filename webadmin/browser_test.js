@@ -117,6 +117,30 @@ await test('dkim key lifetime', async () => {
 	await alerted('bad duration')
 })
 
+// Go's form of a duration, as in config files written by earlier versions, can be
+// saved. A value that cannot gets an alert.
+await test('dkim selectors', async () => {
+	await go('#domains/mox.example', 'Danger')
+	await click('Add key/selector')
+	await shown('Add DKIM key/selector')
+	enter(all('input', popup())[0], 'browsertest')
+	const submit = popup().querySelector('form button[type=submit], form button:not([type])')
+	await reloaded(() => submit.click())
+	await alerted('Selector added')
+	const form = await after('DKIM', 'form')
+	const lifetime = () => all('input', all('tr', form).find(e => text(e).startsWith('browsertest'))).at(-1)
+	equal(lifetime().value, '72h')
+	const save = all('button', form).find(e => text(e) === 'Save')
+	enter(lifetime(), '72h0m0s')
+	save.click()
+	await alerted('update DNS records')
+	enter(lifetime(), '1.5h')
+	save.click()
+	await alerted('bad duration')
+	await go('#domains/mox.example', 'Danger')
+	equal(all('input', all('tr', await after('DKIM', 'form')).find(e => text(e).startsWith('browsertest'))).at(-1).value, '72h')
+})
+
 await test('dmarc report list', async () => {
 	await load('#domains/mox.example/dmarc')
 	await until('newest', () => text(doc().querySelector('#page')).includes('newer.example'))

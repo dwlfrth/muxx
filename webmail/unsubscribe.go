@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dwlfrth/muxx/dkim"
 	"github.com/dwlfrth/muxx/dns"
@@ -40,7 +41,7 @@ func parseUnsubscribe(h textproto.MIMEHeader) *Unsubscribe {
 			r.URL = u.String()
 		} else if r.Mailto == "" && u.Scheme == "mailto" && u.Opaque != "" {
 			// The webmail cannot compose to an address with bad percent-encoding.
-			if _, err := url.PathUnescape(u.Opaque); err == nil {
+			if s, err := url.PathUnescape(u.Opaque); err == nil && utf8.ValidString(s) {
 				r.Mailto = u.String()
 			}
 		}
