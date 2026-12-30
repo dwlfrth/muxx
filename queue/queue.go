@@ -137,7 +137,7 @@ type Msg struct {
 	RecipientDomain    dns.IPDomain
 	RecipientDomainStr string              // For filtering, unicode domain. Can also contain ip enclosed in [].
 	Attempts           int                 // Next attempt is based on last attempt and exponential back off based on attempts.
-	MaxAttempts        int                 // Max number of attempts before giving up. If 0, then the default of 8 attempts is used instead.
+	MaxAttempts        int                 // Max number of attempts before giving up. If 0, then the default of 9 attempts is used instead.
 	DialedIPs          map[string][]net.IP // For each host, the IPs that were dialed. Used for IP selection for later attempts.
 	NextAttempt        time.Time           // For scheduling.
 	LastAttempt        *time.Time
@@ -291,7 +291,7 @@ type MsgRetired struct {
 	RecipientDomain    dns.IPDomain
 	RecipientDomainStr string              // For filtering, unicode.
 	Attempts           int                 // Next attempt is based on last attempt and exponential back off based on attempts.
-	MaxAttempts        int                 // Max number of attempts before giving up. If 0, then the default of 8 attempts is used instead.
+	MaxAttempts        int                 // Max number of attempts before giving up. If 0, then the default of 9 attempts is used instead.
 	DialedIPs          map[string][]net.IP // For each host, the IPs that were dialed. Used for IP selection for later attempts.
 	LastAttempt        *time.Time
 	Results            []MsgResult
@@ -1248,6 +1248,15 @@ func removeMsgsFS(log mlog.Log, msgs ...Msg) error {
 func retireMsgs(log mlog.Log, tx *bstore.Tx, event webhook.OutgoingEvent, code int, secode string, suppressedMsgIDs []int64, msgs ...Msg) error {
 	now := time.Now()
 
+	// A message dropped during the delivery attempt is gone. An error for it would
+	// keep the others in the queue, to be delivered again.
+	msgs = slices.DeleteFunc(slices.Clone(msgs), func(m Msg) bool {
+		return tx.Get(&Msg{ID: m.ID}) == bstore.ErrAbsent
+	})
+	if len(msgs) == 0 {
+		return nil
+	}
+
 	var hooks []Hook
 	m0 := msgs[0]
 	accConf, ok := mox.Conf.Account(m0.SenderAccount)
@@ -1404,7 +1413,7 @@ type attempt struct {
 // into trouble delivering, at least we won't be bothering the receiving server
 // with our problems.
 // Delivery attempts: immediately, 7.5m, 15m, 30m, 1h, 2h (send delayed DSN), 4h,
-// 8h, 16h (send permanent failure DSN).
+// 8h, 16h (send permanent failure DSN): 9 attempts in about 32 hours.
 // ../rfc/5321:3703
 // todo future: make the back off times configurable. ../rfc/5321:3713
 func prepareDelivery(msgID int64) (a attempt, rerr error) {

@@ -864,7 +864,7 @@ func TestQueue(t *testing.T) {
 	comm := store.RegisterComm(acc)
 	defer comm.Unregister()
 
-	for i := 1; i < 8; i++ {
+	for i := 1; i < 9; i++ {
 		if i == 4 {
 			resolver.AllAuthentic = true
 			resolver.TLSA = map[string][]adns.TLSA{
@@ -884,7 +884,7 @@ func TestQueue(t *testing.T) {
 		if msg.Attempts != i {
 			t.Fatalf("got attempt %d, expected %d", msg.Attempts, i)
 		}
-		if msg.Attempts == 5 {
+		if msg.Attempts == 6 {
 			timer.Reset(3 * time.Second)
 			changes := make(chan struct{}, 1)
 			go func() {

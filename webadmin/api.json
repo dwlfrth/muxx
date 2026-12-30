@@ -4676,7 +4676,7 @@
 				},
 				{
 					"Name": "MaxAttempts",
-					"Docs": "Max number of attempts before giving up. If 0, then the default of 8 attempts is used instead.",
+					"Docs": "Max number of attempts before giving up. If 0, then the default of 9 attempts is used instead.",
 					"Typewords": [
 						"int32"
 					]
@@ -5067,7 +5067,7 @@
 				},
 				{
 					"Name": "MaxAttempts",
-					"Docs": "Max number of attempts before giving up. If 0, then the default of 8 attempts is used instead.",
+					"Docs": "Max number of attempts before giving up. If 0, then the default of 9 attempts is used instead.",
 					"Typewords": [
 						"int32"
 					]

@@ -857,7 +857,9 @@ func (c *Client) hello(ctx context.Context, tlsMode TLSMode, ehloHostname dns.Do
 		// ../rfc/3207:107
 		if code != smtp.C220ServiceReady {
 			c.tlsResultAddFailureDetails(0, 1, c.tlsrptFailureDetails(tlsrpt.ResultSTARTTLSNotSupported, fmt.Sprintf("smtp-starttls-reply-code-%d", code)))
-			c.xerrorf(code/100 == 5, code, secode, firstLine, moreLines, "%w: STARTTLS: got %d, expected 220", ErrTLS, code)
+			// Not permanent, also for a 5xx, like a failed handshake: with TLS required, the
+			// queue would give up on the message without trying the other hosts, or later.
+			c.xerrorf(false, code, secode, firstLine, moreLines, "%w: STARTTLS: got %d, expected 220", ErrTLS, code)
 		}
 
 		// We don't want to do TLS on top of c.r because it also prints protocol traces: We
